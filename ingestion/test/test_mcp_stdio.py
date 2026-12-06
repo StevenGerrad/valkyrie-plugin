@@ -35,12 +35,16 @@ class ProcessedMaterialMcpTest(unittest.IsolatedAsyncioTestCase):
                     page, cid = (1, 43835000450) if item_id == 4 else (2, 43835000854)
                     target = folder.parent / bv / str(cid) / "processed.json"
                     target.parent.mkdir(parents=True)
-                    records[str(item_id)].update(source_key=bv, page=page, cid=cid, published_at="2026-11-22T12:00:00Z",
+                    records[str(item_id)].update(source_key=bv, page=page, cid=cid, part_title=f"P{page}",
+                                                 duration_seconds=90, published_at="2026-11-22T12:00:00Z",
                                                  processed_file=target.relative_to(data).as_posix())
                     target.write_text(json.dumps({
                         "bvid": bv, "cid": cid, "sections": [{"start_time": 1, "end_time": 2, "text": key}],
                         "global_keywords": ["test"],
                     }), encoding="utf-8")
+                elif item_id == 3:
+                    # 另一位博主的旧加工稿仅登记 BV 号，文件沿用旧路径。
+                    target.write_text(json.dumps({"bvid": key, "sections": []}), encoding="utf-8")
             (data / "material.json").write_text(json.dumps({"records": records, "next_id": 6}), encoding="utf-8")
             params = StdioServerParameters(
                 command=sys.executable, args=["-m", "ingestion.interaction.mcp.server", "--workspace", directory],
@@ -51,6 +55,11 @@ class ProcessedMaterialMcpTest(unittest.IsolatedAsyncioTestCase):
                 page = await client.call_tool("list_processed_materials", {"avatar_id": 1, "limit": 2})
                 self.assertEqual([item["material_id"] for item in page.structured_content["items"]], [4, 1])
                 self.assertEqual(page.structured_content["next_after_id"], 1)
+                entry = page.structured_content["items"][1]
+                self.assertEqual(entry, {
+                    "material_id": 1, "title": "BV1", "bvid": "BV1bJy7zbE4H", "page": 2,
+                    "cid": 43835000854, "part_title": "P2", "duration_seconds": 90,
+                })
                 second = await client.call_tool("list_processed_materials", {"avatar_id": 1, "after_id": 4, "limit": 1})
                 self.assertEqual(second.structured_content["items"][0]["page"], 2)
                 self.assertEqual(second.structured_content["items"][0]["cid"], 43835000854)
@@ -59,6 +68,10 @@ class ProcessedMaterialMcpTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(last.structured_content["next_after_id"])
                 good = await client.call_tool("get_processed_material", {"avatar_id": 1, "material_id": 1})
                 self.assertFalse(good.is_error)
+                detail = good.structured_content["result"]
+                for field in ("bvid", "cid", "page", "part_title", "duration_seconds"):
+                    self.assertEqual(detail[field], entry[field])
+                self.assertNotIn("part", detail)
                 self.assertEqual(good.structured_content["result"]["processed_subtitle"]["segments"], [
                     {"start_seconds": 1.0, "end_seconds": 2.0, "text": "BV1"},
                 ])
@@ -74,6 +87,11 @@ class ProcessedMaterialMcpTest(unittest.IsolatedAsyncioTestCase):
                     missing = await client.call_tool("get_processed_material", {"avatar_id": 1, "material_id": item_id})
                     self.assertFalse(missing.is_error)
                     self.assertEqual(missing.structured_content, {"result": None})
+                legacy = await client.call_tool("get_processed_material", {"avatar_id": 2, "material_id": 3})
+                self.assertFalse(legacy.is_error)
+                self.assertEqual(legacy.structured_content["result"]["bvid"], "BV3")
+                for field in ("cid", "page", "part_title", "duration_seconds"):
+                    self.assertIsNone(legacy.structured_content["result"][field])
                 broken = await client.call_tool("get_processed_material", {"avatar_id": 1, "material_id": 5})
                 self.assertTrue(broken.is_error)
             app_logs = list((workspace / "logs" / "ingestion").glob("app-*.log"))

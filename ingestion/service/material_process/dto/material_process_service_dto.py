@@ -1,12 +1,13 @@
 """加工稿列表与详情的参数和返回类型。"""
 
 from datetime import datetime
-from typing import Self, Literal
+from typing import Literal, Self
 
 from pydantic import BaseModel, Field
 
+from ingestion.entity.bilibili_part import BilibiliPartEntity, BilibiliPartEntry
 from ingestion.entity.platform import Platform
-from ingestion.entity.processed_material import BilibiliPart, ProcessedMaterialEntity, ProcessedMaterialEntry, SubtitleSegment
+from ingestion.entity.processed_material import ProcessedMaterialEntity, ProcessedMaterialEntry, SubtitleSegment
 
 
 class ListProcessedMaterialParam(BaseModel, frozen=True):
@@ -18,7 +19,22 @@ class ListProcessedMaterialParam(BaseModel, frozen=True):
     limit: int = Field(default=10, ge=1, le=20, strict=True)
 
 
-class ProcessedMaterialInfo(BilibiliPart):
+class _BilibiliPartInfo(BaseModel, frozen=True):
+    """目录和详情对外公开的分 P 字段。"""
+
+    #: 投稿的 BV 号。
+    bvid: str
+    #: 分 P 的内容编号。
+    cid: int | None = Field(default=None, gt=0)
+    #: 从 1 开始的分 P 顺序。
+    page: int | None = Field(default=None, gt=0)
+    #: 平台分 P 标题。
+    part_title: str | None = None
+    #: 分 P 时长（秒）。
+    duration_seconds: int | None = Field(default=None, ge=0)
+
+
+class ProcessedMaterialInfo(_BilibiliPartInfo):
     """供宿主选取一期资料的简要信息。"""
 
     #: 本地资料 ID。
@@ -32,8 +48,16 @@ class ProcessedMaterialInfo(BilibiliPart):
 
         :param entry: 仓储索引项。
         :returns: 对外的精简目录项。
+        :raises ValueError: 目录项缺少当前输出所需的 Bilibili 来源信息。
         """
-        return cls(**entry.model_dump())
+        if not isinstance(entry, BilibiliPartEntry):
+            raise ValueError("加工目录项缺少 Bilibili 来源信息")
+        part = entry.part
+        return cls(
+            material_id=entry.material_id, title=entry.title,
+            bvid=part.bvid, cid=part.cid, page=part.page,
+            part_title=part.part_title, duration_seconds=part.duration_seconds,
+        )
 
 
 class ProcessedMaterialPage(BaseModel):
@@ -54,7 +78,7 @@ class ProcessedSubtitleInfo(BaseModel):
     global_keywords: list[str]
 
 
-class ProcessedMaterialDetail(BilibiliPart):
+class ProcessedMaterialDetail(_BilibiliPartInfo):
     """一期已加工资料的来源和正文，与 Avatar Agent 的加工详情字段一致。"""
 
     #: 资料的本地 ID。
@@ -86,9 +110,14 @@ class ProcessedMaterialDetail(BilibiliPart):
 
         :param entity: 已核对归属的加工稿。
         :returns: 面向宿主的详情。
+        :raises ValueError: 加工稿缺少当前输出所需的 Bilibili 来源信息。
         """
+        if not isinstance(entity, BilibiliPartEntity):
+            raise ValueError("加工稿缺少 Bilibili 来源信息")
+        part = entity.part
         return cls(
-            **entity.model_dump(include=set(BilibiliPart.model_fields)),
+            bvid=part.bvid, cid=part.cid, page=part.page,
+            part_title=part.part_title, duration_seconds=part.duration_seconds,
             id=entity.id, author_id=entity.author_id, platform=entity.platform,
             created_at=entity.created_at, updated_at=entity.updated_at,
             source_key=entity.source_key, source_url=entity.source_url,

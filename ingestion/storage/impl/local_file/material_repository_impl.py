@@ -6,6 +6,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from ingestion.entity.bilibili_part import BilibiliPartEntity, BilibiliPartEntry, BilibiliPartFields
 from ingestion.entity.processed_material import ProcessedMaterialEntity, ProcessedMaterialEntry, SubtitleSegment
 
 logger = logging.getLogger(__name__)
@@ -40,10 +41,16 @@ class MaterialRepositoryImpl:
             raise OSError("无法解析采集索引") from exc
 
     @staticmethod
-    def _part(row: dict) -> dict:
-        """提取索引中的分 P 信息，兼容旧资料缺少的字段。"""
-        return dict(bvid=row["source_key"], cid=row.get("cid"), page=row.get("page"),
-                    part_title=row.get("part_title"), duration_seconds=row.get("duration_seconds"))
+    def _part(row: dict) -> BilibiliPartFields:
+        """从索引还原分 P 信息。
+
+        :param row: 该份资料的索引记录。
+        :returns: 投稿 BV 号与已登记的分 P 字段。
+        """
+        return BilibiliPartFields(
+            bvid=row["source_key"], cid=row.get("cid"), page=row.get("page"),
+            part_title=row.get("part_title"), duration_seconds=row.get("duration_seconds"),
+        )
 
     @staticmethod
     def _order(item: tuple[str, dict]) -> tuple:
@@ -71,8 +78,10 @@ class MaterialRepositoryImpl:
             start = 0
             if after_id is not None:
                 start = next((i + 1 for i, (key, _) in enumerate(ordered) if int(key) == after_id), len(ordered))
-            entries = [ProcessedMaterialEntry(material_id=int(key), title=row["title"], **self._part(row))
-                       for key, row in ordered[start:start + limit]]
+            entries: list[ProcessedMaterialEntry] = [
+                BilibiliPartEntry(material_id=int(key), title=row["title"], part=self._part(row))
+                for key, row in ordered[start:start + limit]
+            ]
         except (KeyError, TypeError, ValueError) as exc:
             raise OSError("资料目录记录损坏") from exc
         logger.info("读取加工目录 author_id=%d count=%d", author_id, len(entries))
@@ -119,8 +128,8 @@ class MaterialRepositoryImpl:
             if (data["bvid"] != row["source_key"] or data.get("cid") != row.get("cid")
                     or not isinstance(data["sections"], list)):
                 raise ValueError("加工稿来源或片段结构无效")
-            material = ProcessedMaterialEntity(
-                **self._part(row), id=material_id, author_id=author_id, platform=row["platform"],
+            material = BilibiliPartEntity(
+                part=self._part(row), id=material_id, author_id=author_id, platform=row["platform"],
                 source_key=row["source_key"], source_url=row["source_url"], title=row["title"],
                 created_at=row["created_at"], updated_at=row["updated_at"], published_at=row["published_at"],
                 segments=[SubtitleSegment(start_seconds=s["start_time"], end_seconds=s["end_time"], text=s["text"])
