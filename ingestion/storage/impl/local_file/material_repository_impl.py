@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 
 
 class MaterialRepositoryImpl:
-    """读取由采集 skill 写入的索引与加工 JSON。"""
+    """从本地资料索引定位并读取材料加工 skill 保存的 JSON。"""
 
     def __init__(self, root: Path) -> None:
         """绑定工作区的数据目录。

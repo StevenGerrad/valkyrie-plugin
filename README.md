@@ -26,4 +26,12 @@ uv run --locked valkyrie-mcp --workspace .
 
 从 `data/avatar.json` 取得 `avatar_id` 后，调用 `list_processed_materials` 取得资料 ID 和标题，按 `next_after_id` 翻页。用 `get_processed_material` 提交 `avatar_id` 与 `material_id` 读取一期加工稿。目录的默认页大小为 10，上限为 20。SDK 的结构化输出中，详情的可空返回值位于 `result` 字段。
 
-本地数字人的登记、字幕采集与整理分别由 [维护数字人](skill/maintain-avatar/SKILL.md) 和 [采集 Bilibili 字幕](skill/collect-bilibili-subtitle/SKILL.md) 两份 skill 描述。原稿及加工文件随工作区保存。各层运行日志在 `logs/ingestion/`，通过同一 `run_id` 关联一次 MCP 调用。[采集模块架构设计](ingestion/docs/spec/模块架构设计.md)
+## 项目内 skill
+
+| Skill | 何时使用 |
+|---|---|
+| [维护数字人](skill/maintain-avatar/SKILL.md) | 登记博主并维护全局 ID 和目录名。 |
+| [采集 Bilibili 信息](skill/collect-bilibili-info/SKILL.md) | 按 BV 号或链接查询投稿信息，按需采集字幕、下载音频并转写。原稿入库后返回资料 ID。 |
+| [加工材料](skill/process-material/SKILL.md) | 按资料 ID 校对已有原稿，写入加工 JSON，并通过 MCP 读回。 |
+
+原稿及加工文件随工作区保存。各层运行日志在 `logs/ingestion/`，通过同一 `run_id` 关联一次 MCP 调用。[采集模块架构设计](ingestion/docs/spec/模块架构设计.md)

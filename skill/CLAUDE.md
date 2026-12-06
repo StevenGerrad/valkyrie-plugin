@@ -1,0 +1,16 @@
+# 如何使用项目内的 skill
+
+本目录集中存放 Valkyrie 的项目级 skill。先按用户要得到的结果选择入口，再阅读对应的 `SKILL.md`。表中的 `data/` 和 `prompt/` 均相对于本次任务的工作区根目录。
+
+| 用户要做的事 | 入口 | 完成条件 |
+| --- | --- | --- |
+| 创建数字人、核对来源账号或更新显示名 | [维护数字人](maintain-avatar/SKILL.md) | 在 `data/avatar.json` 核对登记结果，取得稳定的 `avatar_id` 和目录名 `slug`。 |
+| 根据 BV 号或链接查询投稿信息、采集原始字幕或转写音频 | [采集 Bilibili 信息](collect-bilibili-info/SKILL.md) | 只查投稿信息时，返回来源信息即可。采集字幕时，登记并读回原稿，返回 `avatar_id`、`material_id` 和原稿路径。 |
+| 整理已采集的材料，或重新校对某一期 | [加工材料](process-material/SKILL.md) | 目前支持 Bilibili 字幕。用 `avatar_id` 和 `material_id` 定位本地原稿，生成加工稿，再通过 `get_processed_material` 读回核对。 |
+
+## 多个 skill 如何交接
+
+- **首次采集某位博主**时，先按来源账号核对登记。已有记录就沿用其 ID 和 slug；需要新建时，先执行“维护数字人”，再用登记结果采集投稿。
+- **采集并整理一期字幕**时，先执行“采集 Bilibili 信息”。原稿读回成功后，将返回的 `avatar_id` 和 `material_id` 原样传给“加工材料”。用户只要求采集时，交付原稿即完成。
+- **重新加工已有材料**时，直接执行“加工材料”，按资料索引中的 `raw_file` 读取原稿。若原稿缺失，报告对应的资料 ID 和路径；补齐后沿用同一资料 ID 继续加工。
+- **只查询已有加工稿**时，直接使用只读 MCP。用 `list_processed_materials` 分页查看目录，用 `get_processed_material` 读取指定数字人的单期加工稿。
