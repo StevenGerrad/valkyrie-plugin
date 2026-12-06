@@ -4,6 +4,7 @@
 
 | 用户要做的事 | 入口 | 完成条件 |
 | --- | --- | --- |
+| 委派、复用或并行执行规范化任务 | [Vibe Coding 执行规范](vibe-coding-execution/SKILL.md) | 按任务交回暂存件，记录模型、用量、耗时和验收结果。 |
 | 创建数字人、核对来源账号或更新显示名 | [维护数字人](maintain-avatar/SKILL.md) | 在 `data/avatar.json` 核对登记结果，取得稳定的 `avatar_id` 和目录名 `slug`。 |
 | 根据 BV 号或链接查询投稿信息、采集原始字幕或转写音频 | [采集 Bilibili 信息](collect-bilibili-info/SKILL.md) | 只查投稿信息时，返回来源信息即可。采集字幕时，登记并读回原稿，返回 `avatar_id`、`material_id` 和原稿路径。 |
 | 整理已采集的材料，或重新校对某一期 | [加工材料](process-material/SKILL.md) | 目前支持 Bilibili 字幕。用 `avatar_id` 和 `material_id` 定位本地原稿，生成加工稿，再通过 `get_processed_material` 读回核对。 |
