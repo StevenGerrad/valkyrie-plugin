@@ -5,6 +5,15 @@ description: 初始化、读取或手动刷新已登记 UP 主的本地 Bilibili
 
 # 采集 Bilibili 信息
 
+## 固定入口
+
+在工作区根目录使用项目 Python（Windows 为 `.\.venv\Scripts\python.exe`，命令示例中的 PY 指该解释器）。脚本随 Skill 维护，运行文件遵循[执行 Skill 的批次状态协议](../vibe-coding-execution/references/batches.md)。
+
+1. 只盘点时直接读本地目录。执行批次时用 `PY -B skill/collect-bilibili-info/scripts/plan_batch.py BATCH AVATAR START END` 固定选期；仅在所选 BV 缺分 P 时加 `--fetch-pages`。输出清单后展示下述覆盖表和目标表。已有批次直接读取原清单。
+2. 优先取得平台 / 用户提供的 SRT。将有效的该分 P 字幕放入批次输入目录，名为 `<任务ID>.srt`；没有可用字幕时走本地转写。调用 [run_queue.py](scripts/run_queue.py)：`PY -B skill/collect-bilibili-info/scripts/run_queue.py BATCH --captions DIR --downloads 4 --asr 1`。没有输入目录可省略 captions。先检查 FFmpeg、FFprobe、项目环境的 faster-whisper、OpenCC 和本地模型缓存。脚本支持公开音轨；需认证时用已配置会话按同一 BV+CID 获取并校验音频。遇风控先停网络队列，记录接口和错误码，单独核对登录状态。
+3. 下载和转写各自调度；核准 CPU 和内存后可用最多 3 个转写进程，每进程 2 个 CPU 线程。多进程时持续留一路处理已就绪短稿，其余按长稿调度；按首份原稿就绪时间和整批耗时评估。每份 SRT 单独校验、持锁提交、读回并发出 raw_ready，主代理可立即安排校对。
+4. 断点以音频摘要、模型、参数、词表版本隔离。恢复时根据事件只重试失败或未完成阶段；已校验的原稿、音轨和兼容切块依次复用。单项补采入口为 [collect.py](scripts/collect.py) 的 audio / raw 子命令。网络重试只影响网络队列。
+
 ## 投稿目录
 
 每个 UP 主使用一份 UTF-8 文件 `data/<slug>/bilibili/submissions.json`，供 Web Coding 工具读取。列出投稿、按序号选期和续做上一批时，默认读取这份文件。开始批次时固定 `snapshot_at` 和所选序号对应的 BV。经过几天本身不触发刷新。
