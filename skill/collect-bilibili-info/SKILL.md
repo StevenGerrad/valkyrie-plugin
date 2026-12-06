@@ -10,8 +10,8 @@ description: 初始化、读取或手动刷新已登记 UP 主的本地 Bilibili
 在工作区根目录使用项目 Python（Windows 为 `.\.venv\Scripts\python.exe`，命令示例中的 PY 指该解释器）。脚本随 Skill 维护，运行文件遵循[执行 Skill 的批次状态协议](../vibe-coding-execution/references/batches.md)。
 
 1. 只盘点时直接读本地目录。执行批次时用 `PY -B skill/collect-bilibili-info/scripts/plan_batch.py BATCH AVATAR START END` 固定选期；仅在所选 BV 缺分 P 时加 `--fetch-pages`。输出清单后展示下述覆盖表和目标表。已有批次直接读取原清单。
-2. 优先取得平台 / 用户提供的 SRT。将有效的该分 P 字幕放入批次输入目录，名为 `<任务ID>.srt`；没有可用字幕时走本地转写。调用 [run_queue.py](scripts/run_queue.py)：`PY -B skill/collect-bilibili-info/scripts/run_queue.py BATCH --captions DIR --downloads 4 --asr 1`。没有输入目录可省略 captions。先检查 FFmpeg、FFprobe、项目环境的 faster-whisper、OpenCC 和本地模型缓存。脚本支持公开音轨；需认证时用已配置会话按同一 BV+CID 获取并校验音频。遇风控先停网络队列，记录接口和错误码，单独核对登录状态。
-3. 下载和转写各自调度；核准 CPU 和内存后可用最多 3 个转写进程，每进程 2 个 CPU 线程。多进程时持续留一路处理已就绪短稿，其余按长稿调度；按首份原稿就绪时间和整批耗时评估。每份 SRT 单独校验、持锁提交、读回并发出 raw_ready，主代理可立即安排校对。
+2. 优先取得平台 / 用户提供的 SRT。将有效的该分 P 字幕放入批次输入目录，名为 `<任务ID>.srt`；没有可用字幕时走本地转写。调用 [run_queue.py](scripts/run_queue.py)：`PY -B skill/collect-bilibili-info/scripts/run_queue.py BATCH --captions DIR`。没有输入目录可省略 captions。先检查 FFmpeg、FFprobe、项目环境的 faster-whisper、OpenCC 和本地模型缓存。脚本支持公开音轨；需认证时用已配置会话按同一 BV+CID 获取并校验音频。遇风控先停网络队列，记录接口和错误码，单独核对登录状态。
+3. 下载和转写各自调度。本地 Whisper 的默认并发取自[项目配置](../../core/config.toml)的 `[whisper]` 节，当前为 5 个转写进程、每进程 2 个 CPU 推理线程。多进程时持续留一路处理已就绪短稿，其余按长稿调度；按首份原稿就绪时间和整批耗时评估。每份 SRT 单独校验、持锁提交、读回并发出 raw_ready，主代理可立即安排校对。
 4. 断点以音频摘要、模型、参数、词表版本隔离。恢复时根据事件只重试失败或未完成阶段；已校验的原稿、音轨和兼容切块依次复用。单项补采入口为 [collect.py](scripts/collect.py) 的 audio / raw 子命令。网络重试只影响网络队列。
 
 ## 投稿目录
@@ -52,7 +52,7 @@ description: 初始化、读取或手动刷新已登记 UP 主的本地 Bilibili
 
 - 按本批快照固定序号与 BV，按 BV 去重。再按所选分 P 展开任务，以 BV + CID 去重。
 - 使用独立的下载和转写队列。最多同时下载 4 条。音轨下载完成后校验可解码、时长与所选分 P 相符，立即进入转写队列。
-- 本地 Whisper 从 1 个进程开始，视 CPU 和内存负载最多开到 3 个。每个进程同时转写一条视频。记录实际进程数和每进程 CPU 线程数，模型的 batch_size 不代表视频并发数。
+- 每个转写进程同一时间处理一个分 P。长期调整并发时，修改 `[whisper]` 下的 `processes` 和 `cpu_threads`。单批覆盖用 `run_queue.py BATCH --asr 4 --cpu-threads 1`；单项补采也可用 `collect.py BATCH TASK raw --cpu-threads 1`。两个参数均取正整数。开批记录生效的进程上限和每进程线程数，结束时另外统计实际并发峰值。
 - 同一 BV + CID 同时只有一个写稿任务，索引串行持锁更新。逐期记录入队、实际开始采集、原稿读回时刻。采集耗时从实际开始到读回，含期间转写排队和重试；复用填“复用”。本地转写注明模型，采集阶段不统计 token。
 
 ## 最终报告

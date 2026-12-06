@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+from asr_config import add_asr_arguments
 from validate_srt import read_cues
 from workspace import atomic, digest, find, now, read_json, save, write_lock
 
@@ -73,7 +74,7 @@ def boundaries(audio: Path, duration: float) -> list[float]:
     return [*points, duration]
 
 
-def transcribe(audio: Path, item: dict, cache: Path, model_name: str) -> Path:
+def transcribe(audio: Path, item: dict, cache: Path, model_name: str, cpu_threads: int) -> Path:
     """按音轨摘要、模型和解码参数隔离断点缓存。"""
     import hashlib
     import importlib.metadata
@@ -99,7 +100,8 @@ def transcribe(audio: Path, item: dict, cache: Path, model_name: str) -> Path:
         chunk = cache / f"chunk-{i}.json"
         if not chunk.exists():
             if pipeline is None:
-                model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=2, local_files_only=True)
+                model = WhisperModel(model_name, device="cpu", compute_type="int8",
+                                     cpu_threads=cpu_threads, local_files_only=True)
                 pipeline = BatchedInferencePipeline(model)
             length = end - start
             blob = subprocess.check_output(["ffmpeg", "-v", "error", "-ss", str(start), "-i", str(audio),
@@ -162,6 +164,7 @@ def main() -> None:
     parser.add_argument("stage", choices=["audio", "raw"])
     parser.add_argument("--srt", type=Path, help="平台或用户提供的该分 P 字幕")
     parser.add_argument("--model", default="small")
+    add_asr_arguments(parser)
     args = parser.parse_args()
     item = task_data(args.batch, args.task)
     events = history(args.batch, task=args.task)
@@ -184,7 +187,7 @@ def main() -> None:
             elif raw.exists() and item["initial_raw"]:
                 source = raw
             else:
-                source = transcribe(audio, item, folder(args.batch) / args.task / "chunks", args.model)
+                source = transcribe(audio, item, folder(args.batch) / args.task / "chunks", args.model, args.cpu_threads)
             kind, detail = "raw_ready", publish_raw(item, source)
     except Exception as exc:
         # 网络异常可能含 CDN 签名 URL；日志只收录异常类型和状态码。

@@ -3,3 +3,9 @@ level = "INFO"
 app_retention_days = 14
 error_retention_days = 90
 access_retention_days = 30
+
+[whisper]
+# 同时转写的分 P 数，每个进程负责一个分 P。
+processes = 5
+# 每个 Whisper 进程用于 CPU 推理的线程数。
+cpu_threads = 2

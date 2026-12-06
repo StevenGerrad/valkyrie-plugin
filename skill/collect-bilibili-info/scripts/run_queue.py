@@ -6,13 +6,17 @@ import sys
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
+from asr_config import add_asr_arguments
 from collect import history
 from batch import manifest
 
 
-def run_stage(batch: str, item: dict, stage: str, model: str, srt: Path | None) -> tuple[bool, str]:
+def run_stage(batch: str, item: dict, stage: str, model: str, srt: Path | None,
+              cpu_threads: int | None = None) -> tuple[bool, str]:
     """通过项目解释器启动独立工作进程，返回简短结果。"""
     cmd = [sys.executable, "-B", str(Path(__file__).with_name("collect.py")), batch, item["id"], stage, "--model", model]
+    if cpu_threads is not None:
+        cmd += ["--cpu-threads", str(cpu_threads)]
     if srt is not None and stage == "raw":
         cmd += ["--srt", str(srt)]
     child = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -25,7 +29,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("batch")
     parser.add_argument("--downloads", type=int, default=4, choices=range(1,5))
-    parser.add_argument("--asr", type=int, default=1, choices=range(1,4))
+    add_asr_arguments(parser, queue=True)
     parser.add_argument("--model", default="small")
     parser.add_argument("--captions", type=Path, help="已取得的平台或用户字幕目录，文件名为 <任务ID>.srt")
     args = parser.parse_args()
@@ -61,7 +65,7 @@ def main() -> None:
                 short = not any(is_short for _, _, is_short in futures.values())
                 item = (min if short else max)(ready, key=lambda t: t["duration_seconds"])
                 ready.remove(item)
-                f = pool.submit(run_stage, args.batch, item, "raw", args.model, captions[item["id"]])
+                f = pool.submit(run_stage, args.batch, item, "raw", args.model, captions[item["id"]], args.cpu_threads)
                 futures[f] = ("raw", item, short)
                 active_raw += 1
             if not futures:
