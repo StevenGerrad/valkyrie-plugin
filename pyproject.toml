@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "valkyrie-plugin"
+version = "0.1.0"
+description = "本地数字人加工资料 MCP"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["mcp>=2,<3", "pydantic>=2,<3"]
+
+[project.scripts]
+valkyrie-mcp = "ingestion.interaction.mcp.server:main"
+
+[tool.setuptools.packages.find]
+include = ["core", "core.*", "ingestion", "ingestion.*"]
+exclude = ["ingestion.docs*", "ingestion.test*"]
+
+[tool.setuptools.package-data]
+core = ["config.toml"]
