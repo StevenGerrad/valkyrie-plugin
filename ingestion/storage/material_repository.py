@@ -11,7 +11,7 @@ class MaterialRepository(Protocol):
     def list_processed_entries(
         self, author_id: int, *, after_id: int | None, limit: int,
     ) -> list[ProcessedMaterialEntry]:
-        """按资料 ID 升序查询已登记加工稿的目录。
+        """按投稿时间与分 P 顺序查询已登记加工稿的目录。
 
         :param author_id: 本地数字人 ID。
         :param after_id: 上一页末项的 ID，首次查询为空。

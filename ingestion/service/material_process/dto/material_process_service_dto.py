@@ -6,7 +6,7 @@ from typing import Self, Literal
 from pydantic import BaseModel, Field
 
 from ingestion.entity.platform import Platform
-from ingestion.entity.processed_material import ProcessedMaterialEntity, ProcessedMaterialEntry, SubtitleSegment
+from ingestion.entity.processed_material import BilibiliPart, ProcessedMaterialEntity, ProcessedMaterialEntry, SubtitleSegment
 
 
 class ListProcessedMaterialParam(BaseModel, frozen=True):
@@ -18,7 +18,7 @@ class ListProcessedMaterialParam(BaseModel, frozen=True):
     limit: int = Field(default=10, ge=1, le=20, strict=True)
 
 
-class ProcessedMaterialInfo(BaseModel):
+class ProcessedMaterialInfo(BilibiliPart):
     """供宿主选取一期资料的简要信息。"""
 
     #: 本地资料 ID。
@@ -33,7 +33,7 @@ class ProcessedMaterialInfo(BaseModel):
         :param entry: 仓储索引项。
         :returns: 对外的精简目录项。
         """
-        return cls(material_id=entry.material_id, title=entry.title)
+        return cls(**entry.model_dump())
 
 
 class ProcessedMaterialPage(BaseModel):
@@ -54,7 +54,7 @@ class ProcessedSubtitleInfo(BaseModel):
     global_keywords: list[str]
 
 
-class ProcessedMaterialDetail(BaseModel):
+class ProcessedMaterialDetail(BilibiliPart):
     """一期已加工资料的来源和正文，与 Avatar Agent 的加工详情字段一致。"""
 
     #: 资料的本地 ID。
@@ -88,6 +88,7 @@ class ProcessedMaterialDetail(BaseModel):
         :returns: 面向宿主的详情。
         """
         return cls(
+            **entity.model_dump(include=set(BilibiliPart.model_fields)),
             id=entity.id, author_id=entity.author_id, platform=entity.platform,
             created_at=entity.created_at, updated_at=entity.updated_at,
             source_key=entity.source_key, source_url=entity.source_url,

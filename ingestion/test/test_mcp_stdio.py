@@ -31,8 +31,14 @@ class ProcessedMaterialMcpTest(unittest.IsolatedAsyncioTestCase):
                     "processed_file": target.relative_to(data).as_posix() if item_id != 2 else None,
                 }
                 if item_id in (1, 4):
+                    bv = "BV1bJy7zbE4H"
+                    page, cid = (1, 43835000450) if item_id == 4 else (2, 43835000854)
+                    target = folder.parent / bv / str(cid) / "processed.json"
+                    target.parent.mkdir(parents=True)
+                    records[str(item_id)].update(source_key=bv, page=page, cid=cid, published_at="2026-11-22T12:00:00Z",
+                                                 processed_file=target.relative_to(data).as_posix())
                     target.write_text(json.dumps({
-                        "bvid": key, "sections": [{"start_time": 1, "end_time": 2, "text": key}],
+                        "bvid": bv, "cid": cid, "sections": [{"start_time": 1, "end_time": 2, "text": key}],
                         "global_keywords": ["test"],
                     }), encoding="utf-8")
             (data / "material.json").write_text(json.dumps({"records": records, "next_id": 6}), encoding="utf-8")
@@ -43,17 +49,27 @@ class ProcessedMaterialMcpTest(unittest.IsolatedAsyncioTestCase):
                 tools = await client.list_tools()
                 self.assertEqual({t.name for t in tools.tools}, {"list_processed_materials", "get_processed_material"})
                 page = await client.call_tool("list_processed_materials", {"avatar_id": 1, "limit": 2})
-                self.assertEqual(page.structured_content, {
-                    "items": [{"material_id": 1, "title": "BV1"}, {"material_id": 4, "title": "BV4"}],
-                    "next_after_id": 4,
-                })
-                last = await client.call_tool("list_processed_materials", {"avatar_id": 1, "after_id": 4})
-                self.assertEqual(last.structured_content, {"items": [{"material_id": 5, "title": "BV5"}], "next_after_id": None})
+                self.assertEqual([item["material_id"] for item in page.structured_content["items"]], [4, 1])
+                self.assertEqual(page.structured_content["next_after_id"], 1)
+                second = await client.call_tool("list_processed_materials", {"avatar_id": 1, "after_id": 4, "limit": 1})
+                self.assertEqual(second.structured_content["items"][0]["page"], 2)
+                self.assertEqual(second.structured_content["items"][0]["cid"], 43835000854)
+                last = await client.call_tool("list_processed_materials", {"avatar_id": 1, "after_id": 1})
+                self.assertEqual([item["material_id"] for item in last.structured_content["items"]], [5])
+                self.assertIsNone(last.structured_content["next_after_id"])
                 good = await client.call_tool("get_processed_material", {"avatar_id": 1, "material_id": 1})
                 self.assertFalse(good.is_error)
                 self.assertEqual(good.structured_content["result"]["processed_subtitle"]["segments"], [
                     {"start_seconds": 1.0, "end_seconds": 2.0, "text": "BV1"},
                 ])
+                first = await client.call_tool("get_processed_material", {"avatar_id": 1, "material_id": 4})
+                self.assertEqual(first.structured_content["result"]["cid"], 43835000450)
+                self.assertEqual(first.structured_content["result"]["processed_subtitle"]["segments"][0]["text"], "BV4")
+                swapped = folder.parent / "BV1bJy7zbE4H" / "43835000854" / "processed.json"
+                payload = json.loads(swapped.read_text())
+                swapped.write_text(json.dumps(dict(payload, cid=43835000450)))
+                wrong_part = await client.call_tool("get_processed_material", {"avatar_id": 1, "material_id": 1})
+                self.assertTrue(wrong_part.is_error)
                 for item_id in (2, 3, 999):
                     missing = await client.call_tool("get_processed_material", {"avatar_id": 1, "material_id": item_id})
                     self.assertFalse(missing.is_error)

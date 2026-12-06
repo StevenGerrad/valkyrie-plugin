@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+from datetime import datetime
 from pathlib import Path
 
 from ingestion.entity.processed_material import ProcessedMaterialEntity, ProcessedMaterialEntry, SubtitleSegment
@@ -38,25 +39,40 @@ class MaterialRepositoryImpl:
         except (ValueError, KeyError, TypeError) as exc:
             raise OSError("无法解析采集索引") from exc
 
+    @staticmethod
+    def _part(row: dict) -> dict:
+        """提取索引中的分 P 信息，兼容旧资料缺少的字段。"""
+        return dict(bvid=row["source_key"], cid=row.get("cid"), page=row.get("page"),
+                    part_title=row.get("part_title"), duration_seconds=row.get("duration_seconds"))
+
+    @staticmethod
+    def _order(item: tuple[str, dict]) -> tuple:
+        """依次按投稿发布时间降序、BV、分 P 顺序和资料 ID 排序。"""
+        key, row = item
+        published = row.get("published_at")
+        return (published is None, -datetime.fromisoformat(published).timestamp() if published else 0,
+                row["source_key"], row.get("page") or 1, int(key))
+
     def list_processed_entries(
         self, author_id: int, *, after_id: int | None, limit: int,
     ) -> list[ProcessedMaterialEntry]:
-        """筛选目标博主的已加工索引项并按 ID 取页。
+        """筛选目标博主的已加工索引项并按投稿和分 P 取页。
 
         :param author_id: 数字人 ID。
-        :param after_id: 排他的 ID 下界。
+        :param after_id: 上页末项 ID。
         :param limit: 最多返回的索引项数。
-        :returns: 按 ID 升序排列的目录项。
+        :returns: 按投稿和分 P 排列的目录项。
         :raises OSError: 索引结构损坏或读取失败。
         """
         records = self._records()
         try:
-            ids = sorted(
-                int(key) for key, row in records.items()
-                if row["author_id"] == author_id and row["processed_file"]
-                and int(key) > (after_id or 0)
-            )
-            entries = [ProcessedMaterialEntry(material_id=i, title=records[str(i)]["title"]) for i in ids[:limit]]
+            ordered = sorted(((key, row) for key, row in records.items()
+                              if row["author_id"] == author_id and row["processed_file"]), key=self._order)
+            start = 0
+            if after_id is not None:
+                start = next((i + 1 for i, (key, _) in enumerate(ordered) if int(key) == after_id), len(ordered))
+            entries = [ProcessedMaterialEntry(material_id=int(key), title=row["title"], **self._part(row))
+                       for key, row in ordered[start:start + limit]]
         except (KeyError, TypeError, ValueError) as exc:
             raise OSError("资料目录记录损坏") from exc
         logger.info("读取加工目录 author_id=%d count=%d", author_id, len(entries))
@@ -70,12 +86,16 @@ class MaterialRepositoryImpl:
         :raises ValueError: 路径不符合工作区布局。
         """
         relative = Path(row["processed_file"])
-        if relative.is_absolute() or relative.drive or len(relative.parts) != 4:
+        parts = relative.parts
+        bv = row["source_key"]
+        if (relative.is_absolute() or relative.drive or not parts
+                or not re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", parts[0])
+                or not re.fullmatch(r"BV[A-Za-z0-9]+", bv)):
             raise ValueError("加工稿路径无效")
-        slug, platform, folder, filename = relative.parts
-        if (not re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", slug)
-                or platform != "bilibili" or folder != "processed"
-                or filename != f"{row['source_key']}.json"):
+        cid = row.get("cid")
+        expected = (("bilibili", "processed", f"{bv}.json") if cid is None
+                    else ("bilibili", bv, str(cid), "processed.json"))
+        if parts[1:] != expected or row["platform"] != "bilibili":
             raise ValueError("加工稿位置与索引不一致")
         path = (self._root / relative).resolve()
         if not path.is_relative_to(self._root):
@@ -96,10 +116,11 @@ class MaterialRepositoryImpl:
                 logger.info("未命中加工稿 author_id=%d material_id=%d", author_id, material_id)
                 return None
             data = json.loads(self._processed_path(row).read_text(encoding="utf-8"))
-            if data["bvid"] != row["source_key"] or not isinstance(data["sections"], list):
+            if (data["bvid"] != row["source_key"] or data.get("cid") != row.get("cid")
+                    or not isinstance(data["sections"], list)):
                 raise ValueError("加工稿来源或片段结构无效")
             material = ProcessedMaterialEntity(
-                id=material_id, author_id=author_id, platform=row["platform"],
+                **self._part(row), id=material_id, author_id=author_id, platform=row["platform"],
                 source_key=row["source_key"], source_url=row["source_url"], title=row["title"],
                 created_at=row["created_at"], updated_at=row["updated_at"], published_at=row["published_at"],
                 segments=[SubtitleSegment(start_seconds=s["start_time"], end_seconds=s["end_time"], text=s["text"])

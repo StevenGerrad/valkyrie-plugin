@@ -59,7 +59,7 @@ def create_server(service: MaterialProcessService) -> MCPServer:
     """
     server = MCPServer("valkyrie-ingestion")
 
-    @server.tool(description="按博主列出已加工期目，仅返回资料 ID、标题和下一页游标。")
+    @server.tool(description="按博主列出已加工期目，返回资料 ID、投稿与分 P 信息及下一页游标。")
     async def list_processed_materials(
         avatar_id: LocalId, after_id: LocalId | None = None,
         limit: Annotated[int, Field(strict=True, ge=1, le=20)] = 10,

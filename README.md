@@ -35,3 +35,5 @@ uv run --locked valkyrie-mcp --workspace .
 | [加工材料](skill/process-material/SKILL.md) | 按资料 ID 校对已有原稿，写入加工 JSON，并通过 MCP 读回。 |
 
 原稿及加工文件随工作区保存。各层运行日志在 `logs/ingestion/`，通过同一 `run_id` 关联一次 MCP 调用。[采集模块架构设计](ingestion/docs/spec/模块架构设计.md)
+
+每个分 P 以 BV + CID 唯一定位，单 P 也有 CID。每份资料沿用自己的 material_id，目录按发布时间从新到旧、同一投稿内按 page 升序。用列表返回的 next_after_id 翻页；详情按本地 ID 读回。原稿和加工稿保存在 data/<slug>/bilibili/<BV>/<CID>/。

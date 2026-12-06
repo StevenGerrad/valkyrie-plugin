@@ -8,7 +8,22 @@ from typing import Self
 from .platform import Platform
 
 
-class ProcessedMaterialEntry(BaseModel, frozen=True):
+class BilibiliPart(BaseModel, frozen=True):
+    """资料来源分 P，旧索引中未知的字段为空。"""
+
+    #: 投稿的 BV 号。
+    bvid: str
+    #: 分 P 的内容编号。
+    cid: int | None = Field(default=None, gt=0)
+    #: 从 1 开始的分 P 顺序。
+    page: int | None = Field(default=None, gt=0)
+    #: 平台分 P 标题。
+    part_title: str | None = None
+    #: 分 P 时长（秒）。
+    duration_seconds: int | None = Field(default=None, ge=0)
+
+
+class ProcessedMaterialEntry(BilibiliPart):
     """目录查询需要的一条已加工资料记录。"""
 
     #: 资料在工作区内的全局 ID。
@@ -39,7 +54,7 @@ class SubtitleSegment(BaseModel, frozen=True):
         return self
 
 
-class ProcessedMaterialEntity(BaseModel, frozen=True):
+class ProcessedMaterialEntity(BilibiliPart):
     """从本地索引与单期加工文件还原的实体。"""
 
     #: 资料的全局 ID。
