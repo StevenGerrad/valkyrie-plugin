@@ -6,10 +6,13 @@ import sys
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-from workspace import find, now, read_json, save, write_lock
-from validate_srt import read_cues
+sys.path[:0] = [
+    str(Path(__file__).resolve().parents[3] / "vibe-coding-execution/scripts"),
+    str(Path(__file__).resolve().parents[1]),
+]
+from common.workspace import find, now, read_json, save, write_lock
+from common.srt import read_cues
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "vibe-coding-execution/scripts"))
 from batch import initialize
 
 

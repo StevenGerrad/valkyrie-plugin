@@ -2,11 +2,13 @@
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from workspace import digest, now, read_json, save, write_lock
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from common.workspace import digest, now, read_json, save, write_lock
 
 
 def fetch(endpoint, **params):

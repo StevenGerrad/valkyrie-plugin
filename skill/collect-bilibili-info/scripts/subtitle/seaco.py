@@ -6,18 +6,12 @@ import logging
 import re
 import subprocess
 from importlib.metadata import version
+import sys
 from pathlib import Path
 
-from validate_srt import read_cues
-from workspace import atomic, digest, read_json, save
-
-def stamp(seconds: float) -> str:
-    """将秒数转换为 SRT 毫秒时间码。"""
-    minutes, ms = divmod(round(seconds * 1000), 60000)
-    h, m = divmod(minutes, 60)
-    s, ms = divmod(ms, 1000)
-    return f"{h:02}:{m:02}:{s:02},{ms:03}"
-
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from common.srt import read_cues, stamp
+from common.workspace import atomic, digest, read_json, save
 
 def boundaries(audio: Path, duration: float) -> list[float]:
     """靠近三分钟处分块，优先在静音间隙切开，减少切断词句。"""

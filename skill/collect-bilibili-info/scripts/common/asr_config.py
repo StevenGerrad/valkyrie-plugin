@@ -24,7 +24,7 @@ def add_asr_arguments(parser: argparse.ArgumentParser, *, queue: bool = False) -
     :param parser: 当前采集入口的参数解析器。
     :param queue: 批量调度入口还需读取并发进程数。
     """
-    path = Path(__file__).resolve().parents[3] / "core" / "config.toml"
+    path = Path(__file__).resolve().parents[4] / "core" / "config.toml"
     with path.open("rb") as stream:
         settings = tomllib.load(stream).get("asr", {})
     if settings.get("backend") != "seaco" or not settings.get("model"):

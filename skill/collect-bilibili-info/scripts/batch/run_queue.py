@@ -6,15 +6,18 @@ import sys
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from asr_config import add_asr_arguments
-from collect import history
-from batch import manifest
+sys.path[:0] = [
+    str(Path(__file__).resolve().parents[3] / "vibe-coding-execution/scripts"),
+    str(Path(__file__).resolve().parents[1]),
+]
+from common.asr_config import add_asr_arguments
+from batch import history, manifest
 
 
 def run_stage(batch: str, item: dict, stage: str, model: str, srt: Path | None,
               cpu_threads: int | None = None) -> tuple[bool, str]:
     """通过项目解释器启动独立工作进程，返回简短结果。"""
-    cmd = [sys.executable, "-B", str(Path(__file__).with_name("collect.py")), batch, item["id"], stage, "--model", model]
+    cmd = [sys.executable, "-B", str(Path(__file__).resolve().parents[1] / "subtitle" / "collect.py"), batch, item["id"], stage, "--model", model]
     if cpu_threads is not None:
         cmd += ["--cpu-threads", str(cpu_threads)]
     if srt is not None and stage == "raw":

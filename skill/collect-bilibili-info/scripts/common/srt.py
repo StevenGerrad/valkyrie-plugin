@@ -4,6 +4,14 @@ import re
 from pathlib import Path
 
 
+def stamp(seconds: float) -> str:
+    """将秒数转换为 SRT 毫秒时间码。"""
+    minutes, ms = divmod(round(seconds * 1000), 60000)
+    h, m = divmod(minutes, 60)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02}:{m:02}:{s:02},{ms:03}"
+
+
 def timestamp(value: str) -> int:
     """把 SRT 时间转换为毫秒。"""
     match = re.fullmatch(r"(\d{2,}):([0-5]\d):([0-5]\d),(\d{3})", value)

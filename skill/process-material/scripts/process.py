@@ -6,11 +6,12 @@ import re
 import sys
 from pathlib import Path
 
+SKILLS = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(SKILLS / "vibe-coding-execution/scripts"), str(SKILLS / "collect-bilibili-info/scripts")]
 from validate_processed import validate
-from validate_srt import read_cues
-from workspace import digest, find, now, read_json, save, write_lock
+from common.srt import read_cues
+from common.workspace import digest, find, now, read_json, save, write_lock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "vibe-coding-execution/scripts"))
 from batch import folder, history, record, task_data
 
 

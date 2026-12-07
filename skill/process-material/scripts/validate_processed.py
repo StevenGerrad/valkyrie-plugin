@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "collect-bilibili-info" / "scripts"))
-from validate_srt import read_cues
+from common.srt import read_cues
 
 
 def validate(srt: Path, processed: Path, bvid: str, cid: int, duration: float | None) -> int:

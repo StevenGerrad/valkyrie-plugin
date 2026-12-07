@@ -7,9 +7,14 @@ from urllib.error import HTTPError
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 
-from collect import folder, history, record, stamp
-from batch import manifest
-from validate_srt import read_cues
+import sys
+
+sys.path[:0] = [
+    str(Path(__file__).resolve().parents[3] / "vibe-coding-execution/scripts"),
+    str(Path(__file__).resolve().parents[1]),
+]
+from batch import folder, history, manifest, record
+from common.srt import read_cues, stamp
 
 
 def get_json(url: str, referer: str) -> dict | list:

@@ -10,11 +10,14 @@ import tempfile
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-from asr_config import add_asr_arguments
-from validate_srt import read_cues
-from workspace import atomic, digest, find, now, read_json, save, write_lock
+sys.path[:0] = [
+    str(Path(__file__).resolve().parents[3] / "vibe-coding-execution/scripts"),
+    str(Path(__file__).resolve().parents[1]),
+]
+from common.asr_config import add_asr_arguments
+from common.srt import read_cues
+from common.workspace import atomic, digest, find, now, read_json, save, write_lock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "vibe-coding-execution/scripts"))
 from batch import folder, history, record, task_data
 
 
@@ -52,7 +55,7 @@ def download(item: dict, path: Path) -> None:
 
 def transcribe(audio: Path, item: dict, cache: Path, model_name: str, cpu_threads: int) -> tuple[Path, dict]:
     """调用采集 skill 的 CPU 环境，返回加工前原稿及其来源。"""
-    runtime = Path(__file__).resolve().parents[1] / "asr" / ".venv"
+    runtime = Path(__file__).resolve().parents[2] / "asr" / ".venv"
     python = runtime / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     if not python.is_file():
         raise ValueError("请先运行 uv sync --locked --project skill/collect-bilibili-info/asr")

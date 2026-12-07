@@ -9,8 +9,8 @@ import sys
 SKILLS = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(SKILLS / "vibe-coding-execution/scripts"), str(SKILLS / "collect-bilibili-info/scripts")]
 from batch import history, manifest
-from validate_srt import read_cues
-from workspace import digest, find, read_json
+from common.srt import read_cues
+from common.workspace import digest, find, read_json
 
 
 def timestamp(event: dict) -> datetime:
