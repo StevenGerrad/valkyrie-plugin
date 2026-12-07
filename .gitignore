@@ -19,3 +19,6 @@ __pycache__/
 
 # 本机 IDE 配置
 /.idea/
+
+# 临时文件
+.tmp
