@@ -30,7 +30,6 @@ def main() -> None:
     parser.add_argument("batch")
     parser.add_argument("--downloads", type=int, default=4, choices=range(1,5))
     add_asr_arguments(parser, queue=True)
-    parser.add_argument("--model", default="small")
     parser.add_argument("--captions", type=Path, help="已取得的平台或用户字幕目录，文件名为 <任务ID>.srt")
     parser.add_argument("--for-processing", action="store_true", help="联动补缺时保留已有加工稿")
     args = parser.parse_args()

@@ -50,75 +50,20 @@ def download(item: dict, path: Path) -> None:
         Path(name).unlink(missing_ok=True)
 
 
-def stamp(seconds: float) -> str:
-    """将秒数转换为 SRT 毫秒时间码。"""
-    minutes, ms = divmod(round(seconds * 1000), 60000)
-    h, m = divmod(minutes, 60)
-    s, ms = divmod(ms, 1000)
-    return f"{h:02}:{m:02}:{s:02},{ms:03}"
-
-
-def boundaries(audio: Path, duration: float) -> list[float]:
-    """靠近三分钟处分块，优先在静音间隙切开，减少切断词句。"""
-    points = [0.0]
-    if duration > 225:
-        detected = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-i", str(audio),
-                                   "-af", "silencedetect=noise=-34dB:d=0.28", "-vn", "-f", "null", "-"],
-                                  capture_output=True, text=True, errors="replace", check=True)
-        gaps = [float(end)-float(width)/2 for end, width in
-                re.findall(r"silence_end: ([\d.]+) \| silence_duration: ([\d.]+)", detected.stderr)]
-        while duration - points[-1] > 225:
-            target = points[-1] + 180
-            nearby = [t for t in gaps if abs(t-target) < 27]
-            points.append(min(nearby, key=lambda t: abs(t-target)) if nearby else target)
-    return [*points, duration]
-
-
-def transcribe(audio: Path, item: dict, cache: Path, model_name: str, cpu_threads: int) -> Path:
-    """按音轨摘要、模型和解码参数隔离断点缓存。"""
-    import hashlib
-    import importlib.metadata
-    import numpy as np
-    from faster_whisper import BatchedInferencePipeline, WhisperModel
-    from opencc import OpenCC
-
+def transcribe(audio: Path, item: dict, cache: Path, model_name: str, cpu_threads: int) -> tuple[Path, dict]:
+    """调用采集 skill 的 CPU 环境，返回加工前原稿及其来源。"""
+    runtime = Path(__file__).resolve().parents[1] / "asr" / ".venv"
+    python = runtime / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if not python.is_file():
+        raise ValueError("请先运行 uv sync --locked --project skill/collect-bilibili-info/asr")
+    glossary = Path("prompt") / Path(item["directory"]).parts[1] / "transcription/glossary.txt"
     duration = audio_duration(audio, item["duration_seconds"])
-    glossary = Path("prompt") / Path(item["directory"]).parts[1] / "transcription/glossary.md"
-    prompt = glossary.read_text(encoding="utf-8-sig") if glossary.exists() else ""
-    params = [digest(audio), model_name, prompt, "zh-int8-beam1-vad-silence180-v1",
-              importlib.metadata.version("faster-whisper")]
-    cache = cache / hashlib.sha256(json.dumps(params).encode()).hexdigest()
-    cache.mkdir(parents=True, exist_ok=True)
-    pipeline = None
-    convert = OpenCC("t2s")
-    cues = []
-    cuts = cache / "boundaries.json"
-    if not cuts.exists():
-        save(cuts, {"points": boundaries(audio, duration)})
-    points = read_json(cuts)["points"]
-    for i, (start, end) in enumerate(zip(points, points[1:])):
-        chunk = cache / f"chunk-{i}.json"
-        if not chunk.exists():
-            if pipeline is None:
-                model = WhisperModel(model_name, device="cpu", compute_type="int8",
-                                     cpu_threads=cpu_threads, local_files_only=True)
-                pipeline = BatchedInferencePipeline(model)
-            length = end - start
-            blob = subprocess.check_output(["ffmpeg", "-v", "error", "-ss", str(start), "-i", str(audio),
-                                            "-t", str(length), "-ac", "1", "-ar", "16000", "-f", "s16le", "-"])
-            samples = np.frombuffer(blob, dtype=np.int16).astype(np.float32) / 32768
-            segments, _ = pipeline.transcribe(samples, language="zh", beam_size=1, batch_size=8,
-                                              vad_filter=True, initial_prompt=prompt or None)
-            parts = [[start+s.start, start+min(s.end, length), convert.convert(s.text.strip())]
-                     for s in segments if s.text.strip() and round(s.start*1000) < round(min(s.end, length)*1000)]
-            save(chunk, {"cues": parts})
-        cues.extend(read_json(chunk)["cues"])
-    srt = cache / "raw.srt"
-    body = "\n\n".join(f"{i}\n{stamp(a)} --> {stamp(b)}\n{text}" for i,(a,b,text) in enumerate(cues, 1))
-    atomic(srt, (body + "\n").encode())
-    read_cues(srt, item["duration_seconds"])
-    return srt
-
+    run = subprocess.run([str(python), str(Path(__file__).with_name("seaco.py")), str(audio),
+                          str(duration), str(glossary), str(cache), str(Path(model_name).expanduser()),
+                          str(cpu_threads)], stdout=subprocess.PIPE, encoding="utf-8",
+                         env={**os.environ, "PYTHONIOENCODING": "utf-8"}, check=True)
+    detail = json.loads(run.stdout.strip().splitlines()[-1])
+    return Path(detail.pop("srt")), detail
 
 def publish_raw(item: dict, source: Path, backup: Path | None = None, replace_sha: str | None = None) -> dict:
     """持锁提交原稿，或按明确指定的版本修复原稿时间码。
@@ -192,7 +137,6 @@ def main() -> None:
     parser.add_argument("stage", choices=["audio", "raw"])
     parser.add_argument("--srt", type=Path, help="平台或用户提供的该分 P 字幕")
     parser.add_argument("--replace-raw-sha", help="配合 --srt 修复已有原稿时间码时指定旧版 SHA-256")
-    parser.add_argument("--model", default="small")
     add_asr_arguments(parser)
     args = parser.parse_args()
     if args.replace_raw_sha and (args.stage != "raw" or not args.srt or
@@ -215,15 +159,17 @@ def main() -> None:
             kind, detail = "audio_ready", dict(bytes=audio.stat().st_size, reused=reused)
         else:
             raw = directory / "raw.srt"
+            metadata = {}
             if args.srt:
                 source, origin = args.srt, "repaired_srt" if args.replace_raw_sha else "provided_srt"
             elif raw.exists() and item["initial_raw"]:
                 source, origin = raw, "reused_srt"
             else:
-                source = transcribe(audio, item, folder(args.batch) / args.task / "chunks", args.model, args.cpu_threads)
-                origin = "whisper"
+                source, metadata = transcribe(audio, item, folder(args.batch) / args.task / "chunks", args.model, args.cpu_threads)
+                origin = metadata["origin"]
             backup = folder(args.batch) / args.task / f"raw.before-{args.replace_raw_sha}.srt" if args.replace_raw_sha else None
             kind, detail = "raw_ready", publish_raw(item, source, backup, args.replace_raw_sha)
+            detail.update(metadata)
             detail["origin"] = origin
     except Exception as exc:
         # 网络异常可能含 CDN 签名 URL；日志只收录异常类型和状态码。
@@ -236,4 +182,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

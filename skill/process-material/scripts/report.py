@@ -202,7 +202,7 @@ def main() -> None:
         elif raw_current:
             raw_event = raw_ready["detail"]
             counts["原稿修复" if t["initial_material_id"] and not first.get("audio_started") and
-                   raw_event.get("origin") != "whisper" else "原稿新增"] += 1
+                   raw_event.get("origin") not in {"whisper", "seaco"} else "原稿新增"] += 1
         if not args.raw_only:
             if legacy_read or (reused and confirmed):
                 warning = legacy[t["id"]] if legacy_read else done_detail.get("validation_warning", "")
@@ -233,7 +233,7 @@ def main() -> None:
         collect = interval(audio_start or raw_start, raw_ready, spans["采集总耗时"]) if not raw_reused else "复用"
         audio = interval(audio_start, audio_end, spans["音轨获取"])
         asr = (interval(raw_start, raw_ready, spans["转写并入库"])
-               if origin == "whisper" or (origin is None and audio_end and raw_current) else "-")
+               if origin in {"whisper", "seaco"} or (origin is None and audio_end and raw_current) else "-")
         title = t["title"].replace("|", r"\|").replace("\n", " ")
         cells = [t["rank"], f"[{title}]({t['url']})", t["bvid"], t["page"], t["cid"],
                  duration(t["video_duration"]), duration(t["duration_seconds"]), mid or "-", nraw or "-", link(raw),
@@ -273,4 +273,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

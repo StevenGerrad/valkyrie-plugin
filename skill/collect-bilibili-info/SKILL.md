@@ -11,9 +11,17 @@ description: 初始化、读取或手动刷新已登记 UP 主的 Bilibili 投�
 
 1. 只盘点时直接读本地目录。执行批次时用 `PY -B skill/collect-bilibili-info/scripts/plan_batch.py BATCH AVATAR START END` 固定选期；仅在所选 BV 缺分 P 时加 `--fetch-pages`。输出清单后展示下述覆盖表和目标表。已有批次直接读取原清单。
 2. 优先使用已校验的用户字幕。需要查平台时运行 [probe_captions.py](scripts/probe_captions.py) 的 `BATCH` 入口，按冻结的 BV + CID 查询公开中文字幕。返回可用、未提供或查询失败，并把可用 SRT 写入批次的 `captions/`。明确未提供时转写音轨。查询失败先核对原因，决定是否重试或从音轨补齐。遇风控时暂停网络队列，记录错误码并单独核对会话状态。
-   - 运行 [run_queue.py](scripts/run_queue.py) 的 `BATCH --captions DIR`，传入已校验的字幕目录，文件名为 `<任务ID>.srt`。无可用字幕目录时省略参数。联动补缺时给两个入口都加 `--for-processing`，保留开批时已有加工稿，由加工入口读回复用。转写前检查 FFmpeg、FFprobe、faster-whisper、OpenCC 和本地模型缓存。
-3. 下载和转写各自调度。本地 Whisper 的默认并发取自[项目配置](../../core/config.toml)的 `[whisper]` 节，当前为 5 个转写进程、每进程 2 个 CPU 推理线程。多进程时持续留一路处理已就绪短稿，其余按长稿调度；按首份原稿就绪时间和整批耗时评估。每份 SRT 单独校验、持锁提交、读回并发出 raw_ready，主代理可立即安排校对。
+   - 运行 [run_queue.py](scripts/run_queue.py) 的 `BATCH --captions DIR`，传入已校验的字幕目录，文件名为 `<任务ID>.srt`。无可用字幕目录时省略参数。联动补缺时给两个入口都加 `--for-processing`，保留开批时已有加工稿，由加工入口读回复用。首次转写前按下方说明准备 FFmpeg、FFprobe、CPU 环境和本地 SeACo 权重。
+3. 下载和转写各自调度。本地 SeACo 的默认并发取自[项目配置](../../core/config.toml)的 `[asr]` 节，当前为 1 个转写进程、每进程 4 个 CPU 推理线程。多进程时持续留一路处理已就绪短稿，其余按长稿调度；按首份原稿就绪时间和整批耗时评估。每份 SRT 单独校验、持锁提交、读回并发出 raw_ready，主代理可立即安排校对。
 4. 断点以音频摘要、模型、参数、词表版本隔离。恢复时根据事件只重试失败或未完成阶段；已校验的原稿、音轨和兼容切块依次复用。单项补采入口为 [collect.py](scripts/collect.py) 的 audio / raw 子命令。网络重试只影响网络队列。
+
+## 本地音频首次转写
+
+在插件根目录执行 `uv sync --locked --project skill/collect-bilibili-info/asr --python 3.12` 安装 CPU 转写环境。采集脚本会用该环境运行 SeACo，已有字幕的登记和复用可直接通过项目 Python 完成。
+
+使用 ModelScope 的 `iic/speech_seaco_paraformer_large_asr_nat-zh-cn-16k-common-vocab8404-pytorch` 模型目录。将完整权重与配置放入 [core/config.toml](../../core/config.toml) 的 `[asr].model` 指定位置；已有本地副本时也可用 `--model 本地目录` 覆盖。每个分 P 按静音分块恢复，Silero VAD 标出语音区间，SeACo 识别这些区间并生成 SRT。
+
+从任务目录取得博主 slug。读取该工作区的 `prompt/<slug>/transcription/glossary.txt`，每行一个确认的 UTF-8 正写词。术语维护时对照该博主的 `proofreading.md`，保留已确认的简称，把误写、例句和待核项留给校对。缺少术语表时按无提示模式转写。`raw_ready` 事件记录 `origin=seaco`、模型与词表摘要、词数和 FunASR 版本。已有原稿按原批次规则复用；词表更新后，新转写使用新的缓存版本。
 
 ## 投稿目录
 
@@ -62,7 +70,7 @@ description: 初始化、读取或手动刷新已登记 UP 主的 Bilibili 投�
 ## 逐期采集
 
 1. 将用户指定的序号按本批列表固定为 BV。需要采集时先展示目标清单，每个分 P 一行，包含投稿序号、链接到原视频的标题和单列 BV 号。已有有效原稿时复用原稿和资料 ID。整条投稿展开 pages；指定分 P 则只处理所选页。每个 BV + CID 独立分配一个 material_id。
-2. 开始处理该期来源时记录起点。优先取得用户提供或平台已有的字幕；需要转写时保存音轨，调用本地可用的 FFmpeg、Whisper，读取可用的 `prompt/<slug>/transcription/glossary.md`。保留正文和时间码，准备 `data/<slug>/bilibili/<BV>/<CID>/raw.srt`。
+2. 开始处理该期来源时记录起点。优先取得用户提供或平台已有的字幕；需要转写时保存音轨，调用本地 SeACo，读取当前博主的 `prompt/<slug>/transcription/glossary.txt`。保留正文和时间码，准备 `data/<slug>/bilibili/<BV>/<CID>/raw.srt`。
 3. 用 `collect.py BATCH TASK raw` 提交原稿。恢复历史暂存稿时先核对来源、CID、SRT 摘要和段数，再传 `--srt 路径`。在工作区写锁内重读 `data/material.json`，按作者、平台、BV、CID 沿用既有资料 ID，新记录取当前 `next_id`。先原子写入正式 SRT，再登记来源、分 P 元数据、时间、相对 `data/` 的 `raw_file` 及原稿 SHA-256（`content_hash`）。新记录的 `processed_file` 初始为 null，复用时保留原有指针。
 4. 从正式索引读回原稿，核对 BV、CID、路径、摘要、时间码和实际段数后结束计时。按同一投稿快照复核选中分 P 的原稿覆盖。若快照缺少分 P 元数据，按“投稿目录”使用可追溯的整条详情补齐；原稿是否已入库始终由索引和正式 SRT 推导，无需向 `submissions.json` 写状态标记。失败时记录原因和截至失败的耗时，重试计入本期。采集只记录耗时，复用原稿填“复用”。
 5. 每期原稿正式读回后即可交给加工 Skill，返回 avatar_id、资料 ID、BV、CID、page、分 P 标题和时长、原稿路径、段数和采集耗时。联动任务由加工 Skill 出一份合并报告。
@@ -73,7 +81,7 @@ description: 初始化、读取或手动刷新已登记 UP 主的 Bilibili 投�
 
 - 按本批快照固定序号与 BV，按 BV 去重。再按所选分 P 展开任务，以 BV + CID 去重。
 - 使用独立的下载和转写队列。最多同时下载 4 条。音轨下载完成后校验可解码、时长与所选分 P 相符，立即进入转写队列。
-- 每个转写进程同一时间处理一个分 P。长期调整并发时，修改 `[whisper]` 下的 `processes` 和 `cpu_threads`。单批覆盖用 `run_queue.py BATCH --asr 4 --cpu-threads 1`；单项补采也可用 `collect.py BATCH TASK raw --cpu-threads 1`。两个参数均取正整数。开批记录生效的进程上限和每进程线程数，结束时另外统计实际并发峰值。
+- 每个转写进程同一时间处理一个分 P。长期调整并发时，修改 `[asr]` 下的 `processes` 和 `cpu_threads`。单批覆盖用 `run_queue.py BATCH --asr 4 --cpu-threads 1`；单项补采也可用 `collect.py BATCH TASK raw --cpu-threads 1`。两个参数均取正整数。开批记录生效的进程上限和每进程线程数，结束时另外统计实际并发峰值。
 - 同一 BV + CID 同时只有一个写稿任务，索引串行持锁更新。按事件分别统计音轨获取、音轨就绪到转写开始的等待、转写及原稿入库、采集总耗时。采集总耗时包含中间排队和重试。原稿复用、外部字幕导入和本地转写分别记录来源。本地转写注明模型，采集阶段不统计 token。
 
 ## 最终报告
