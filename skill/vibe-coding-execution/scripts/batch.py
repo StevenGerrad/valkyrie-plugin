@@ -12,9 +12,9 @@ def folder(batch: str) -> Path:
     """解析工作区内的批次目录，拒绝路径穿越。"""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}", batch):
         raise ValueError("批次 ID 只允许字母、数字、下划线和连字符")
-    root = Path.cwd().resolve()
-    path = (root / "logs" / "web-coding" / batch).resolve()
-    if not path.is_relative_to(root / "logs" / "web-coding"):
+    log_root = Path.cwd().resolve() / "logs" / "vibe-coding"
+    path = (log_root / batch).resolve()
+    if not path.is_relative_to(log_root):
         raise ValueError("批次目录超出工作区")
     return path
 

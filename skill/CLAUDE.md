@@ -14,7 +14,7 @@
 像 Spring 中无状态的服务层 Bean 一样，同一份 Skill 可以服务不同博主和批次。Skill 可以定义状态的结构、存放位置、读写时机和恢复规则，也可以提供执行这些规则的脚本。每次调用通过参数取得工作区及任务标识，读取外部状态；需要跨调用保留的信息必须写回工作区。不得把某次执行的状态写进 `skill/`，也不得依赖上一次聊天的上下文才能继续工作。
 
 - **正式资料**按作者、平台和来源定位。B 站的 `submissions.json` 保存投稿顺序和分 P 来源信息，`data/material.json` 保存每份资料的 ID 与正式文件路径。本地覆盖按投稿目录关联资料索引并读回相应文件计算。
-- **批次状态**由工作区的 `logs/web-coding/<批次ID>/` 持有，包括本次任务清单、派工进度、耗时和验收结果。如何维护与恢复这些状态，统一由 [Vibe Coding 执行规范的批次状态协议](vibe-coding-execution/references/batches.md) 定义，其他 Skill 复用这份协议。
+- **批次状态**由工作区的 `logs/vibe-coding/<批次ID>/` 持有，包括本次任务清单、派工进度、耗时和验收结果。如何维护与恢复这些状态，统一由 [Vibe Coding 执行规范的批次状态协议](vibe-coding-execution/references/batches.md) 定义，其他 Skill 复用这份协议。
 
 ## 运行复盘与 Skill 迭代
 

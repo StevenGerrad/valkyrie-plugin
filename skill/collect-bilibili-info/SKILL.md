@@ -16,7 +16,7 @@ description: 初始化、读取或手动刷新已登记 UP 主的本地 Bilibili
 
 ## 投稿目录
 
-每个 UP 主使用一份 UTF-8 文件 `data/<slug>/bilibili/submissions.json`，供 Web Coding 工具读取。列出投稿、按序号选期和续做上一批时，默认读取这份文件。开始批次时固定 `snapshot_at` 和所选序号对应的 BV。经过几天本身不触发刷新。
+每个 UP 主使用一份 UTF-8 文件 `data/<slug>/bilibili/submissions.json`，供 Vibe Coding 工具读取。列出投稿、按序号选期和续做上一批时，默认读取这份文件。开始批次时固定 `snapshot_at` 和所选序号对应的 BV。经过几天本身不触发刷新。
 
 | 位置 | 字段及含义 |
 |---|---|

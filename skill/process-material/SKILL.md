@@ -25,7 +25,7 @@ description: 盘点博主原稿和加工稿的覆盖区间，按投稿序号或�
 联动批次使用采集环节已冻结的清单和[批次状态协议](../vibe-coding-execution/references/batches.md)。以下 PY 指工作区的项目 Python；P 为 [process.py](scripts/process.py)，命令自工作区根运行。
 
 1. 已有有效原稿先由采集入口登记 raw_ready。对初始就有加工稿且无需重做的任务，主代理直接执行 `PY -B P BATCH TASK verify`，记复用。其余由主代理认领/派工，子代理执行 `PY -B P BATCH TASK prepare`，一次读入标题、整期带段号正文及原稿 SHA。无需在提示中复制资料 ID、字幕全文、时间码或路径。
-2. 子代理在 `logs/web-coding/BATCH/TASK/edits.json` 写入 `{"sections":[{"first":1,"last":1,"text":"校对后的正文"}],"global_keywords":["关键词"]}`。从 1 起连续覆盖原段号；合并相邻段时指定首末号。可归属的用量填可选字段 usage（input、cached、output、total 及 source）；缺少数据留空。运行 `PY -B P BATCH TASK stage`，由脚本从原稿取首尾时间、生成原格式 JSON 并校验。回复任务 ID、阶段和需复核的原段号。
+2. 子代理在 `logs/vibe-coding/BATCH/TASK/edits.json` 写入 `{"sections":[{"first":1,"last":1,"text":"校对后的正文"}],"global_keywords":["关键词"]}`。从 1 起连续覆盖原段号；合并相邻段时指定首末号。可归属的用量填可选字段 usage（input、cached、output、total 及 source）；缺少数据留空。运行 `PY -B P BATCH TASK stage`，由脚本从原稿取首尾时间、生成原格式 JSON 并校验。回复任务 ID、阶段和需复核的原段号。
 3. **正文复核与格式校验分别执行。** 模型通读正文，重点检查提示词串入、重复噪声、人名/公司名、金额单位和明显不通顺的估值表述。命中疑点记录原段号和理由，按该段时间从本地音频定点回听；无法听清就保留待核标记。避免靠合并时间区间掩盖未辨清的语音。格式或 MCP 通过只能证明结构、覆盖或读回一致。
 4. 主代理审阅暂存稿和疑点，执行 `PY -B P BATCH TASK commit`，随后 `PY -B P BATCH TASK verify`。明确获准重做且目标仍是旧版本时才传 `--replace-sha 原加工稿摘要`。commit 完成而读回中断就单独重试 verify。返工回原执行者，按协议重试并保留历次记录。
 5. 正式读回后，用 [report.py](scripts/report.py) 从清单和事件生成窗口表格，按下文核实正式链接并补充全批资源与用量。联动任务复用同一批次的原稿读回记录。
