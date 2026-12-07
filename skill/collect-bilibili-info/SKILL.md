@@ -10,7 +10,8 @@ description: 初始化、读取或手动刷新已登记 UP 主的本地 Bilibili
 在工作区根目录使用项目 Python（Windows 为 `.\.venv\Scripts\python.exe`，命令示例中的 PY 指该解释器）。脚本随 Skill 维护，运行文件遵循[执行 Skill 的批次状态协议](../vibe-coding-execution/references/batches.md)。
 
 1. 只盘点时直接读本地目录。执行批次时用 `PY -B skill/collect-bilibili-info/scripts/plan_batch.py BATCH AVATAR START END` 固定选期；仅在所选 BV 缺分 P 时加 `--fetch-pages`。输出清单后展示下述覆盖表和目标表。已有批次直接读取原清单。
-2. 优先取得平台 / 用户提供的 SRT。将有效的该分 P 字幕放入批次输入目录，名为 `<任务ID>.srt`；没有可用字幕时走本地转写。调用 [run_queue.py](scripts/run_queue.py)：`PY -B skill/collect-bilibili-info/scripts/run_queue.py BATCH --captions DIR`。没有输入目录可省略 captions。先检查 FFmpeg、FFprobe、项目环境的 faster-whisper、OpenCC 和本地模型缓存。脚本支持公开音轨；需认证时用已配置会话按同一 BV+CID 获取并校验音频。遇风控先停网络队列，记录接口和错误码，单独核对登录状态。
+2. 优先使用已校验的用户字幕。需要查平台时运行 [probe_captions.py](scripts/probe_captions.py) 的 `BATCH` 入口，按冻结的 BV + CID 查询公开中文字幕。返回可用、未提供或查询失败，并把可用 SRT 写入批次的 `captions/`。明确未提供时转写音轨。查询失败先核对原因，决定是否重试或从音轨补齐。遇风控时暂停网络队列，记录错误码并单独核对会话状态。
+   - 运行 [run_queue.py](scripts/run_queue.py) 的 `BATCH --captions DIR`，传入已校验的字幕目录，文件名为 `<任务ID>.srt`。无可用字幕目录时省略参数。联动补缺时给两个入口都加 `--for-processing`，保留开批时已有加工稿，由加工入口读回复用。转写前检查 FFmpeg、FFprobe、faster-whisper、OpenCC 和本地模型缓存。
 3. 下载和转写各自调度。本地 Whisper 的默认并发取自[项目配置](../../core/config.toml)的 `[whisper]` 节，当前为 5 个转写进程、每进程 2 个 CPU 推理线程。多进程时持续留一路处理已就绪短稿，其余按长稿调度；按首份原稿就绪时间和整批耗时评估。每份 SRT 单独校验、持锁提交、读回并发出 raw_ready，主代理可立即安排校对。
 4. 断点以音频摘要、模型、参数、词表版本隔离。恢复时根据事件只重试失败或未完成阶段；已校验的原稿、音轨和兼容切块依次复用。单项补采入口为 [collect.py](scripts/collect.py) 的 audio / raw 子命令。网络重试只影响网络队列。
 
@@ -48,12 +49,14 @@ description: 初始化、读取或手动刷新已登记 UP 主的本地 Bilibili
 4. 从正式索引读回原稿，核对 BV、CID、路径、摘要、时间码和实际段数后结束计时。按同一投稿快照复核选中分 P 的原稿覆盖。若快照缺少分 P 元数据，按“投稿目录”使用可追溯的整条详情补齐；原稿是否已入库始终由索引和正式 SRT 推导，无需向 `submissions.json` 写状态标记。失败时记录原因和截至失败的耗时，重试计入本期。采集只记录耗时，复用原稿填“复用”。
 5. 每期原稿正式读回后即可交给加工 Skill，返回 avatar_id、资料 ID、BV、CID、page、分 P 标题和时长、原稿路径、段数和采集耗时。联动任务由加工 Skill 出一份合并报告。
 
+原稿已登记、加工稿缺失且时间码有明确异常时，先用同一分 P 音轨的实际时间边界确认可修范围。将修正时间后的 SRT 放在批次暂存目录，再通过 `collect.py BATCH TASK raw --srt CANDIDATE --replace-raw-sha OLD_SHA` 提交。入口核对原文和旧版摘要，备份旧原稿，沿用资料 ID 并更新索引摘要。已经有加工稿的历史资料保持复用，时间异常由加工报告列出。
+
 ## 并发和计时
 
 - 按本批快照固定序号与 BV，按 BV 去重。再按所选分 P 展开任务，以 BV + CID 去重。
 - 使用独立的下载和转写队列。最多同时下载 4 条。音轨下载完成后校验可解码、时长与所选分 P 相符，立即进入转写队列。
 - 每个转写进程同一时间处理一个分 P。长期调整并发时，修改 `[whisper]` 下的 `processes` 和 `cpu_threads`。单批覆盖用 `run_queue.py BATCH --asr 4 --cpu-threads 1`；单项补采也可用 `collect.py BATCH TASK raw --cpu-threads 1`。两个参数均取正整数。开批记录生效的进程上限和每进程线程数，结束时另外统计实际并发峰值。
-- 同一 BV + CID 同时只有一个写稿任务，索引串行持锁更新。逐期记录入队、实际开始采集、原稿读回时刻。采集耗时从实际开始到读回，含期间转写排队和重试；复用填“复用”。本地转写注明模型，采集阶段不统计 token。
+- 同一 BV + CID 同时只有一个写稿任务，索引串行持锁更新。按事件分别统计音轨获取、音轨就绪到转写开始的等待、转写及原稿入库、采集总耗时。采集总耗时包含中间排队和重试。原稿复用、外部字幕导入和本地转写分别记录来源。本地转写注明模型，采集阶段不统计 token。
 
 ## 最终报告
 
@@ -63,8 +66,7 @@ description: 初始化、读取或手动刷新已登记 UP 主的本地 Bilibili
 - 同时汇总请求期数、各阶段新增及复用数、跳过或失败的序号和原因、整批耗时；涉及加工时另列可取得的批次 token。
 - 标题链接到原视频，BV 号单列，原视频时长用 HH:MM:SS。资料 ID 取正式索引实际值，本地链接指向已登记且可读的正式文件。缺失值填半角减号。只有暂存件时继续归档；受阻的项标明未完成及原因。
 
-| 投稿序号 | B 站原视频标题（链接） | BV 号 | 分 P | CID | 分 P 时长 | 资料 ID | 原视频时长 | 原稿段数 | 本地原稿（SRT 链接） | 采集耗时 | 结果 |
-|---|---|---|---|---|---|---|---|---|---|---|---|
+使用加工 Skill 的 [report.py](../process-material/scripts/report.py) 加 `--raw-only` 出表。每行包括投稿序号、标题链接、BV、分 P、CID、投稿及分 P 时长、资料 ID、原稿段数、正式原稿链接、分阶段耗时和结果。
 
 ## 多 P 交付
 

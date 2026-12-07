@@ -31,6 +31,65 @@ def assemble(item: dict, raw: Path, edits: dict) -> dict:
                 sections=sections, global_keywords=edits["global_keywords"])
 
 
+def read_window(raw: Path, bounds: list[int] | None) -> tuple[list[list], list[dict]]:
+    """按原段号返回正文和定点回听候选。
+
+    :param raw: 已核对版本的原稿。
+    :param bounds: 首尾原段号，均包含。为空时读取整期。
+    :returns: 编号正文和回听候选。
+    :raises ValueError: 读取范围超出原稿。
+    """
+    blocks = re.split(r"\n\s*\n", raw.read_text(encoding="utf-8-sig").strip())
+    first, last = bounds or (1, len(blocks))
+    if not 1 <= first <= last <= len(blocks):
+        raise ValueError("原段读取范围无效")
+    cues = [[i, " ".join(blocks[i-1].splitlines()[2:])] for i in range(first, last + 1)]
+    suspicious = re.compile(r"(.{2,8})\1{3,}|简体中文字幕|(?:[\d.]+[万亿]+.{0,5}){3}")
+    review = [dict(cue=i, time=blocks[i-1].splitlines()[1]) for i, body in cues if suspicious.search(body)]
+    return cues, review
+
+
+def read_legacy(item: dict, raw: Path, target: Path, last: dict) -> dict:
+    """读回复用的历史加工稿，并记录现行时间校验结果。
+
+    :param item: 冻结任务，开批时已有可读加工稿。
+    :param raw: 该分 P 的原稿路径。
+    :param target: 该分 P 的加工稿路径。
+    :param last: 当前任务的上一事件。
+    :returns: 待写入的复用读回事件详情。
+    :raises ValueError: 资料身份、版本或加工内容不符。
+    """
+    if not item["initial_processed"] or last["kind"] not in {"planned", "raw_ready"}:
+        raise ValueError("仅可读回复用开批时已有且未派工的加工稿")
+    with write_lock():
+        key, rec = find(read_json(Path("data/material.json")), item)
+        if key is None or rec.get("processed_file") != target.relative_to("data").as_posix():
+            raise ValueError("历史加工稿位置与正式索引不符")
+        obj = read_json(target)
+        sections = obj["sections"]
+        if ((obj["bvid"], obj["cid"]) != (item["bvid"], item["cid"]) or not sections
+                or any(not s["text"].strip() or not 0 <= s["start_time"] < s["end_time"] for s in sections)):
+            raise ValueError("历史加工稿身份或正文无效")
+        detail = dict(material_id=int(key), processed_segments=len(sections), processed_sha256=digest(target),
+                      reused=True, strict_valid=False)
+        try:
+            if rec.get("raw_file") != raw.relative_to("data").as_posix():
+                raise ValueError("原稿路径与正式索引不符")
+            sha = digest(raw)
+            if rec.get("content_hash") not in (None, sha):
+                raise ValueError("原稿摘要与正式索引不符")
+            detail.update(raw_sha256=sha, raw_segments=len(read_cues(raw)))
+            validate(raw, target, item["bvid"], item["cid"], item["duration_seconds"])
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            detail["validation_warning"] = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+        else:
+            detail["strict_valid"] = True
+    asyncio.run(verify(item, int(key), obj))
+    if digest(target) != detail["processed_sha256"]:
+        raise ValueError("读回期间历史加工稿已变化")
+    return detail
+
+
 async def verify(item: dict, material_id: int, obj: dict) -> None:
     """在独立 MCP 服务进程中逐项比较稿件。"""
     from mcp import Client, StdioServerParameters
@@ -51,7 +110,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("batch")
     parser.add_argument("task")
-    parser.add_argument("action", choices=["prepare", "stage", "commit", "verify"])
+    parser.add_argument("action", choices=["prepare", "stage", "commit", "verify", "verify-reuse"])
+    parser.add_argument("--cue-range", nargs=2, type=int, metavar=("FIRST", "LAST"), help="只读指定的连续原段")
+    parser.add_argument("--staged-sha", help="提交前已审阅的暂存稿摘要")
     parser.add_argument("--replace-sha", help="明确重做已存在加工稿时，传入原加工稿摘要")
     args = parser.parse_args()
     item = task_data(args.batch, args.task)
@@ -60,20 +121,26 @@ def main() -> None:
     work = folder(args.batch) / args.task
     raw = Path(item["directory"]) / "raw.srt"
     target = raw.with_name("processed.json")
+    if args.cue_range and args.action != "prepare":
+        parser.error("--cue-range 仅用于 prepare")
+    if args.action == "verify-reuse":
+        detail = read_legacy(item, raw, target, last)
+        seq = record(args.batch, args.task, last["seq"], "verified", detail)
+        print(json.dumps(dict(seq=seq, kind="verified", **detail), ensure_ascii=False))
+        return
     expected = next((e["detail"]["raw_sha256"] for e in reversed(events) if e["kind"] == "raw_ready"), None)
     if not expected or digest(raw) != expected:
         raise ValueError("原稿未读回或版本已变化")
     if args.action == "prepare":
-        if last["kind"] not in ("dispatched", "retry"):
+        if last["kind"] not in ("dispatched", "retry", "proof_started"):
             raise ValueError("须由调度方先派工")
+        cues, review = read_window(raw, args.cue_range)
         work.mkdir(parents=True, exist_ok=True)
-        seq = record(args.batch, args.task, last["seq"], "proof_started", {})
-        blocks = re.split(r"\n\s*\n", raw.read_text(encoding="utf-8-sig").strip())
-        cues = [[i, " ".join(b.splitlines()[2:])] for i,b in enumerate(blocks,1)]
-        # 只标出回听候选；重复口语、含数字的原句仍须执行者判断。
-        suspicious = re.compile(r"(.{2,8})\1{3,}|简体中文字幕|(?:[\d.]+[万亿]+.{0,5}){3}")
-        review = [dict(cue=i, time=blocks[i-1].splitlines()[1]) for i, body in cues if suspicious.search(body)]
+        seq = last["seq"] if last["kind"] == "proof_started" else record(
+            args.batch, args.task, last["seq"], "proof_started", {})
+        raw_ready = next(e for e in reversed(events) if e["kind"] == "raw_ready")
         print(json.dumps(dict(seq=seq, title=item["title"], raw_sha256=expected,
+                              raw_segments=raw_ready["detail"].get("raw_segments"),
                               review_candidates=review, cues=cues), ensure_ascii=False))
         return
     staged = work / "processed.json"
@@ -99,6 +166,8 @@ def main() -> None:
             if args.action == "commit":
                 if last["kind"] != "staged" or digest(staged) != last["detail"]["processed_sha256"]:
                     raise ValueError("加工稿未暂存或版本已变化")
+                if args.staged_sha and args.staged_sha != last["detail"]["processed_sha256"]:
+                    raise ValueError("待提交稿与已审阅的版本不符")
                 if rec.get("processed_file") not in (None, rel):
                     raise ValueError("加工稿索引位置异常")
                 obj = read_json(staged)

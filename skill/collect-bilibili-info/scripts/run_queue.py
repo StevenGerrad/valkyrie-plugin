@@ -32,14 +32,20 @@ def main() -> None:
     add_asr_arguments(parser, queue=True)
     parser.add_argument("--model", default="small")
     parser.add_argument("--captions", type=Path, help="已取得的平台或用户字幕目录，文件名为 <任务ID>.srt")
+    parser.add_argument("--for-processing", action="store_true", help="联动补缺时保留已有加工稿")
     args = parser.parse_args()
-    latest = {e["task"]: e["kind"] for e in history(args.batch)}
+    latest = {e["task"]: e for e in history(args.batch)}
     items = manifest(args.batch)["tasks"]
     audio, ready, captions = [], [], {}
     for item in items:
         key = item["id"]
-        state = latest.get(key, "planned")
+        if args.for_processing and item["initial_processed"]:
+            continue
+        event = latest.get(key, {})
+        state = event.get("kind", "planned")
         if state not in ("planned", "retry", "audio_ready"):
+            continue
+        if state == "retry" and event["detail"].get("stage") == "proof":
             continue
         srt = args.captions/key if args.captions else None
         srt = srt.with_suffix(".srt") if srt else None

@@ -4,6 +4,7 @@ import json
 import re
 import sqlite3
 from collections import Counter
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -27,7 +28,7 @@ def initialize(batch: str, manifest: dict) -> None:
     if not tasks or len({t["id"] for t in tasks}) != len(tasks):
         raise ValueError("清单为空或任务 ID 重复")
     blob = json.dumps(manifest, ensure_ascii=False, sort_keys=True)
-    with sqlite3.connect(directory / "batch.sqlite3", timeout=30) as db:
+    with closing(sqlite3.connect(directory / "batch.sqlite3", timeout=30)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS plan (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, task TEXT, at TEXT, kind TEXT, body TEXT)")
@@ -51,7 +52,7 @@ def connect(batch: str) -> sqlite3.Connection:
 
 def manifest(batch: str) -> dict:
     """读取原始清单，不含运行中追加的状态。"""
-    with connect(batch) as db:
+    with closing(connect(batch)) as db:
         return json.loads(db.execute("SELECT body FROM plan WHERE id=1").fetchone()[0])
 
 
@@ -65,7 +66,7 @@ def task_data(batch: str, task: str) -> dict:
 
 def history(batch: str, since: int = 0, *, task: str | None = None) -> list[dict]:
     """按游标返回新增事件，以 seq 去重。"""
-    with connect(batch) as db:
+    with closing(connect(batch)) as db:
         sql = "SELECT seq,task,at,kind,body FROM events WHERE seq>?"
         params = (since,) if task is None else (since, task)
         if task is not None:
@@ -78,7 +79,7 @@ def record(batch: str, task: str, previous: int, kind: str, detail: dict) -> int
     """事务比较上一事件序号再追加。并行执行者不能同时认领同一版本。"""
     if task != "@batch":
         task_data(batch, task)
-    with connect(batch) as db:
+    with closing(connect(batch)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         last = db.execute("SELECT COALESCE(MAX(seq),0) FROM events WHERE task=?", (task,)).fetchone()[0]
         if previous != last:
@@ -115,7 +116,11 @@ def main() -> None:
             if args.kind == "dispatched" and state not in {"raw_ready", "retry"}:
                 parser.error("原稿尚未就绪或任务已经被领取")
             if state == "verified":
-                parser.error("本批任务已经验收")
+                verified = prior[-1]["detail"]
+                if (args.kind != "retry" or detail.get("stage") != "proof" or not detail.get("reason")
+                        or verified.get("reused") is not False or not detail.get("replace_sha256")
+                        or detail["replace_sha256"] != verified.get("processed_sha256")):
+                    parser.error("重开本批新稿须记录返工原因及最后验收的加工稿摘要")
         result = record(args.batch, args.id, args.previous, args.kind, detail)
     elif args.command == "events":
         result = history(args.batch, args.since)

@@ -120,8 +120,16 @@ def transcribe(audio: Path, item: dict, cache: Path, model_name: str, cpu_thread
     return srt
 
 
-def publish_raw(item: dict, source: Path) -> dict:
-    """持锁核对来源后提交原稿，崩溃后可以认领摘要相同的孤立文件。"""
+def publish_raw(item: dict, source: Path, backup: Path | None = None, replace_sha: str | None = None) -> dict:
+    """持锁提交原稿，或按明确指定的版本修复原稿时间码。
+
+    :param item: 冻结的分 P。
+    :param source: 已备妥的 SRT。
+    :param backup: 修复前保存原稿的批次路径。
+    :param replace_sha: 明确获准修复的原稿 SHA-256。
+    :returns: 资料 ID、原稿摘要和段数。
+    :raises ValueError: 来源、原稿版本或修复范围不符。
+    """
     read_cues(source, item["duration_seconds"])
     index_path = Path("data/material.json")
     raw = Path(item["directory"]) / "raw.srt"
@@ -132,11 +140,26 @@ def publish_raw(item: dict, source: Path) -> dict:
         sha = digest(source)
         if rec.get("raw_file") not in (None, rel):
             raise ValueError("已登记原稿位置与清单不符")
-        if rec.get("content_hash") not in (None, sha):
+        if rec.get("content_hash") not in (None, sha, replace_sha):
             raise ValueError("原稿摘要与正式索引不符，需核对版本")
-        if raw.exists() and digest(raw) != sha:
+        current = digest(raw) if raw.is_file() else None
+        if replace_sha:
+            if not key or rec.get("raw_file") != rel or rec.get("processed_file") or current not in (replace_sha, sha):
+                raise ValueError("时间码修复仅适用于版本已确认且没有加工稿的正式原稿")
+            if backup is None:
+                raise ValueError("时间码修复须保留原稿备份")
+            if current == replace_sha and not backup.is_file():
+                atomic(backup, raw.read_bytes())
+            if not backup.is_file() or digest(backup) != replace_sha:
+                raise ValueError("原稿备份摘要与指定旧版本不符")
+            # 以同序号的原文对照限定修复范围，续跑时仍用备份确认正文。
+            original = re.split(r"\n\s*\n", backup.read_text(encoding="utf-8-sig").strip())
+            revised = re.split(r"\n\s*\n", source.read_text(encoding="utf-8-sig").strip())
+            if [p.splitlines()[2:] for p in original] != [p.splitlines()[2:] for p in revised]:
+                raise ValueError("仅允许修复时间码，原稿正文或段数发生变化")
+        elif current not in (None, sha):
             raise ValueError("原稿已变化，需人工判定来源")
-        if not raw.exists():
+        if current != sha:
             atomic(raw, source.read_bytes())
         if key is None:
             key = str(index["next_id"])
@@ -155,7 +178,10 @@ def publish_raw(item: dict, source: Path) -> dict:
         result = Path("data") / stored["raw_file"]
         if digest(result) != sha:
             raise ValueError("原稿读回不一致")
-        return dict(material_id=int(key), raw_sha256=sha, raw_segments=len(read_cues(result, item["duration_seconds"])))
+        detail = dict(material_id=int(key), raw_sha256=sha, raw_segments=len(read_cues(result, item["duration_seconds"])))
+        if replace_sha:
+            detail["previous_raw_sha256"] = replace_sha
+        return detail
 
 
 def main() -> None:
@@ -165,9 +191,13 @@ def main() -> None:
     parser.add_argument("task")
     parser.add_argument("stage", choices=["audio", "raw"])
     parser.add_argument("--srt", type=Path, help="平台或用户提供的该分 P 字幕")
+    parser.add_argument("--replace-raw-sha", help="配合 --srt 修复已有原稿时间码时指定旧版 SHA-256")
     parser.add_argument("--model", default="small")
     add_asr_arguments(parser)
     args = parser.parse_args()
+    if args.replace_raw_sha and (args.stage != "raw" or not args.srt or
+                                 not re.fullmatch(r"[0-9a-f]{64}", args.replace_raw_sha)):
+        parser.error("--replace-raw-sha 需要 raw、--srt 和有效的旧版 SHA-256")
     item = task_data(args.batch, args.task)
     events = history(args.batch, task=args.task)
     previous = events[-1]["seq"] if events else 0
@@ -180,17 +210,21 @@ def main() -> None:
     audio = directory / "audio.m4a"
     try:
         if args.stage == "audio":
+            reused = audio.is_file()
             download(item, audio)
-            kind, detail = "audio_ready", dict(bytes=audio.stat().st_size)
+            kind, detail = "audio_ready", dict(bytes=audio.stat().st_size, reused=reused)
         else:
             raw = directory / "raw.srt"
             if args.srt:
-                source = args.srt
+                source, origin = args.srt, "repaired_srt" if args.replace_raw_sha else "provided_srt"
             elif raw.exists() and item["initial_raw"]:
-                source = raw
+                source, origin = raw, "reused_srt"
             else:
                 source = transcribe(audio, item, folder(args.batch) / args.task / "chunks", args.model, args.cpu_threads)
-            kind, detail = "raw_ready", publish_raw(item, source)
+                origin = "whisper"
+            backup = folder(args.batch) / args.task / f"raw.before-{args.replace_raw_sha}.srt" if args.replace_raw_sha else None
+            kind, detail = "raw_ready", publish_raw(item, source, backup, args.replace_raw_sha)
+            detail["origin"] = origin
     except Exception as exc:
         # 网络异常可能含 CDN 签名 URL；日志只收录异常类型和状态码。
         reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
