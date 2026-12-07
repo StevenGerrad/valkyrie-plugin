@@ -132,6 +132,8 @@ def publish_raw(item: dict, source: Path) -> dict:
         sha = digest(source)
         if rec.get("raw_file") not in (None, rel):
             raise ValueError("已登记原稿位置与清单不符")
+        if rec.get("content_hash") not in (None, sha):
+            raise ValueError("原稿摘要与正式索引不符，需核对版本")
         if raw.exists() and digest(raw) != sha:
             raise ValueError("原稿已变化，需人工判定来源")
         if not raw.exists():
@@ -146,7 +148,7 @@ def publish_raw(item: dict, source: Path) -> dict:
                        title=item["title"], cid=item["cid"], page=item["page"], part_title=item["part_title"],
                        duration_seconds=item["duration_seconds"], processed_file=None)
             index["records"][key] = rec
-        if rec.get("raw_file") != rel:
+        if rec.get("raw_file") != rel or rec.get("content_hash") != sha:
             rec.update(raw_file=rel, content_hash=sha, updated_at=now())
             save(index_path, index)
         stored = read_json(index_path)["records"][key]

@@ -28,7 +28,7 @@ description: 盘点博主原稿和加工稿的覆盖区间，按投稿序号或�
 2. 子代理在 `logs/web-coding/BATCH/TASK/edits.json` 写入 `{"sections":[{"first":1,"last":1,"text":"校对后的正文"}],"global_keywords":["关键词"]}`。从 1 起连续覆盖原段号；合并相邻段时指定首末号。可归属的用量填可选字段 usage（input、cached、output、total 及 source）；缺少数据留空。运行 `PY -B P BATCH TASK stage`，由脚本从原稿取首尾时间、生成原格式 JSON 并校验。回复任务 ID、阶段和需复核的原段号。
 3. **正文复核与格式校验分别执行。** 模型通读正文，重点检查提示词串入、重复噪声、人名/公司名、金额单位和明显不通顺的估值表述。命中疑点记录原段号和理由，按该段时间从本地音频定点回听；无法听清就保留待核标记。避免靠合并时间区间掩盖未辨清的语音。格式或 MCP 通过只能证明结构、覆盖或读回一致。
 4. 主代理审阅暂存稿和疑点，执行 `PY -B P BATCH TASK commit`，随后 `PY -B P BATCH TASK verify`。明确获准重做且目标仍是旧版本时才传 `--replace-sha 原加工稿摘要`。commit 完成而读回中断就单独重试 verify。返工回原执行者，按协议重试并保留历次记录。
-5. 用 [report.py](scripts/report.py) 从清单和事件直接输出窗口表格；只采原稿时传 `--raw-only`。耗时、链接、段数和资料 ID 都从实际事件/文件生成。另依下文规则补充全批资源与可核实用量。
+5. 正式读回后，用 [report.py](scripts/report.py) 从清单和事件生成窗口表格，按下文核实正式链接并补充全批资源与用量。联动任务复用同一批次的原稿读回记录。
 
 ## 分配校对任务
 
@@ -41,12 +41,12 @@ description: 盘点博主原稿和加工稿的覆盖区间，按投稿序号或�
 1. 开始读取该期原稿准备校对时启动本期加工计时，同时建立该期模型调用的用量记录。用 `avatar_id`、`material_id`、平台、BV 和 CID 核对索引，读取 `raw_file` 指向的 SRT，保留可在提交时核对原稿版本的内容摘要。读取可用的 `prompt/<slug>/proofreading.md`。
 2. 模型按原稿顺序阅读并校对整期正文，结合上下文修正误听、专名、术语和断句，保留原意，对无法确定的表述避免猜写。允许合并相邻字幕，每个加工段沿用所覆盖原段的首尾时间。从整期内容提取关键词。仅规范标点或按词表匹配关键词的结果不能标为已完成校对。
 3. 暂存 UTF-8 JSON，顶层字段为 `bvid`、`cid`、`title`、`sections`、`global_keywords`。每个 section 只保存 `start_time`、`end_time`（秒）和 `text`。逐段核对正文、顺序、时间边界和整期覆盖。
-4. 取得与采集流程共用的工作区写入锁后重读索引，确认仍是同一期、同一版原稿。原稿变化时从最新原稿重新加工。校验通过后原子替换 `data/<slug>/bilibili/<BV>/<CID>/processed.json`，再原子更新原资料记录的 `processed_file` 和 `updated_at`。沿用原资料 ID、SRT 和 `raw_file`，生成或校验失败时保留已有加工稿。
-5. 通过独立 MCP 客户端调用 `get_processed_material(avatar_id, material_id)`，将读回的 BV、CID、每段首尾时间、完整正文和全文关键词与本次加工稿逐项比对。核对成功后结束计时并记为完成。
+4. 主代理验收暂存稿后，在工作区写锁内重读 `data/material.json`，核对同一资料 ID、BV、CID 和原稿摘要。恢复历史暂存稿时，用对应的正式 SRT 校验来源及整期时间覆盖。原稿已变化则按新版本重新加工。将校验通过的稿件原子写入 `data/<slug>/bilibili/<BV>/<CID>/processed.json`，再原子更新原资料记录的 `processed_file` 和 `updated_at`。沿用原资料 ID、`raw_file` 和原稿摘要，遇到不同版本的正式加工稿按入口的重做规则处理。
+5. 通过独立 MCP 客户端调用 `get_processed_material(avatar_id, material_id)`，逐项比对 BV、CID、每段首尾时间、正文和全文关键词。比对成功后记为完成。交付前以冻结的投稿序号关联正式索引和文件，复核所选分 P 的原稿及加工稿覆盖。`submissions.json` 的来源信息由采集 Skill 维护，加工完成状态从正式加工稿及索引取得。
 
 ## 逐期计时和 token
 
-1. 记录三个带时区的实际时刻：A 首次读取完整 SRT 开始校对，B 最终版本的临时 JSON 写出，C 正式入库后 MCP 比对成功。校对耗时为 B−A，加工总耗时为 C−A，均为经过时间。返工沿用 A 并更新 B、C。只到暂存时仅报校对耗时，加工总耗时填“待入库”；失败注明阶段、原因及截至失败的耗时。复用时填“复用”。补采耗时引用采集记录。整批耗时按实际起止时间计算。
+1. 记录三个带时区的实际时刻：A 首次读取完整 SRT 开始校对，B 最终版本的临时 JSON 写出，C 正式入库后 MCP 比对成功。校对耗时为 B−A，加工总耗时为 C−A，均为经过时间。返工沿用 A 并更新 B、C。中断时保留已知时间，续做时补记 C。历史批次缺少起点时标“未取得”。无法完成的项注明阶段、原因及截至失败的耗时。复用时填“复用”。补采耗时引用采集记录。整批耗时按实际起止时间计算。
 2. 优先用宿主返回的 usage。缺失时按会话 ID 找到 Codex 数据目录 sessions 下对应的 JSONL，读取 event_msg 中 type 为 token_count 的记录，取 payload.info.total_token_usage。用最后一次返工后的累计值减本期开始前的基线。专用新会话从零起算，首轮完成后的值包含首轮用量。不要累加各次累计快照，也不要把同一调用的日志与宿主 usage 加两次。
 3. 记录模型、来源、输入、其中缓存输入、输出和总 token。缓存输入已包含在输入中。主会话串行执行时，仅将可明确归属的调用计入对应期；公共协调用量按批次单列。仅有批次数据时逐期注明并列出批次值；部分调用有数据时注明覆盖范围。两种来源均不可用填“未取得”；直接复用且无模型调用记 0。
 
@@ -68,4 +68,4 @@ description: 盘点博主原稿和加工稿的覆盖区间，按投稿序号或�
 
 投稿总数按 BV，资料数按 BV + CID；明细先按投稿序号，再按 page 升序。覆盖表分别计算原稿与加工稿：全部齐填“有”，全部缺填 `-`，部分齐填“有效份数/总分 P 数”。列表未取得完整 pages 时标“未取得”。时间、重试和用量分别归属具体分 P。
 
-提交前运行 `python skill/process-material/scripts/validate_processed.py <raw.srt> <processed.json> <BV> <CID> --duration <分P秒数>`。失败按报错检查原稿覆盖及来源，校验通过后再提交。
+提交或验收复用稿时运行 `python skill/process-material/scripts/validate_processed.py <raw.srt> <processed.json> <BV> <CID> --duration <分P秒数>`。若已登记的历史稿可以读取，但时间边界与原稿不符，在覆盖表下注明投稿序号、分 P 和失败项；该稿须通过校验才能计入本批验收成功数。
