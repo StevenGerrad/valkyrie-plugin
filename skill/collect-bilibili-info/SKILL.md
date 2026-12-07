@@ -42,6 +42,12 @@ description: 初始化、读取或手动刷新已登记 UP 主的 Bilibili 投�
 
 每位作者的 `collections/_snapshot.json` 位于其 `bilibili/` 目录下，记录 UID、快照时间、完整性、栏目文件名及摘要。按清单读取 `season-平台ID.json` 和 `series-平台ID.json`。合集按平台顺序保存 `sections[].videos`，平铺系列保存 `videos`；成员只存 BV。标题、投稿序号和分 P 从投稿目录关联。保留所有命中的归属，同一 BV 可出现在多个栏目。仅在该快照完整且文件摘要一致时，将未命中的 BV 标为“未归类”；资料不足时标“归属未知”。普通查询和字幕任务使用本地快照。
 
+### 用户自定义系列
+
+经用户指定，在同一博主的 `bilibili/custom_collections/custom-名称.json` 保存一份系列。文件名使用小写英文或数字、以连字符分词；顶层 `id` 与文件名去扩展名一致，另存 `title` 和明确入选的 `videos`（BV 数组）。平台刷新只负责平级的 `collections/`。自定义系列由 Vibe Coding 对照该作者的投稿快照维护，核对新增、移除、重复 BV 和标题变体；更新时在工作区写锁内核对旧版本，原子保存并读回。保留已确认的人工增删，遇到范围不明的候选先单列。
+
+史诗级韭菜的 `custom-daily-investment` 收录以“第N日投资记录”“N日投资记录”或“第N&M日投资记录”开头的投稿（N、M 为十进制数字）。后续刷新投稿目录时按此口径检查新增候选。MCP 根据文件中的 BV 筛选已加工资料；通过 `list_series_processed_materials(avatar_id, series_id)` 分页读回，分别核对成员 BV 数与实际可读的分 P 资料数。
+
 ## 采集前盘点
 
 1. 从工作区的 `data/avatar.json` 取得 `avatar_id`、来源账号和 slug，核对投稿目录的 UID。读取本地快照，展示其获取时间和实际覆盖范围。首次使用且文件缺失时按上节初始化。

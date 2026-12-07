@@ -1,4 +1,4 @@
-"""装配本地只读服务，并通过官方 SDK 的 stdio 传输提供两个工具。"""
+"""装配本地只读服务，并通过官方 SDK 的 stdio 传输提供全量目录、系列目录和单期资料。"""
 
 import argparse
 import logging
@@ -7,11 +7,12 @@ from pathlib import Path
 from typing import Annotated
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from core import configure_logging, log_run
 from ingestion.service.material_process.dto.material_process_service_dto import (
-    ListProcessedMaterialParam, ProcessedMaterialDetail, ProcessedMaterialPage,
+    ListProcessedMaterialParam, ListSeriesMaterialParam, SeriesId, ProcessedMaterialDetail, ProcessedMaterialPage,
 )
 from ingestion.service.material_process.impl.material_process_service_impl import MaterialProcessServiceImpl
 from ingestion.service.material_process.material_process_service import MaterialProcessService
@@ -76,6 +77,20 @@ def create_server(service: MaterialProcessService) -> MCPServer:
             return await service.list_processed_materials(
                 _AvatarId(avatar_id), ListProcessedMaterialParam(after_id=after_id, limit=limit),
             )
+
+    @server.tool(description="按指定系列分页列出该博主已加工的资料。series_id 必填，后续页沿用同一系列。")
+    async def list_series_processed_materials(
+        avatar_id: LocalId, series_id: SeriesId, after_id: LocalId | None = None,
+        limit: Annotated[int, Field(strict=True, ge=1, le=20)] = 10,
+    ) -> ProcessedMaterialPage:
+        """读取指定系列的加工目录页。"""
+        with log_run():
+            param = ListSeriesMaterialParam(series_id=series_id, after_id=after_id, limit=limit)
+            logger.info("读取系列目录 avatar_id=%d series_id=%s", avatar_id, param.series_id)
+            try:
+                return await service.list_processed_materials(_AvatarId(avatar_id), param)
+            except LookupError as exc:
+                raise ToolError(str(exc)) from exc
 
     @server.tool(description="按数字人和资料 ID 读取一期加工字幕、来源及全文关键词。")
     async def get_processed_material(avatar_id: LocalId, material_id: LocalId) -> ProcessedMaterialDetail | None:

@@ -6,7 +6,7 @@ import logging
 from ingestion.entity.index import AvatarIndex, MaterialIndex
 from ingestion.storage.material_repository import MaterialRepository
 from ..dto.material_process_service_dto import (
-    ListProcessedMaterialParam, ProcessedMaterialDetail, ProcessedMaterialInfo, ProcessedMaterialPage,
+    ListProcessedMaterialParam, ListSeriesMaterialParam, ProcessedMaterialDetail, ProcessedMaterialInfo, ProcessedMaterialPage,
 )
 from ..material_process_service import IngestionError
 
@@ -37,6 +37,7 @@ class MaterialProcessServiceImpl:
         try:
             entries = await asyncio.to_thread(
                 self._materials.list_processed_entries, author_id, after_id=param.after_id, limit=param.limit + 1,
+                series_id=param.series_id if isinstance(param, ListSeriesMaterialParam) else None,
             )
         except OSError as exc:
             logger.error("目录读取失败 author_id=%d error_type=%s", author_id, type(exc).__name__)

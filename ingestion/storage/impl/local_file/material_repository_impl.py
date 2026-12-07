@@ -1,5 +1,6 @@
 """本地加工稿仓储。目录查询仅读取索引，详情查询额外打开一期加工文件。"""
 
+import hashlib
 import json
 import logging
 import re
@@ -60,8 +61,51 @@ class MaterialRepositoryImpl:
         return (published is None, -datetime.fromisoformat(published).timestamp() if published else 0,
                 row["source_key"], row.get("page") or 1, int(key))
 
+    def _series_members(self, author_id: int, series_id: str) -> set[str]:
+        """读取该作者的系列成员，并核对平台快照指向的文件版本。"""
+        if not re.fullmatch(r"(?:(?:season|series)-[1-9][0-9]*|custom-[a-z0-9]+(?:-[a-z0-9]+)*)", series_id):
+            raise ValueError("系列 ID 格式错误")
+        try:
+            avatars = json.loads((self._root / "avatar.json").read_bytes())["records"]
+            author = avatars.get(str(author_id))
+            if author is None:
+                raise LookupError("该博主没有此系列")
+            slug = author["slug"]
+            if not re.fullmatch(r"[a-z][a-z0-9_]*", slug):
+                raise ValueError("无效作者目录")
+            custom = series_id.startswith("custom-")
+            directory = self._root / slug / "bilibili" / ("custom_collections" if custom else "collections")
+            path = (directory / f"{series_id}.json").resolve()
+            if not path.is_relative_to(self._root) or path.parent != directory:
+                raise ValueError("无效系列路径")
+            if not custom:
+                snapshot = json.loads((directory / "_snapshot.json").read_bytes())
+                if path.name not in snapshot["files"]:
+                    raise LookupError("该博主没有此系列")
+            source = path.read_bytes()
+            if not custom and hashlib.sha256(source).hexdigest() != snapshot["files"][path.name]:
+                raise ValueError("系列与快照版本不一致")
+            doc = json.loads(source)
+            identity = doc["id"] if custom else f"{doc['type']}-{doc['id']}"
+            if identity != series_id:
+                raise ValueError("系列身份不符")
+            groups = doc["sections"] if "sections" in doc else [doc]
+            if not isinstance(groups, list):
+                raise ValueError("系列小节结构错误")
+            members = set()
+            for group in groups:
+                videos = group["videos"]
+                if not isinstance(videos, list) or not all(isinstance(bv, str) and re.fullmatch(r"BV[a-zA-Z0-9]{10}", bv) for bv in videos):
+                    raise ValueError("系列成员格式错误")
+                members.update(videos)
+            return members
+        except FileNotFoundError as exc:
+            raise LookupError("该博主的系列文件不存在") from exc
+        except (KeyError, TypeError, ValueError) as exc:
+            raise OSError("系列目录损坏") from exc
+
     def list_processed_entries(
-        self, author_id: int, *, after_id: int | None, limit: int,
+        self, author_id: int, *, after_id: int | None, limit: int, series_id: str | None = None,
     ) -> list[ProcessedMaterialEntry]:
         """筛选目标博主的已加工索引项并按投稿和分 P 取页。
 
@@ -71,10 +115,12 @@ class MaterialRepositoryImpl:
         :returns: 按投稿和分 P 排列的目录项。
         :raises OSError: 索引结构损坏或读取失败。
         """
+        members = self._series_members(author_id, series_id) if series_id is not None else None
         records = self._records()
         try:
             ordered = sorted(((key, row) for key, row in records.items()
-                              if row["author_id"] == author_id and row["processed_file"]), key=self._order)
+                              if row["author_id"] == author_id and row["processed_file"]
+                              and (members is None or (row["platform"] == "bilibili" and row["source_key"] in members))), key=self._order)
             start = 0
             if after_id is not None:
                 start = next((i + 1 for i, (key, _) in enumerate(ordered) if int(key) == after_id), len(ordered))

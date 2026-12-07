@@ -46,12 +46,25 @@ class ProcessedMaterialMcpTest(unittest.IsolatedAsyncioTestCase):
                     # 另一位博主的旧加工稿仅登记 BV 号，文件沿用旧路径。
                     target.write_text(json.dumps({"bvid": key, "sections": []}), encoding="utf-8")
             (data / "material.json").write_text(json.dumps({"records": records, "next_id": 6}), encoding="utf-8")
+            (data / "avatar.json").write_text(json.dumps({"records": {"1": {"slug": "test_author"}}}))
+            custom = folder.parent / "custom_collections"
+            custom.mkdir()
+            (custom / "custom-example.json").write_text(json.dumps({"id": "custom-example", "videos": ["BV1bJy7zbE4H"]}))
             params = StdioServerParameters(
                 command=sys.executable, args=["-m", "ingestion.interaction.mcp.server", "--workspace", directory],
             )
             async with Client(params) as client:
                 tools = await client.list_tools()
-                self.assertEqual({t.name for t in tools.tools}, {"list_processed_materials", "get_processed_material"})
+                self.assertEqual({t.name for t in tools.tools}, {"list_processed_materials", "list_series_processed_materials", "get_processed_material"})
+                args = {"avatar_id": 1, "series_id": "custom-example", "limit": 1}
+                for expected in (4, 1):
+                    series = await client.call_tool("list_series_processed_materials", args)
+                    self.assertEqual([v["material_id"] for v in series.structured_content["items"]], [expected])
+                    args["after_id"] = series.structured_content["next_after_id"]
+                self.assertIsNone(args["after_id"])
+                unknown = await client.call_tool("list_series_processed_materials", {"avatar_id": 1, "series_id": "custom-unknown"})
+                self.assertTrue(unknown.is_error)
+                self.assertIn("系列", unknown.content[0].text)
                 page = await client.call_tool("list_processed_materials", {"avatar_id": 1, "limit": 2})
                 self.assertEqual([item["material_id"] for item in page.structured_content["items"]], [4, 1])
                 self.assertEqual(page.structured_content["next_after_id"], 1)

@@ -1,7 +1,7 @@
 """加工稿列表与详情的参数和返回类型。"""
 
 from datetime import datetime
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, Field
 
@@ -17,6 +17,15 @@ class ListProcessedMaterialParam(BaseModel, frozen=True):
     after_id: int | None = Field(default=None, gt=0, strict=True)
     #: 单次返回目录项数。
     limit: int = Field(default=10, ge=1, le=20, strict=True)
+
+
+type SeriesId = Annotated[str, Field(pattern=r"^(?:(?:season|series)-[1-9][0-9]*|custom-[a-z0-9]+(?:-[a-z0-9]+)*)$", max_length=128)]
+
+
+class ListSeriesMaterialParam(ListProcessedMaterialParam, frozen=True):
+    """指定一个博主的平台或自定义系列，以及结果页。"""
+
+    series_id: SeriesId
 
 
 class _BilibiliPartInfo(BaseModel, frozen=True):

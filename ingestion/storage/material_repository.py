@@ -9,7 +9,7 @@ class MaterialRepository(Protocol):
     """供服务查询目录及指定一期的加工稿。"""
 
     def list_processed_entries(
-        self, author_id: int, *, after_id: int | None, limit: int,
+        self, author_id: int, *, after_id: int | None, limit: int, series_id: str | None = None,
     ) -> list[ProcessedMaterialEntry]:
         """按投稿时间与分 P 顺序查询已登记加工稿的目录。
 

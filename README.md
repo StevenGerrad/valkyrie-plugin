@@ -24,7 +24,7 @@ uv run --locked valkyrie-mcp --workspace .
 }
 ```
 
-从 `data/avatar.json` 取得 `avatar_id` 后，调用 `list_processed_materials` 取得资料 ID 和标题，按 `next_after_id` 翻页。用 `get_processed_material` 提交 `avatar_id` 与 `material_id` 读取一期加工稿。目录的默认页大小为 10，上限为 20。SDK 的结构化输出中，详情的可空返回值位于 `result` 字段。
+从 `data/avatar.json` 取得 `avatar_id` 后，调用 `list_processed_materials` 取得资料 ID 和标题，按 `next_after_id` 翻页。指定系列时使用独立工具 `list_series_processed_materials`，传入必填的 `avatar_id` 和 `series_id`，后续页沿用同一系列。例如史诗级韭菜的每日投资记录使用 `custom-daily-investment`，龟龟投资组合理论使用 `season-5488551`。用 `get_processed_material` 提交 `avatar_id` 与 `material_id` 读取一期加工稿。目录的默认页大小为 10，上限为 20。SDK 的结构化输出中，详情的可空返回值位于 `result` 字段。
 
 ## 项目内 skill
 
