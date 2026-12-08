@@ -28,7 +28,7 @@ uv run --locked valkyrie-mcp --workspace .
 
 ## 通用能力接入
 
-在插件根目录运行 `uv sync --locked --all-extras` 安装 B 站、Whisper 和模型 API 依赖。SeACo 继续使用采集 Skill 自己的 CPU 环境。
+在插件根目录运行 `uv sync --locked --all-extras --python 3.12` 在项目根环境安装 B 站、SeACo CPU、Whisper 和模型 API 依赖。
 
 - B 站会话保存在当前工作区的 `.sessions/bilibili.json`。用项目 Python 执行 `-m integration.fetcher.bilibili.session status` 检查登录，执行同一入口的 `login` 子命令扫码续登。
 - 模型接入使用 `integration.llm.create_configured_chat_backend(project_root=...)`。在项目根目录的 `.env` 或运行环境中设置所用渠道的 `DEEPSEEK_API_KEY` 或 `TOKENHUB_API_KEY`；用 `VALKYRIE_LLM_PROVIDER` 选择默认渠道，模型目录见 [integration/config.toml](integration/config.toml)。

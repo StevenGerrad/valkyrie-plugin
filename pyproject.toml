@@ -11,6 +11,15 @@ requires-python = ">=3.12"
 dependencies = ["mcp>=2,<3", "pydantic>=2,<3"]
 
 [project.optional-dependencies]
+seaco = [
+    "funasr==1.4.29; python_version == '3.12'",
+    "faster-whisper==1.2.1; python_version == '3.12'",
+    "kaldi-native-fbank==1.23.3; python_version == '3.12'",
+    "torch==2.11.0; python_version == '3.12'",
+    "torchaudio==2.11.0; python_version == '3.12'",
+    "setuptools==81.0.0; python_version == '3.12'",
+    "transformers==5.9.0; python_version == '3.12'",
+]
 bilibili = ["bilibili-api-python==17.4.1", "httpx==0.28.1"]
 transcription = [
     # faster-whisper 1.2.1 解码音频时使用 PyAV 的 metadata_errors 参数。
@@ -30,3 +39,12 @@ exclude = ["ingestion.docs*", "ingestion.test*", "integration.test*"]
 [tool.setuptools.package-data]
 core = ["config.toml"]
 integration = ["config.toml"]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform != 'darwin'" }]
+torchaudio = [{ index = "pytorch-cpu", marker = "sys_platform != 'darwin'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

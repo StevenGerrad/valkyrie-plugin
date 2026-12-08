@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from contextlib import redirect_stdout
 from pathlib import Path
 
 sys.path[:0] = [
@@ -48,18 +49,14 @@ def download(item: dict, path: Path) -> None:
 
 
 def transcribe(audio: Path, item: dict, cache: Path, model_name: str, cpu_threads: int) -> tuple[Path, dict]:
-    """调用采集 skill 的 CPU 环境，返回加工前原稿及其来源。"""
-    runtime = Path(__file__).resolve().parents[2] / "asr" / ".venv"
-    python = runtime / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    if not python.is_file():
-        raise ValueError("请先运行 uv sync --locked --project skill/collect-bilibili-info/asr")
+    """用当前工作区的博主词表生成原稿，返回批次登记所需的来源信息。"""
+    from subtitle.transcription_task import transcribe as transcribe_task
+
     glossary = Path("prompt") / Path(item["directory"]).parts[1] / "transcription/glossary.txt"
     duration = audio_duration(audio, item["duration_seconds"])
-    run = subprocess.run([str(python), str(Path(__file__).with_name("seaco.py")), str(audio),
-                          str(duration), str(glossary), str(cache), str(Path(model_name).expanduser()),
-                          str(cpu_threads)], stdout=subprocess.PIPE, encoding="utf-8",
-                         env={**os.environ, "PYTHONIOENCODING": "utf-8"}, check=True)
-    detail = json.loads(run.stdout.strip().splitlines()[-1])
+    # stdout 留给单项任务的 JSON 结果。
+    with redirect_stdout(sys.stderr):
+        detail = transcribe_task(audio, duration, glossary, cache, Path(model_name).expanduser(), cpu_threads)
     return Path(detail.pop("srt")), detail
 
 def publish_raw(item: dict, source: Path, backup: Path | None = None, replace_sha: str | None = None) -> dict:

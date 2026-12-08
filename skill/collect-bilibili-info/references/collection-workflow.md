@@ -4,7 +4,7 @@
 
 在工作区根目录使用项目 Python（Windows 为 `.\.venv\Scripts\python.exe`，命令示例中的 PY 指该解释器）。脚本随 Skill 维护，运行文件遵循[执行 Skill 的批次状态协议](../../vibe-coding-execution/references/batches.md)。
 
-联网读取前，在插件根目录运行 `uv sync --extra bilibili`。采集命令从当前工作区的 `.sessions/bilibili.json` 加载登录状态。用 `PY -m integration.fetcher.bilibili.session status` 核对；需要续登时运行 `PY -m integration.fetcher.bilibili.session login`，扫描命令显示路径下的二维码并确认。登录成功后会话原子更新。
+联网读取前，在插件根目录运行 `uv sync --locked --inexact --extra bilibili`。采集命令从当前工作区的 `.sessions/bilibili.json` 加载登录状态。用 `PY -m integration.fetcher.bilibili.session status` 核对；需要续登时运行 `PY -m integration.fetcher.bilibili.session login`，扫描命令显示路径下的二维码并确认。登录成功后会话原子更新。
 
 1. 只盘点时直接读本地目录。执行批次时用 `PY -B skill/collect-bilibili-info/scripts/batch/plan_batch.py BATCH AVATAR START END` 固定选期；仅在所选 BV 缺分 P 时加 `--fetch-pages`。输出清单后展示下述覆盖表和目标表。已有批次直接读取原清单。
 2. 优先使用已校验的用户字幕。需要查平台时运行 [probe_captions.py](../scripts/subtitle/probe_captions.py) 的 `BATCH` 入口，按冻结的 BV + CID 查询公开中文字幕。返回可用、未提供或查询失败，并把可用 SRT 写入批次的 `captions/`。明确未提供时转写音轨。查询失败先核对原因，决定是否重试或从音轨补齐。遇风控时暂停网络队列，记录错误码并单独核对会话状态。
