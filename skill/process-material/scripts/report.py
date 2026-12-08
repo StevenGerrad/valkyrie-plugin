@@ -99,7 +99,7 @@ def read_scope(names: list[str]) -> tuple[list[dict], list[dict], dict, dict]:
             if e["task"] == "@batch":
                 batch_events.append(e)
             elif e["task"] in ranks:
-                grouped[ranks[e["task"]]].append(e)
+                grouped[ranks[e["task"]]].append(dict(e, batch=name))
     for rows in grouped.values():
         rows.sort(key=timestamp)
     return sorted(tasks.values(), key=lambda t: (t["rank"], t["page"])), sorted(batch_events, key=timestamp), grouped, legacy
@@ -145,7 +145,7 @@ def usage_text(events: list[dict], reused: bool) -> str:
         return "0"
     attempts = sum(e["kind"] == "proof_started" for e in events)
     records = [e["detail"]["usage"] for e in events if
-               e["kind"] in {"staged", "retry", "failed"} and "usage" in e["detail"]]
+               e["kind"] in {"staged", "retry", "failed", "proof_rejected"} and "usage" in e["detail"]]
     if not attempts or len(records) != attempts:
         return "未取得"
     if attempts > 1 and any(u.get("scope") != "attempt" for u in records):
@@ -153,6 +153,28 @@ def usage_text(events: list[dict], reused: bool) -> str:
     fields = ("input", "cached", "output", "total")
     return "/".join(str(sum(u[k] for u in records)) if all(type(u.get(k)) is int for u in records)
                     else "未取得" for k in fields)
+
+
+def repair_result(events: list[dict], accepted: bool) -> tuple[str, list[dict]]:
+    """按显式责任交接统计分 P，历史批次不从暂存版本数推测返工。"""
+    attempts = defaultdict(list)
+    for event in events:
+        detail = event["detail"]
+        if event["kind"] == "proof_started" and detail.get("workflow") == "two_pass":
+            attempts[event["batch"]].append(detail)
+    if not attempts:
+        return "-", []
+    route, repairs = "初稿", []
+    for starts in attempts.values():
+        roles = {s["role"] for s in starts}
+        if {"child_repair", "main_repair"} <= roles:
+            route, repairs = "子代理返修后主代理接手", starts[1:]
+            break
+        if "main_repair" in roles:
+            route = "主代理自行返修"
+        elif "child_repair" in roles and route == "初稿":
+            route = "原执行子代理返修一次"
+    return f"{route}（{'已验收' if accepted else '待验收'}）", repairs
 
 
 def main() -> None:
@@ -167,12 +189,13 @@ def main() -> None:
     tasks, batches, grouped, legacy = read_scope([args.batch, *args.include_batch])
     index = read_json(Path("data/material.json"))
     counts, spans = Counter(), defaultdict(list)
+    routes, cases = Counter(), []
     verified = []
     cols = ["投稿序号", "标题", "BV", "P", "CID", "投稿时长", "分P时长", "资料ID", "原稿段数",
             "原稿", "音轨获取", "等待转写", "转写并入库", "采集总耗时"]
     if not args.raw_only:
         cols += ["加工段数", "加工稿", "等待校对", "首次校对", "校对含返工", "最终稿暂存至读回",
-                 "加工总耗时", "token（输入/缓存/输出/总量）"]
+                 "加工总耗时", "token（输入/缓存/输出/总量）", "加工实验路径"]
     cols += ["结果"]
     print(f"{plan['author']}（avatar_id={tasks[0]['avatar_id']}）｜快照 {plan['snapshot_at']}｜"
           f"{len({t['bvid'] for t in tasks})} 个投稿，{len(tasks)} 份资料")
@@ -239,17 +262,35 @@ def main() -> None:
                  duration(t["video_duration"]), duration(t["duration_seconds"]), mid or "-", nraw or "-", link(raw),
                  audio, wait_asr, asr, collect]
         if not args.raw_only:
+            route, repairs = repair_result(events, confirmed and raw_current)
+            if route != "-":
+                routes[route] += 1
+            if repairs and route.startswith("子代理返修后主代理接手"):
+                cases.append((t, route, repairs))
             cells += [nproc or "-", link(processed),
                       interval(raw_ready, proof_start, spans["等待校对"]),
-                      interval(proof_start, first.get("staged"), spans["首次校对"]),
+                      interval(proof_start, next((e for e in events if e["kind"] in {"staged", "proof_rejected"}), None),
+                               spans["首次校对"]),
                       interval(proof_start, final_stage, spans["校对含返工"]),
                       interval(final_stage, done, spans["最终稿暂存至读回"]),
                       "复用" if reused or legacy_read else interval(proof_start, done, spans["加工总耗时"]),
-                      usage_text(events, reused or legacy_read)]
+                      usage_text(events, reused or legacy_read), route]
         cells.append(result.replace("|", r"\|").replace("\n", " "))
         if not args.summary_only:
             print("| " + " | ".join(map(str, cells)) + " |")
     print("\n" + "，".join(f"{name} {count}" for name, count in counts.items()))
+    if routes:
+        print("\n| 加工实验路径 | 分 P 数 |\n|---|---:|")
+        for route, count in sorted(routes.items()):
+            print(f"| {route} | {count} |")
+        print(f"\n子代理返修一次后由主代理接手 {len(cases)} 份，涉及 {len({t['bvid'] for t, _, _ in cases})} 个投稿。")
+    if cases:
+        print("\n| 投稿序号 | BV | P | CID | 原执行者 | 首次退回原因 | 主代理接手原因 | 结果 |")
+        print("|---|---|---:|---|---|---|---|---|")
+        for t, route, repairs in cases:
+            reasons = [r["reason"].replace("|", r"\|").replace("\n", " ") for r in repairs]
+            print(f"| {t['rank']} | {t['bvid']} | {t['page']} | {t['cid']} | {repairs[0]['worker']} "
+                  f"| {reasons[0]} | {reasons[1]} | {route} |")
     if batches:
         print(f"批次日志首末间隔 {duration((timestamp(batches[-1]) - timestamp(batches[0])).total_seconds())}")
     print("\n| 阶段 | 份数 | 单项中位数 | P90 | 首项开始至末项结束 |")

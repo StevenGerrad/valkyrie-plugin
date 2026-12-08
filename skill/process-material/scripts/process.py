@@ -50,6 +50,19 @@ def read_window(raw: Path, bounds: list[int] | None) -> tuple[list[list], list[d
     return cues, review
 
 
+def boundary_samples(raw: Path, sections: list[dict], ends: list[int]) -> list[dict]:
+    """从加工段反查对应的原条目，只返回至多两组实测毫秒端点。"""
+    cues = read_cues(raw)
+    samples = []
+    for i in sorted({(len(sections) - 1) // 2, len(sections) - 1}):
+        first, end = (ends[i-1] + 1 if i else 1), ends[i]
+        actual = [round(sections[i][k] * 1000) for k in ("start_time", "end_time")]
+        if actual != [cues[first-1][0], cues[end-1][1]]:
+            raise ValueError(f"加工段 {i+1} 与原段 {first} 至 {end} 的端点不符")
+        samples.append(dict(section=i+1, first=first, last=end, milliseconds=actual))
+    return samples
+
+
 def read_legacy(item: dict, raw: Path, target: Path, last: dict) -> dict:
     """读回复用的历史加工稿，并记录现行时间校验结果。
 
@@ -132,6 +145,9 @@ def main() -> None:
     expected = next((e["detail"]["raw_sha256"] for e in reversed(events) if e["kind"] == "raw_ready"), None)
     if not expected or digest(raw) != expected:
         raise ValueError("原稿未读回或版本已变化")
+    two_pass = any(e["detail"].get("workflow") == "two_pass" for e in events)
+    if two_pass and args.action in {"prepare", "stage"}:
+        raise ValueError("本期由 proof.py 维护局部补丁和返修次数")
     if args.action == "prepare":
         if last["kind"] not in ("dispatched", "retry", "proof_started"):
             raise ValueError("须由调度方先派工")
@@ -159,6 +175,8 @@ def main() -> None:
     else:
         index_path = Path("data/material.json")
         with write_lock():
+            if two_pass and history(args.batch, task=args.task)[-1]["seq"] != last["seq"]:
+                raise ValueError("加工版本已变化，请按本期最新事件继续")
             index = read_json(index_path)
             key, rec = find(index, item)
             if key is None or rec.get("raw_file") != raw.relative_to("data").as_posix() or digest(raw) != expected:
@@ -179,6 +197,10 @@ def main() -> None:
                 rec.update(processed_file=rel, updated_at=now())
                 save(index_path, index)
                 kind, detail = "committed", dict(material_id=int(key), processed_sha256=digest(target))
+                if two_pass:
+                    seq = record(args.batch, args.task, last["seq"], kind, detail)
+                    print(json.dumps(dict(seq=seq, kind=kind, **detail)))
+                    return
             else:
                 if last["kind"] not in ("committed", "raw_ready") or rec.get("processed_file") != rel:
                     raise ValueError("尚无可验收的正式稿")
@@ -188,6 +210,10 @@ def main() -> None:
                 count = validate(raw, target, item["bvid"], item["cid"], item["duration_seconds"])
                 detail = dict(material_id=int(key), processed_segments=count, processed_sha256=digest(target),
                               reused=last["kind"] == "raw_ready")
+                if two_pass:
+                    version = next(e["detail"] for e in reversed(events) if e["kind"] == "staged")
+                    ends = read_json(work / version["draft"])["ends"]
+                    detail["boundary_samples"] = boundary_samples(raw, obj["sections"], ends)
                 kind = "verified"
         if args.action == "verify":
             asyncio.run(verify(item, int(key), obj))

@@ -113,6 +113,8 @@ def main() -> None:
                 parser.error("阶段成功事件由执行脚本写入")
             prior = history(args.batch, task=args.id)
             state = prior[-1]["kind"] if prior else "planned"
+            if any(e["detail"].get("workflow") == "two_pass" for e in prior):
+                parser.error("两遍加工由 proof.py 管理返修和接手；正式稿获准重做时另开批次")
             if args.kind == "dispatched" and state not in {"raw_ready", "retry"}:
                 parser.error("原稿尚未就绪或任务已经被领取")
             if state == "verified":

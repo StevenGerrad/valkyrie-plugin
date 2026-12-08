@@ -23,15 +23,15 @@
 ## 阶段和恢复
 
 1. 平台字幕探测写批级 `caption_probe`，记录分 P 和可用、未提供或查询失败。音轨转写记录 `audio_started`、`audio_ready`、`raw_started`、`raw_ready`。外部字幕及原稿复用可直接走原稿阶段。`raw_ready` 记录来源。仅采原稿时以该事件及正式读回为完成条件。
-2. 主代理认领前确认任务已 `raw_ready`，或属于有明确授权的返工；随后用上一事件序号写 `dispatched` 再通知执行者，记录 worker、可核实的 session_id、模型来源和用量基线。续派传 BATCH、TASK 与任务类型。执行者 prepare 前核对本次 `dispatched` 派工，或获准的 `retry` 返工身份及输入 SHA；若发现未就绪、输入不符或误领到其他执行者的任务，不改写其状态，也不以 `failed` 覆盖采集阶段，通知主代理恢复。确认宿主返回的会话和 `proof_started`。通知失败、会话退出或长期无进度时，先核对会话、最新事件及已有分窗产物。确认原执行者已停止写入后，追加 `retry` 释放，再认领给空闲执行者。
-3. 执行者 prepare → stage 发出 `proof_started`、`staged`，完成实际读回并明确停止写入后交接。主代理收到交接才启动验收或只读复核，核对最新 `staged` 事件与实际文件摘要，直接从该事件取已审阅版本的摘要用于 commit，避免手抄错误；再通过独立 MCP verify，写 `committed`、`verified`。复核期间候选版本改变则停止旧复核，记录失效原因，待执行者停写后重新固定版本，不沿用混合版本的结论。当前任务验收或返工完成后再续派同一执行者。历史稿走 `verify-reuse`，在 `verified` 中同时记录复用和现行校验结果。报告以正式文件和当前验收摘要为依据。
-4. 失败记录阶段、类别、原因、尝试和已保留产物。暂存校验失败且仍在 `proof_started` 时，可修正 edits 后再 stage。已有 `staged` 后补改须登记 `retry` 后重新进入 prepare。重开本批新增且已验收的稿件时，`retry` 的 detail 写 `stage: "proof"`、`reason` 和最后验收的 `replace_sha256`。正式写盘成功而事件缺失时用相同暂存件重跑 commit。已记 committed 时仅重试 verify。
+2. 原稿就绪后主代理登记 `dispatched`，写入稳定的 worker、可核实的 session_id、模型来源和用量基线。通知失败时先确认有没有开工。新加工按[整期校字与全局分段](../../process-material/SKILL.md#整期校字与全局分段)操作。开工后由原执行者恢复已有草稿，单纯重读、局部保存和通知重试均不增加修订轮次。
+3. 两遍加工由 proof.py 登记 `proof_started`（workflow 为 two_pass，role 为 initial、child_repair 或 main_repair）、`draft_saved`、`staged` 或 `proof_rejected`。每次写入绑定任务游标。实验草稿跟随事件保存；返修从最新有效草稿开始。每个子代理加工的分 P 只允许原执行者返修一次，再失败由主代理接手。repair 写明上一版本、原因和责任人；接手立即计入实验，最终验收单列。已交接的旧执行者停写。
+4. 主代理凭最新暂存摘要 commit，通过独立 MCP verify，查看段落端点抽查回执。已提交而读回中断只重试 verify。历史稿走 verify-reuse。已开工的旧格式稿仍可按旧版 prepare、stage、retry 收尾；新版的待修稿统一走 repair。已验收的新流程稿件如获准重新加工，另开批次保留原实验记录。
 5. 用 summary 和 task 恢复，按摘要核对音频、切块、原稿或加工稿，只补缺阶段。索引在工作区写锁内分配 ID，恢复跨文件写入时只接受相同来源、相同版本的产物。
 
 ## 时间与用量
 
 - 音轨获取取 `audio_started → audio_ready`，等待转写取 `audio_ready → raw_started`，转写并入库取 `raw_started → raw_ready` 中实际转写的任务。采集总耗时从第一次实际采集开始到原稿读回。标记复用和外部字幕导入。
-- 等待校对取 `raw_ready → 首次 proof_started`，首次校对到第一次 `staged`，含返工的校对到最终 `staged`，暂存后的验收取最终 `staged → verified`，加工总耗时取首次校对到最终读回。中断或返工的经过时间保留，缺少事件的区间标未知。
+- 等待校对取 `raw_ready → 首次 proof_started`，首次校对到第一次交回（`staged` 或 `proof_rejected`），含返工的校对到最终 `staged`，暂存后的验收取最终 `staged → verified`，加工总耗时取首次校对到最终读回。中断或返工的经过时间保留，缺少事件的区间标未知。
 - 阶段汇总给出样本数、中位数、P90 和首项开始至末项结束的时间。阶段可以重叠，整批耗时按实际起止时刻计算。用最后一份新原稿就绪时尚未最终核对的数量及后续耗时识别交付瓶颈。实际并发按不同执行者的重叠工作区间统计。
 - 用量优先宿主 usage，否则按一次派工或返工的起止快照取差，随 `staged` 或该次失败、重试事件记 `usage.scope: "attempt"`。同一尝试只记一处，重试可累加已明确归属的尝试。缓存输入已含在输入中。只有批次数据时保留批级值，逐期填“未取得”。
 

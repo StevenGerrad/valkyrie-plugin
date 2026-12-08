@@ -5,7 +5,7 @@ description: 初始化、读取或手动刷新已登记 UP 主的 Bilibili 投�
 
 # 采集 Bilibili 信息
 
-在工作区根目录使用项目 Python。按用户请求读取对应说明。
+在本次工作区根目录运行 Valkyrie 自带的采集脚本，使用 Valkyrie 的项目 Python。B 站读取由 `integration.fetcher.bilibili` 提供，会话取自当前工作区的 `.sessions/bilibili.json`。首次转写默认由脚本启动本插件的 SeACo 环境，加载当前博主的转写词表。按用户请求读取对应说明。
 
 | 用户要做什么 | 执行说明 |
 |---|---|

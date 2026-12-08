@@ -2,6 +2,8 @@
 
 本目录集中存放 Valkyrie 的项目级 skill。先按用户要得到的结果选择入口，再阅读对应的 `SKILL.md`。表中的 `data/` 和 `prompt/` 均相对于本次任务的工作区根目录。
 
+执行时使用 Valkyrie 的 Python 环境、项目内脚本和 [integration](../integration/) 接入能力。依赖缺失时，在 Valkyrie 中按[安装说明](../README.md#通用能力接入)补齐。材料加工默认由本地宿主执行；任务明确需要直接调用模型 API 时，使用 `integration.llm.create_configured_chat_backend(project_root=...)`，传入 Valkyrie 根目录。
+
 | 用户要做的事 | 入口 | 完成条件 |
 | --- | --- | --- |
 | 委派、复用或并行执行规范化任务 | [Vibe Coding 执行规范](vibe-coding-execution/SKILL.md) | 主代理逐项核对请求范围，完成正式归档和读回，在窗口交付结果及未完成项的原因。 |
