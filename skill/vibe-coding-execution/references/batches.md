@@ -23,8 +23,8 @@
 ## 阶段和恢复
 
 1. 平台字幕探测写批级 `caption_probe`，记录分 P 和可用、未提供或查询失败。音轨转写记录 `audio_started`、`audio_ready`、`raw_started`、`raw_ready`。外部字幕及原稿复用可直接走原稿阶段。`raw_ready` 记录来源。仅采原稿时以该事件及正式读回为完成条件。
-2. 原稿就绪后，主代理用上一事件序号认领，先写 `dispatched` 再通知执行者。记录 worker、可核实的 session_id、模型来源和用量基线。续派传 BATCH、TASK 与任务类型。确认宿主返回的会话和 `proof_started`。通知失败、会话退出或长期无进度时，先核对会话、最新事件及已有分窗产物。确认原执行者已停止写入后，追加 `retry` 释放，再认领给空闲执行者。
-3. 执行者 prepare → stage 发出 `proof_started`、`staged`。主代理用已审阅摘要 commit，再通过独立 MCP verify，写 `committed`、`verified`。历史稿走 `verify-reuse`，在 `verified` 中同时记录复用和现行校验结果。报告以正式文件和当前验收摘要为依据。
+2. 主代理认领前确认任务已 `raw_ready`，或属于有明确授权的返工；随后用上一事件序号写 `dispatched` 再通知执行者，记录 worker、可核实的 session_id、模型来源和用量基线。续派传 BATCH、TASK 与任务类型。执行者 prepare 前核对本次 `dispatched` 派工，或获准的 `retry` 返工身份及输入 SHA；若发现未就绪、输入不符或误领到其他执行者的任务，不改写其状态，也不以 `failed` 覆盖采集阶段，通知主代理恢复。确认宿主返回的会话和 `proof_started`。通知失败、会话退出或长期无进度时，先核对会话、最新事件及已有分窗产物。确认原执行者已停止写入后，追加 `retry` 释放，再认领给空闲执行者。
+3. 执行者 prepare → stage 发出 `proof_started`、`staged`，完成实际读回并明确停止写入后交接。主代理收到交接才启动验收或只读复核，核对最新 `staged` 事件与实际文件摘要，直接从该事件取已审阅版本的摘要用于 commit，避免手抄错误；再通过独立 MCP verify，写 `committed`、`verified`。复核期间候选版本改变则停止旧复核，记录失效原因，待执行者停写后重新固定版本，不沿用混合版本的结论。当前任务验收或返工完成后再续派同一执行者。历史稿走 `verify-reuse`，在 `verified` 中同时记录复用和现行校验结果。报告以正式文件和当前验收摘要为依据。
 4. 失败记录阶段、类别、原因、尝试和已保留产物。暂存校验失败且仍在 `proof_started` 时，可修正 edits 后再 stage。已有 `staged` 后补改须登记 `retry` 后重新进入 prepare。重开本批新增且已验收的稿件时，`retry` 的 detail 写 `stage: "proof"`、`reason` 和最后验收的 `replace_sha256`。正式写盘成功而事件缺失时用相同暂存件重跑 commit。已记 committed 时仅重试 verify。
 5. 用 summary 和 task 恢复，按摘要核对音频、切块、原稿或加工稿，只补缺阶段。索引在工作区写锁内分配 ID，恢复跨文件写入时只接受相同来源、相同版本的产物。
 
