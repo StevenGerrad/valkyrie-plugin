@@ -5,8 +5,9 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from integration.converter.seaco import SeacoTranscriber, boundaries
-from common.srt import read_cues, stamp
-from common.workspace import atomic, digest, read_json, save
+from ingestion.bilibili.subtitle import read_part_cues
+from integration.converter.subtitle import stamp
+from core.file import atomic, digest, read_json, save
 
 
 def transcribe(audio: Path, duration: float, glossary: Path, cache: Path, model: Path, threads: int) -> dict:
@@ -60,5 +61,5 @@ def transcribe(audio: Path, duration: float, glossary: Path, cache: Path, model:
     srt = cache / "raw.srt"
     body = "\n\n".join(f"{i}\n{stamp(a)} --> {stamp(b)}\n{text}" for i, (a,b,text) in enumerate(cues, 1))
     atomic(srt, (body + "\n").encode())
-    read_cues(srt, duration)
+    read_part_cues(srt, duration)
     return {"srt": str(srt), **metadata}

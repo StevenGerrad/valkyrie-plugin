@@ -2,11 +2,10 @@
 import argparse
 import json
 import re
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common.workspace import digest, now, read_json, save, write_lock
+from core.file import digest, now, read_json, save
+from ingestion.storage.impl.local_file.workspace import write_lock
 
 
 def refresh(root, mid):

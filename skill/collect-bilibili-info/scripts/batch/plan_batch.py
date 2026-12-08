@@ -1,18 +1,15 @@
 """从作者快照按投稿序号冻结 BV+CID；可显式补齐所选 BV 的分 P 详情。"""
 import argparse
 import re
-import sys
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-sys.path[:0] = [
-    str(Path(__file__).resolve().parents[3] / "vibe-coding-execution/scripts"),
-    str(Path(__file__).resolve().parents[1]),
-]
-from common.workspace import find, read_json, save, write_lock
-from common.srt import read_cues
 
-from batch import initialize
+from core.file import read_json, save
+from ingestion.storage.impl.local_file.workspace import find, write_lock
+from ingestion.bilibili.subtitle import read_part_cues
+
+from core.execution.batch import initialize
 
 
 def plan(avatar_id: int, start: int, end: int, fetch: bool) -> dict:
@@ -67,7 +64,7 @@ def plan(avatar_id: int, start: int, end: int, fetch: bool) -> dict:
             raw_count = None
             try:
                 if record.get("raw_file") == raw.relative_to("data").as_posix():
-                    raw_count = len(read_cues(raw, page["duration_seconds"]))
+                    raw_count = len(read_part_cues(raw, page["duration_seconds"]))
                     valid_raw = bool(raw_count)
             except (OSError, ValueError):
                 pass

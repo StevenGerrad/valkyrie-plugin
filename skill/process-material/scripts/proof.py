@@ -4,8 +4,9 @@ import json
 from pathlib import Path
 
 from process import assemble, boundary_samples, read_window
-from batch import folder, history, record, task_data
-from common.workspace import digest, read_json, save, write_lock
+from core.execution.batch import folder, history, record, task_data
+from core.file import digest, read_json, save
+from ingestion.storage.impl.local_file.workspace import write_lock
 from validate_processed import validate
 
 

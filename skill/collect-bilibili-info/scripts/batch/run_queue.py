@@ -6,12 +6,9 @@ import sys
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-sys.path[:0] = [
-    str(Path(__file__).resolve().parents[3] / "vibe-coding-execution/scripts"),
-    str(Path(__file__).resolve().parents[1]),
-]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common.asr_config import add_asr_arguments
-from batch import history, manifest
+from core.execution.batch import history, manifest
 
 
 def run_stage(batch: str, item: dict, stage: str, model: str, srt: Path | None,

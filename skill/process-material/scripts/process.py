@@ -6,18 +6,17 @@ import re
 import sys
 from pathlib import Path
 
-SKILLS = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(SKILLS / "vibe-coding-execution/scripts"), str(SKILLS / "collect-bilibili-info/scripts")]
 from validate_processed import validate
-from common.srt import read_cues
-from common.workspace import digest, find, now, read_json, save, write_lock
+from ingestion.bilibili.subtitle import read_part_cues
+from core.file import digest, now, read_json, save
+from ingestion.storage.impl.local_file.workspace import find, write_lock
 
-from batch import folder, history, record, task_data
+from core.execution.batch import folder, history, record, task_data
 
 
 def assemble(item: dict, raw: Path, edits: dict) -> dict:
     """从连续原段号生成时间边界，拒绝跳段、倒序或重叠。"""
-    cues = read_cues(raw, item["duration_seconds"])
+    cues = read_part_cues(raw, item["duration_seconds"])
     next_id = 1
     sections = []
     for edit in edits["sections"]:
@@ -52,7 +51,7 @@ def read_window(raw: Path, bounds: list[int] | None) -> tuple[list[list], list[d
 
 def boundary_samples(raw: Path, sections: list[dict], ends: list[int]) -> list[dict]:
     """从加工段反查对应的原条目，只返回至多两组实测毫秒端点。"""
-    cues = read_cues(raw)
+    cues = read_part_cues(raw)
     samples = []
     for i in sorted({(len(sections) - 1) // 2, len(sections) - 1}):
         first, end = (ends[i-1] + 1 if i else 1), ends[i]
@@ -92,7 +91,7 @@ def read_legacy(item: dict, raw: Path, target: Path, last: dict) -> dict:
             sha = digest(raw)
             if rec.get("content_hash") not in (None, sha):
                 raise ValueError("原稿摘要与正式索引不符")
-            detail.update(raw_sha256=sha, raw_segments=len(read_cues(raw)))
+            detail.update(raw_sha256=sha, raw_segments=len(read_part_cues(raw)))
             validate(raw, target, item["bvid"], item["cid"], item["duration_seconds"])
         except (OSError, ValueError, KeyError, TypeError) as exc:
             detail["validation_warning"] = str(exc) if isinstance(exc, ValueError) else type(exc).__name__

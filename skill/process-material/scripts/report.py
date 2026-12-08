@@ -4,13 +4,11 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 from statistics import median, quantiles
-import sys
 
-SKILLS = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(SKILLS / "vibe-coding-execution/scripts"), str(SKILLS / "collect-bilibili-info/scripts")]
-from batch import history, manifest
-from common.srt import read_cues
-from common.workspace import digest, find, read_json
+from core.execution.batch import history, manifest
+from integration.converter.subtitle import read_cues
+from core.file import digest, read_json
+from ingestion.storage.impl.local_file.workspace import find
 
 
 def timestamp(event: dict) -> datetime:

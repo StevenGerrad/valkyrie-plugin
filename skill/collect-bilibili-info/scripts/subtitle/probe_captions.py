@@ -5,15 +5,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
 
-import sys
 
-sys.path[:0] = [
-    str(Path(__file__).resolve().parents[3] / "vibe-coding-execution/scripts"),
-    str(Path(__file__).resolve().parents[1]),
-]
+
 from integration.fetcher.error import FetchError
-from batch import folder, history, manifest, record
-from common.srt import read_cues, stamp
+from core.execution.batch import folder, history, manifest, record
+from ingestion.bilibili.subtitle import read_part_cues
+from integration.converter.subtitle import stamp
 
 
 def probe(item: dict, target: Path) -> tuple[str, int | None]:
@@ -24,7 +21,7 @@ def probe(item: dict, target: Path) -> tuple[str, int | None]:
     :returns: 状态与平台错误码，成功或未提供时错误码为空。
     """
     if target.is_file():
-        read_cues(target, item["duration_seconds"])
+        read_part_cues(target, item["duration_seconds"])
         return "available", None
     from integration.fetcher.bilibili.platform import chinese_captions
 
@@ -38,7 +35,7 @@ def probe(item: dict, target: Path) -> tuple[str, int | None]:
         parts = [f"{index}\n{stamp(row['from'])} --> {stamp(row['to'])}\n{str(row['content']).strip()}"
                  for index, row in enumerate(cues, 1)]
         candidate.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
-        read_cues(candidate, item["duration_seconds"])
+        read_part_cues(candidate, item["duration_seconds"])
         candidate.replace(target)
     return "available", None
 

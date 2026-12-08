@@ -10,15 +10,13 @@ import tempfile
 from contextlib import redirect_stdout
 from pathlib import Path
 
-sys.path[:0] = [
-    str(Path(__file__).resolve().parents[3] / "vibe-coding-execution/scripts"),
-    str(Path(__file__).resolve().parents[1]),
-]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common.asr_config import add_asr_arguments
-from common.srt import read_cues
-from common.workspace import atomic, digest, find, now, read_json, save, write_lock
+from ingestion.bilibili.subtitle import read_part_cues
+from core.file import atomic, digest, now, read_json, save
+from ingestion.storage.impl.local_file.workspace import find, write_lock
 
-from batch import folder, history, record, task_data
+from core.execution.batch import folder, history, record, task_data
 
 
 def audio_duration(path: Path, expected: float) -> float:
@@ -69,7 +67,7 @@ def publish_raw(item: dict, source: Path, backup: Path | None = None, replace_sh
     :returns: 资料 ID、原稿摘要和段数。
     :raises ValueError: 来源、原稿版本或修复范围不符。
     """
-    read_cues(source, item["duration_seconds"])
+    read_part_cues(source, item["duration_seconds"])
     index_path = Path("data/material.json")
     raw = Path(item["directory"]) / "raw.srt"
     rel = raw.relative_to("data").as_posix()
@@ -117,7 +115,7 @@ def publish_raw(item: dict, source: Path, backup: Path | None = None, replace_sh
         result = Path("data") / stored["raw_file"]
         if digest(result) != sha:
             raise ValueError("原稿读回不一致")
-        detail = dict(material_id=int(key), raw_sha256=sha, raw_segments=len(read_cues(result, item["duration_seconds"])))
+        detail = dict(material_id=int(key), raw_sha256=sha, raw_segments=len(read_part_cues(result, item["duration_seconds"])))
         if replace_sha:
             detail["previous_raw_sha256"] = replace_sha
         return detail

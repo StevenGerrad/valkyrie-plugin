@@ -1,16 +1,14 @@
 """核对加工稿的来源、连续原段覆盖和全文关键词。"""
 import argparse
 import json
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "collect-bilibili-info" / "scripts"))
-from common.srt import read_cues
+from ingestion.bilibili.subtitle import read_part_cues
 
 
 def validate(srt: Path, processed: Path, bvid: str, cid: int, duration: float | None) -> int:
     """逐段消费原稿时间区间，返回核验通过的加工段数。"""
-    cues = read_cues(srt, duration)
+    cues = read_part_cues(srt, duration)
     data = json.loads(processed.read_text(encoding="utf-8-sig"))
     if data["bvid"] != bvid or data["cid"] != cid or not isinstance(data["title"], str):
         raise ValueError("来源或标题错误")

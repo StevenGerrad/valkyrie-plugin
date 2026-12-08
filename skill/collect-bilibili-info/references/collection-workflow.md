@@ -33,7 +33,7 @@
 
 原稿已登记、加工稿缺失且时间码有明确异常时，先用同一分 P 音轨的实际时间边界确认可修范围。将修正时间后的 SRT 放在批次暂存目录，再通过 `collect.py BATCH TASK raw --srt CANDIDATE --replace-raw-sha OLD_SHA` 提交。入口核对原文和旧版摘要，备份旧原稿，沿用资料 ID 并更新索引摘要。已经有加工稿的历史资料保持复用，时间异常由加工报告列出。
 
-保存音轨到同目录 audio.<实际扩展名>。索引保留 source_key=BV，顶层写 cid、page、part_title、duration_seconds，source_url 带 ?p=页号。写入前用所选 CID 请求平台字幕或音轨。运行 `python skill/collect-bilibili-info/scripts/common/srt.py <raw.srt> --duration <分P秒数>`，通过后持锁更新索引。
+保存音轨到同目录 audio.<实际扩展名>。索引保留 source_key=BV，顶层写 cid、page、part_title、duration_seconds，source_url 带 ?p=页号。写入前用所选 CID 请求平台字幕或音轨。运行 `PY -m ingestion.bilibili.subtitle <raw.srt> --duration <分P秒数>`，通过后持锁更新索引。
 
 ## 并发和计时
 
