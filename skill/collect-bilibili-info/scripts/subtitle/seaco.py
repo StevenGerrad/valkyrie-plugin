@@ -2,34 +2,15 @@
 import argparse
 import hashlib
 import json
-import logging
-import re
-import subprocess
 from importlib.metadata import version
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+from integration.converter.seaco import boundaries, recognize_chunk
 from common.srt import read_cues, stamp
 from common.workspace import atomic, digest, read_json, save
-
-def boundaries(audio: Path, duration: float) -> list[float]:
-    """靠近三分钟处分块，优先在静音间隙切开，减少切断词句。"""
-    points = [0.0]
-    if duration > 225:
-        detected = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-i", str(audio),
-                                   "-af", "silencedetect=noise=-34dB:d=0.28", "-vn", "-f", "null", "-"],
-                                  capture_output=True, text=True, errors="replace", check=True)
-        gaps = [float(end)-float(width)/2 for end, width in
-                re.findall(r"silence_end: ([\d.]+) \| silence_duration: ([\d.]+)", detected.stderr)]
-        while duration - points[-1] > 225:
-            target = points[-1] + 180
-            nearby = [t for t in gaps if abs(t-target) < 27]
-            points.append(min(nearby, key=lambda t: abs(t-target)) if nearby else target)
-    return [*points, duration]
-
-
-
 
 def transcribe(audio: Path, duration: float, glossary: Path, cache: Path, model: Path, threads: int) -> dict:
     """冻结模型与词表版本，以三分钟左右的大块恢复转写并单独检测语音区间。
@@ -42,8 +23,6 @@ def transcribe(audio: Path, duration: float, glossary: Path, cache: Path, model:
     :param threads: CPU 推理线程数。
     :returns: 已校验的 SRT 路径与转写来源信息。
     """
-    import numpy as np
-    from faster_whisper.vad import VadOptions, get_speech_timestamps
 
     if not (model / "model.pt").is_file():
         raise ValueError(f"缺少本地 SeACo 权重，请核对 asr.model 设置：{model}")
@@ -75,24 +54,7 @@ def transcribe(audio: Path, duration: float, glossary: Path, cache: Path, model:
     for i, (start, end) in enumerate(zip(points, points[1:])):
         chunk = cache / f"chunk-{i}.json"
         if not chunk.exists():
-            if recognizer is None:
-                from funasr import AutoModel
-
-                recognizer = AutoModel(model=str(model.resolve()), device="cpu", ncpu=threads,
-                                       disable_update=True, disable_pbar=True)
-                logging.getLogger().setLevel(logging.WARNING)
-            pcm = subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", "-ss", str(start),
-                                           "-i", str(audio), "-t", str(end-start), "-ac", "1",
-                                           "-ar", "16000", "-f", "s16le", "-"])
-            samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
-            parts = []
-            for cut in get_speech_timestamps(samples, VadOptions(**vad_params)):
-                a, b = cut["start"], cut["end"]
-                text = recognizer.generate(input=samples[a:b], **options)[0]["text"].strip()
-                text = re.sub(r"(?<=[\u3400-\u9fff]) +(?=[\u3400-\u9fff])", "", text)
-                begin, finish = start + a / 16000, min(end, start + b / 16000)
-                if text and round(begin * 1000) < round(finish * 1000):
-                    parts.append([begin, finish, text])
+            parts, recognizer = recognize_chunk(audio, start, end, model, threads, vad_params, options, recognizer)
             save(chunk, {"cues": parts})
         cues.extend(read_json(chunk)["cues"])
     srt = cache / "raw.srt"

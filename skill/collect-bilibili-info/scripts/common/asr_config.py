@@ -30,6 +30,7 @@ def add_asr_arguments(parser: argparse.ArgumentParser, *, queue: bool = False) -
     if settings.get("backend") != "seaco" or not settings.get("model"):
         parser.error("asr 配置须指定 seaco 后端和本地模型目录")
     parser.add_argument("--model", default=settings["model"], help="本地 SeACo 模型目录")
+    parser.add_argument("--whisper-model", type=Path, help="显式使用本地 faster-whisper 模型目录")
     options = [("--cpu-threads", "cpu_threads", "每个 SeACo 进程的 CPU 推理线程数")]
     if queue:
         options.append(("--asr", "processes", "同时转写的最大进程数"))

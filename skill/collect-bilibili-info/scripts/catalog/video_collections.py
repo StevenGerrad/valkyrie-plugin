@@ -4,54 +4,14 @@ import json
 import re
 import sys
 from pathlib import Path
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common.workspace import digest, now, read_json, save, write_lock
 
 
-def fetch(endpoint, **params):
-    url = "https://api.bilibili.com" + endpoint + "?" + urlencode(params)
-    request = Request(url, headers={"User-Agent": "Mozilla/5.0", "Referer": "https://space.bilibili.com/"})
-    with urlopen(request, timeout=30) as response:
-        result = json.load(response)
-    if result["code"] != 0:
-        raise ValueError(f"{endpoint} 返回 {result['code']} {result.get('message', '')}")
-    return result["data"]
-
-
-def season(row, mid):
-    meta = row["meta"]
-    for preview in row["archives"]:
-        obj = fetch("/x/web-interface/view", bvid=preview["bvid"]).get("ugc_season") or {}
-        if obj.get("id") != meta["season_id"] or int(obj["mid"]) != mid:
-            continue
-        sections = [dict(id=s["id"], title=s["title"], videos=[e["bvid"] for e in s["episodes"]])
-                    for s in obj["sections"]]
-        if sum(len(s["videos"]) for s in sections) != meta["total"]:
-            raise ValueError(f"合集 {obj['id']} 小节成员数不符")
-        return dict(type="season", id=obj["id"], title=obj["title"], sections=sections)
-    raise ValueError(f"未取得合集 {meta['season_id']} 的小节结构")
-
-
-def series(row, mid):
-    meta = row["meta"]
-    videos = []
-    page = 1
-    while len(videos) < meta["total"]:
-        data = fetch("/x/series/archives", mid=mid, series_id=meta["series_id"], pn=page, ps=100, sort="desc")
-        rows = data["archives"]
-        if not rows or data["page"]["num"] != page or data["page"]["total"] != meta["total"]:
-            raise ValueError("系列分页中断或总数变化")
-        videos.extend(v["bvid"] for v in rows)
-        page += 1
-    if len(videos) != meta["total"] or len(set(videos)) != len(videos):
-        raise ValueError("系列成员重复或数量不符")
-    return dict(type="series", id=meta["series_id"], title=meta["name"], videos=videos)
-
-
 def refresh(root, mid):
+    from integration.fetcher.bilibili.platform import fetch, season, series
+
     manifest = root / "_snapshot.json"
     previous = digest(manifest) if manifest.exists() else None
     documents = {}

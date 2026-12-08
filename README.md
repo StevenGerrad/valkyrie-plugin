@@ -26,6 +26,14 @@ uv run --locked valkyrie-mcp --workspace .
 
 从 `data/avatar.json` 取得 `avatar_id` 后，调用 `list_processed_materials` 取得资料 ID 和标题，按 `next_after_id` 翻页。指定系列时使用独立工具 `list_series_processed_materials`，传入必填的 `avatar_id` 和 `series_id`，后续页沿用同一系列。例如史诗级韭菜的每日投资记录使用 `custom-daily-investment`，龟龟投资组合理论使用 `season-5488551`。用 `get_processed_material` 提交 `avatar_id` 与 `material_id` 读取一期加工稿。目录的默认页大小为 10，上限为 20。SDK 的结构化输出中，详情的可空返回值位于 `result` 字段。
 
+## 通用能力接入
+
+在插件根目录运行 `uv sync --locked --all-extras` 安装 B 站、Whisper 和模型 API 依赖。SeACo 继续使用采集 Skill 自己的 CPU 环境。
+
+- B 站会话保存在当前工作区的 `.sessions/bilibili.json`。用项目 Python 执行 `-m integration.fetcher.bilibili.session status` 检查登录，执行同一入口的 `login` 子命令扫码续登。
+- 模型接入使用 `integration.llm.create_configured_chat_backend(project_root=...)`。在项目根目录的 `.env` 或运行环境中设置所用渠道的 `DEEPSEEK_API_KEY` 或 `TOKENHUB_API_KEY`；用 `VALKYRIE_LLM_PROVIDER` 选择默认渠道，模型目录见 [integration/config.toml](integration/config.toml)。
+- 本地 CPU 转写默认使用 SeACo 和当前博主的转写词表，显式使用 Whisper 的参数见[转写说明](skill/collect-bilibili-info/references/transcription.md)。
+
 ## 项目内 skill
 
 | Skill | 何时使用 |

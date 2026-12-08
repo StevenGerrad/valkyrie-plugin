@@ -15,9 +15,11 @@ from batch import history, manifest
 
 
 def run_stage(batch: str, item: dict, stage: str, model: str, srt: Path | None,
-              cpu_threads: int | None = None) -> tuple[bool, str]:
+              cpu_threads: int | None = None, whisper_model: Path | None = None) -> tuple[bool, str]:
     """通过项目解释器启动独立工作进程，返回简短结果。"""
     cmd = [sys.executable, "-B", str(Path(__file__).resolve().parents[1] / "subtitle" / "collect.py"), batch, item["id"], stage, "--model", model]
+    if whisper_model is not None:
+        cmd += ["--whisper-model", str(whisper_model)]
     if cpu_threads is not None:
         cmd += ["--cpu-threads", str(cpu_threads)]
     if srt is not None and stage == "raw":
@@ -73,7 +75,7 @@ def main() -> None:
                 short = not any(is_short for _, _, is_short in futures.values())
                 item = (min if short else max)(ready, key=lambda t: t["duration_seconds"])
                 ready.remove(item)
-                f = pool.submit(run_stage, args.batch, item, "raw", args.model, captions[item["id"]], args.cpu_threads)
+                f = pool.submit(run_stage, args.batch, item, "raw", args.model, captions[item["id"]], args.cpu_threads, args.whisper_model)
                 futures[f] = ("raw", item, short)
                 active_raw += 1
             if not futures:
@@ -86,7 +88,7 @@ def main() -> None:
                     ready.append(item)
                 if not ok:
                     failures += 1
-                    if stage == "audio" and any(code in message for code in ("403", "412", "429", "-352", "-799")):
+                    if stage == "audio" and any(code in message for code in ("403", "412", "429", "-352", "-799", "BilibiliSessionError")):
                         stop_network = True
                 print(json.dumps(dict(task=item["id"], stage=stage, ok=ok, result=message), ensure_ascii=False), flush=True)
     if failures or audio:

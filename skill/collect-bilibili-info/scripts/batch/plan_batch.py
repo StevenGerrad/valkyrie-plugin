@@ -1,6 +1,5 @@
 """从作者快照按投稿序号冻结 BV+CID；可显式补齐所选 BV 的分 P 详情。"""
 import argparse
-import json
 import re
 import sys
 from pathlib import Path
@@ -10,29 +9,10 @@ sys.path[:0] = [
     str(Path(__file__).resolve().parents[3] / "vibe-coding-execution/scripts"),
     str(Path(__file__).resolve().parents[1]),
 ]
-from common.workspace import find, now, read_json, save, write_lock
+from common.workspace import find, read_json, save, write_lock
 from common.srt import read_cues
 
 from batch import initialize
-
-
-def details(bvid: str, mid: int) -> dict:
-    """只读取指定 BV 信息，并校验投稿者或联合投稿者。"""
-    req = Request("https://api.bilibili.com/x/web-interface/view?bvid=" + bvid,
-                  headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.bilibili.com/"})
-    with urlopen(req, timeout=30) as response:
-        result = json.load(response)
-    if result["code"]:
-        raise ValueError(f"视频详情接口返回 {result['code']}")
-    info = result["data"]
-    owners = [info["owner"], *(info.get("staff") or [])]
-    if info["bvid"] != bvid or mid not in {int(owner["mid"]) for owner in owners}:
-        raise ValueError("单条详情来源不符")
-    pages = [dict(page=p["page"], cid=p["cid"], part_title=p["part"], duration_seconds=p["duration"])
-             for p in info["pages"]]
-    if not pages or [p["page"] for p in pages] != list(range(1, len(pages)+1)) or len({p["cid"] for p in pages}) != len(pages):
-        raise ValueError("分 P 信息不完整")
-    return dict(pages=pages, duration_seconds=info["duration"], pages_checked_at=now())
 
 
 def plan(avatar_id: int, start: int, end: int, fetch: bool) -> dict:
@@ -59,6 +39,7 @@ def plan(avatar_id: int, start: int, end: int, fetch: bool) -> dict:
         if not s["pages"]:
             if not fetch:
                 raise ValueError(f"{bv} 缺分 P，可用 --fetch-pages 单条补录")
+            from integration.fetcher.bilibili.platform import details
             update = details(bv, mid)
             with write_lock():
                 current = read_json(catalog_path)

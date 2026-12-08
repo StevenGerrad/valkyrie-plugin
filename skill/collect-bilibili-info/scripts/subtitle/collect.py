@@ -1,14 +1,13 @@
 """采集清单中的一个分 P。audio 和 raw 分别供下载队列和转写队列调用。"""
 import argparse
+import asyncio
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from urllib.request import Request, urlopen
 
 sys.path[:0] = [
     str(Path(__file__).resolve().parents[3] / "vibe-coding-execution/scripts"),
@@ -35,22 +34,17 @@ def download(item: dict, path: Path) -> None:
     if path.is_file():
         audio_duration(path, item["duration_seconds"])
         return
-    headers = {"User-Agent": "Mozilla/5.0", "Referer": item["url"]}
-    url = f"https://api.bilibili.com/x/player/playurl?bvid={item['bvid']}&cid={item['cid']}&fnval=16"
-    with urlopen(Request(url, headers=headers), timeout=30) as response:
-        api = json.load(response)
-    if api["code"]:
-        raise ValueError(f"播放接口返回 {api['code']}")
-    track = min(api["data"]["dash"]["audio"], key=lambda a: a["bandwidth"])
+    from integration.fetcher.bilibili import BilibiliFetcher
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as out, urlopen(Request(track["baseUrl"], headers=headers), timeout=90) as response:
-            shutil.copyfileobj(response, out)
-        audio_duration(Path(name), item["duration_seconds"])
-        os.replace(name, path)
-    finally:
-        Path(name).unlink(missing_ok=True)
+    temporary = Path(".tmp")
+    temporary.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=temporary) as stage:
+        candidate = Path(stage) / path.name
+        fetcher = BilibiliFetcher(session_dir=Path(".sessions"))
+        asyncio.run(fetcher.download_audio(item["bvid"], candidate, cid=int(item["cid"]), prefer_low_bandwidth=True))
+        audio_duration(candidate, item["duration_seconds"])
+        os.replace(candidate, path)
 
 
 def transcribe(audio: Path, item: dict, cache: Path, model_name: str, cpu_threads: int) -> tuple[Path, dict]:
@@ -167,6 +161,23 @@ def main() -> None:
                 source, origin = args.srt, "repaired_srt" if args.replace_raw_sha else "provided_srt"
             elif raw.exists() and item["initial_raw"]:
                 source, origin = raw, "reused_srt"
+            elif args.whisper_model:
+                from integration.converter import SubtitleSegment, WhisperConfig, WhisperTranscriber, render_srt
+
+                model = args.whisper_model.expanduser().resolve(strict=True)
+                duration = audio_duration(audio, item["duration_seconds"])
+                config = WhisperConfig(str(model), "cpu", "int8")
+                segments = WhisperTranscriber(config, cpu_threads=args.cpu_threads).transcribe(
+                    audio, language="zh", simplify_chinese=True)
+                source = folder(args.batch) / args.task / "whisper.srt"
+                # Whisper 最后一段可能延伸到模型填充的静音区，按实测音轨时长截断。
+                bounded = [SubtitleSegment(seg.start, min(seg.end, duration), seg.text)
+                           for seg in segments if round(seg.start * 1000) < round(min(seg.end, duration) * 1000)]
+                atomic(source, render_srt(bounded).encode("utf-8"))
+                origin = "whisper"
+                metadata = dict(model=model.name, model_sha256=digest(model / "model.bin"),
+                                cpu_threads=args.cpu_threads, glossary_count=0,
+                                segments_past_audio_end=sum(seg.end > duration for seg in segments))
             else:
                 source, metadata = transcribe(audio, item, folder(args.batch) / args.task / "chunks", args.model, args.cpu_threads)
                 origin = metadata["origin"]

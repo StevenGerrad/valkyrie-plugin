@@ -10,12 +10,23 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = ["mcp>=2,<3", "pydantic>=2,<3"]
 
+[project.optional-dependencies]
+bilibili = ["bilibili-api-python==17.4.1", "httpx==0.28.1"]
+transcription = [
+    # faster-whisper 1.2.1 解码音频时使用 PyAV 的 metadata_errors 参数。
+    "av==17.0.1",
+    "faster-whisper==1.2.1",
+    "opencc-python-reimplemented==0.1.7",
+]
+llm = ["httpx==0.28.1", "openai==2.38.0"]
+
 [project.scripts]
 valkyrie-mcp = "ingestion.interaction.mcp.server:main"
 
 [tool.setuptools.packages.find]
-include = ["core", "core.*", "ingestion", "ingestion.*"]
-exclude = ["ingestion.docs*", "ingestion.test*"]
+include = ["core", "core.*", "ingestion", "ingestion.*", "integration", "integration.*"]
+exclude = ["ingestion.docs*", "ingestion.test*", "integration.test*"]
 
 [tool.setuptools.package-data]
 core = ["config.toml"]
+integration = ["config.toml"]
