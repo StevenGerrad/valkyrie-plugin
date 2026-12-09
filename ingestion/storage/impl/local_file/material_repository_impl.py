@@ -8,13 +8,17 @@ from datetime import datetime
 from pathlib import Path
 
 from ingestion.entity.bilibili_part import BilibiliPartEntity, BilibiliPartEntry, BilibiliPartFields
-from ingestion.entity.processed_material import ProcessedMaterialEntity, ProcessedMaterialEntry, SubtitleSegment
-from .workspace import bilibili_directory, read_material_index, video_part_directory, workspace_path
+from ingestion.entity.material import MaterialContentType, MaterialEntry
+from ingestion.entity.platform import Platform
+from ingestion.entity.processed_material import SubtitleMaterial, SubtitleSegment
+from ingestion.storage.material_repository import SeriesEntrySlice
+from .read_catalog import matches_record, read_channel, read_records, slice_entries
+from .workspace import video_part_directory, workspace_path
 
 logger = logging.getLogger(__name__)
 
 
-class MaterialRepositoryImpl:
+class LocalSubtitleMaterialRepository:
     """从本地资料索引定位并读取材料加工 skill 保存的 JSON。"""
 
     def __init__(self, root: Path) -> None:
@@ -24,34 +28,16 @@ class MaterialRepositoryImpl:
         """
         self._root = root.resolve()
 
-    def _channel(self, author_id: int) -> Path | None:
-        """从登记表取得该博主的 Bilibili 渠道。
-
-        :param author_id: 数字人 ID。
-        :returns: 该博主的渠道目录，博主未登记时为空。
-        :raises OSError: 登记表损坏或目录越界。
-        """
-        try:
-            return bilibili_directory(self._root, author_id)
-        except KeyError as exc:
-            raise OSError("无法解析博主登记") from exc
-        except LookupError:
-            return None
-        except (TypeError, ValueError) as exc:
-            raise OSError("无法解析博主资料路径") from exc
-
     @staticmethod
-    def _records(channel: Path) -> dict[str, dict]:
-        """从该博主的渠道索引读取资料记录。
+    def _require_subtitle(platform: Platform, content_type: MaterialContentType) -> None:
+        """校验当前字幕存储支持的来源和类型。
 
-        :param channel: 已核对的渠道目录。
-        :returns: 以本地资料 ID 为键的记录集合，初次使用时为空。
-        :raises OSError: 索引损坏或不可读。
+        :param platform: 所选渠道。
+        :param content_type: 所选正文类型。
+        :raises LookupError: 当前渠道类型组合没有字幕读取实现。
         """
-        try:
-            return read_material_index(workspace_path(channel, "material.json"))["records"]
-        except (ValueError, KeyError, TypeError) as exc:
-            raise OSError("无法解析采集索引") from exc
+        if platform != Platform.BILIBILI or content_type != MaterialContentType.SUBTITLE:
+            raise LookupError("该来源渠道暂未提供字幕读取")
 
     @staticmethod
     def _is_processed_subtitle(row: dict, author_id: int) -> bool:
@@ -61,8 +47,8 @@ class MaterialRepositoryImpl:
         :param author_id: 数字人 ID。
         :returns: 仅在作者、来源、类型和加工状态匹配时为真。
         """
-        return (row["author_id"] == author_id and row["platform"] == "bilibili"
-                and row.get("content_type", "subtitle") == "subtitle" and bool(row["processed_file"]))
+        return (matches_record(row, author_id, Platform.BILIBILI, MaterialContentType.SUBTITLE)
+                and bool(row["processed_file"]))
 
     @staticmethod
     def _part(row: dict) -> BilibiliPartFields:
@@ -95,7 +81,7 @@ class MaterialRepositoryImpl:
         :raises OSError: 系列目录损坏。
         """
         if not re.fullmatch(r"(?:(?:season|series)-[1-9][0-9]*|custom-[a-z0-9]+(?:-[a-z0-9]+)*)", series_id):
-            raise ValueError("系列 ID 格式错误")
+            raise LookupError("系列 ID 格式错误")
         try:
             custom = series_id.startswith("custom-")
             directory = workspace_path(channel, "video_subtitle", "custom_collections" if custom else "collections")
@@ -126,38 +112,68 @@ class MaterialRepositoryImpl:
         except (KeyError, TypeError, ValueError) as exc:
             raise OSError("系列目录损坏") from exc
 
-    def list_processed_entries(
-        self, author_id: int, *, after_id: int | None, limit: int, series_id: str | None = None,
-    ) -> list[ProcessedMaterialEntry]:
-        """筛选目标博主的已加工索引项并按投稿和分 P 取页。
+    def _ordered_entries(self, author_id: int, series_id: str | None) -> list[MaterialEntry]:
+        """按现有投稿时间与分 P 顺序还原字幕目录。
 
         :param author_id: 数字人 ID。
-        :param after_id: 上页末项 ID。
-        :param limit: 最多返回的索引项数。
         :param series_id: 选择的 Bilibili 视频系列，空值查询字幕目录。
         :returns: 按投稿和分 P 排列的目录项。
         :raises OSError: 索引结构损坏或读取失败。
         """
-        channel = self._channel(author_id)
+        channel = read_channel(self._root, author_id, Platform.BILIBILI)
         if channel is None:
             if series_id is not None:
                 raise LookupError("该博主没有此系列")
             return []
         members = self._series_members(channel, series_id) if series_id is not None else None
-        records = self._records(channel)
+        records = read_records(channel)
         try:
             ordered = sorted(((key, row) for key, row in records.items()
                               if self._is_processed_subtitle(row, author_id)
                               and (members is None or row["source_key"] in members)), key=self._order)
-            start = 0
-            if after_id is not None:
-                start = next((i + 1 for i, (key, _) in enumerate(ordered) if int(key) == after_id), len(ordered))
-            entries: list[ProcessedMaterialEntry] = [
+            return [
                 BilibiliPartEntry(material_id=int(key), title=row["title"], part=self._part(row))
-                for key, row in ordered[start:start + limit]
+                for key, row in ordered
             ]
         except (KeyError, TypeError, ValueError) as exc:
             raise OSError("资料目录记录损坏") from exc
+
+    def list_entries(
+        self, avatar_id: int, platform: Platform, content_type: MaterialContentType, *,
+        series_id: str | None, after_position: int | None, limit: int, expected_revision: str | None = None,
+    ) -> SeriesEntrySlice:
+        """读取 Bilibili 字幕目录的一页。
+
+        :param avatar_id: 数字人 ID。
+        :param platform: 来源渠道。
+        :param content_type: 资料类型。
+        :param series_id: 视频系列 ID，空值读取全量目录。
+        :param after_position: 上页末项的零基位置。
+        :param limit: 本页最多读取的索引项。
+        :param expected_revision: 上一页的目录版本。
+        :returns: 与当前版本一致的字幕目录切片。
+        """
+        self._require_subtitle(platform, content_type)
+        entries = slice_entries(self._ordered_entries(avatar_id, series_id), after_position, limit, expected_revision)
+        logger.info("读取字幕目录 author_id=%d count=%d", avatar_id, len(entries.entries))
+        return entries
+
+    def list_processed_entries(
+        self, author_id: int, *, after_id: int | None, limit: int, series_id: str | None = None,
+    ) -> list[MaterialEntry]:
+        """按既有 MCP 的末项 ID 游标读取字幕目录。
+
+        :param author_id: 数字人 ID。
+        :param after_id: 上页末项资料 ID。
+        :param limit: 最多返回的目录项数。
+        :param series_id: 视频系列 ID，空值读取全量目录。
+        :returns: 当前页目录项。
+        """
+        ordered = self._ordered_entries(author_id, series_id)
+        start = 0
+        if after_id is not None:
+            start = next((i + 1 for i, row in enumerate(ordered) if row.material_id == after_id), len(ordered))
+        entries = ordered[start:start + limit]
         logger.info("读取加工目录 author_id=%d count=%d", author_id, len(entries))
         return entries
 
@@ -176,28 +192,33 @@ class MaterialRepositoryImpl:
             raise ValueError("加工稿位置与索引不一致")
         return path
 
-    def get_processed_by_id(self, author_id: int, material_id: int) -> ProcessedMaterialEntity | None:
+    def get_by_id(
+        self, avatar_id: int, platform: Platform, content_type: MaterialContentType, material_id: int,
+    ) -> SubtitleMaterial | None:
         """读取一份加工稿并核对资料来源。
 
-        :param author_id: 数字人 ID。
+        :param avatar_id: 数字人 ID。
+        :param platform: 来源渠道。
+        :param content_type: 资料类型。
         :param material_id: 本地资料 ID。
         :returns: 加工稿实体，未命中时为空。
         :raises OSError: 索引已命中但文件损坏或不可读。
         """
-        channel = self._channel(author_id)
+        self._require_subtitle(platform, content_type)
+        channel = read_channel(self._root, avatar_id, platform)
         if channel is None:
             return None
-        row = self._records(channel).get(str(material_id))
+        row = read_records(channel).get(str(material_id))
         try:
-            if row is None or not self._is_processed_subtitle(row, author_id):
-                logger.info("未命中加工稿 author_id=%d material_id=%d", author_id, material_id)
+            if row is None or not self._is_processed_subtitle(row, avatar_id):
+                logger.info("未命中加工稿 author_id=%d material_id=%d", avatar_id, material_id)
                 return None
             data = json.loads(self._processed_path(channel, row).read_text(encoding="utf-8"))
             if (data["bvid"] != row["source_key"] or data.get("cid") != row.get("cid")
                     or not isinstance(data["sections"], list)):
                 raise ValueError("加工稿来源或片段结构无效")
             material = BilibiliPartEntity(
-                part=self._part(row), id=material_id, author_id=author_id, platform=row["platform"],
+                part=self._part(row), id=material_id, author_id=avatar_id, platform=row["platform"],
                 source_key=row["source_key"], source_url=row["source_url"], title=row["title"],
                 created_at=row["created_at"], updated_at=row["updated_at"], published_at=row["published_at"],
                 segments=[SubtitleSegment(start_seconds=s["start_time"], end_seconds=s["end_time"], text=s["text"])
@@ -206,5 +227,17 @@ class MaterialRepositoryImpl:
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise OSError("加工资料格式损坏") from exc
-        logger.info("读取加工稿 author_id=%d material_id=%d segments=%d", author_id, material_id, len(material.segments))
+        logger.info("读取加工稿 author_id=%d material_id=%d segments=%d", avatar_id, material_id, len(material.segments))
         return material
+
+    def get_processed_by_id(self, author_id: int, material_id: int) -> SubtitleMaterial | None:
+        """为既有字幕 MCP 保留按博主和资料 ID 读取的入口。
+
+        :param author_id: 数字人 ID。
+        :param material_id: 目标资料 ID。
+        :returns: Bilibili 字幕实体，未命中时为空。
+        """
+        return self.get_by_id(author_id, Platform.BILIBILI, MaterialContentType.SUBTITLE, material_id)
+
+
+MaterialRepositoryImpl = LocalSubtitleMaterialRepository

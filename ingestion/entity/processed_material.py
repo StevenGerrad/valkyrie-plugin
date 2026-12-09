@@ -5,16 +5,7 @@ from typing import Self
 
 from pydantic import BaseModel, Field, FiniteFloat, model_validator
 
-from .platform import Platform
-
-
-class ProcessedMaterialEntry(BaseModel, frozen=True):
-    """目录查询需要的一条已加工资料记录。"""
-
-    #: 资料在工作区内的全局 ID。
-    material_id: int
-    #: 视频标题，来源未提供时为空。
-    title: str | None
+from .material import MaterialEntity, MaterialEntry
 
 
 class SubtitleSegment(BaseModel, frozen=True):
@@ -39,21 +30,9 @@ class SubtitleSegment(BaseModel, frozen=True):
         return self
 
 
-class ProcessedMaterialEntity(BaseModel, frozen=True):
-    """从本地索引与单期加工文件还原的实体。"""
+class SubtitleMaterial(MaterialEntity):
+    """从本地加工文件还原的字幕实体。"""
 
-    #: 资料的全局 ID。
-    id: int
-    #: 本地数字人 ID。
-    author_id: int
-    #: 稿件来源平台。
-    platform: Platform
-    #: 来源内容标识，Bilibili 使用 BV 号。
-    source_key: str
-    #: 原视频标题。
-    title: str | None
-    #: 可回查的来源地址。
-    source_url: str | None
     #: 平台发布时间。
     published_at: datetime | None
     #: 资料首次入库时间。
@@ -65,9 +44,7 @@ class ProcessedMaterialEntity(BaseModel, frozen=True):
     #: 整期稿件的关键词。
     global_keywords: list[str]
 
-    def get_material_index(self) -> int:
-        """读取资料身份。
 
-        :returns: 本地资料 ID。
-        """
-        return self.id
+# 既有字幕读取接口沿用原类型名。
+ProcessedMaterialEntry = MaterialEntry
+ProcessedMaterialEntity = SubtitleMaterial

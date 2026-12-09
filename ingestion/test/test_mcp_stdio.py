@@ -63,7 +63,10 @@ class ProcessedMaterialMcpTest(unittest.IsolatedAsyncioTestCase):
             )
             async with Client(params) as client:
                 tools = await client.list_tools()
-                self.assertEqual({t.name for t in tools.tools}, {"list_processed_materials", "list_series_processed_materials", "get_processed_material"})
+                self.assertEqual({t.name for t in tools.tools}, {
+                    "list_processed_materials", "list_series_processed_materials", "get_processed_material",
+                    "list_materials", "list_series_materials", "get_material",
+                })
                 args = {"avatar_id": 1, "series_id": "custom-example", "limit": 1}
                 for expected in (4, 1):
                     series = await client.call_tool("list_series_processed_materials", args)
@@ -96,6 +99,11 @@ class ProcessedMaterialMcpTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(good.structured_content["result"]["processed_subtitle"]["segments"], [
                     {"start_seconds": 1.0, "end_seconds": 2.0, "text": "BV1"},
                 ])
+                subtitle = {"avatar_id": 1, "platform": "bilibili", "content_type": "subtitle"}
+                typed = await client.call_tool("get_material", {**subtitle, "material_id": 1})
+                self.assertFalse(typed.is_error)
+                self.assertEqual(typed.structured_content["result"]["bilibili_part"]["cid"], 43835000854)
+                self.assertEqual(typed.structured_content["result"]["segments"], detail["processed_subtitle"]["segments"])
                 first = await client.call_tool("get_processed_material", {"avatar_id": 1, "material_id": 4})
                 self.assertEqual(first.structured_content["result"]["cid"], 43835000450)
                 self.assertEqual(first.structured_content["result"]["processed_subtitle"]["segments"][0]["text"], "BV4")
@@ -134,3 +142,91 @@ class ProcessedMaterialMcpTest(unittest.IsolatedAsyncioTestCase):
             logged = "".join(path.read_text(encoding="utf-8") for path in app_logs)
             for layer in ("ingestion.interaction", "ingestion.service", "ingestion.storage"):
                 self.assertIn(layer, logged)
+
+    async def test_articles(self) -> None:
+        """验证文章排序、系列翻页、同 ID 的博主隔离和 Markdown 读回。"""
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            data = workspace / "data"
+            records = {1: {}, 2: {}}
+            article = "# Test\n\n![Diagram](assets/diagram.png)\n"
+
+            def write_json(path: Path, payload: dict) -> None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(payload), encoding="utf-8")
+
+            write_json(data / "avatar.json", {"records": {"1": {"slug": "other_author"}, "2": {"slug": "test_author"}}})
+            for avatar_id, slug, material_id, source_id, published in [
+                (1, "other_author", 1, "101", "2020-01-01"),
+                (2, "test_author", 1, "103", "2021-04-08"),
+                (2, "test_author", 2, "102", "2023-01-02"),
+            ]:
+                channel = data / slug / "youzhiyouxing"
+                target = channel / "materials" / source_id / "article.md"
+                (target.parent / "assets").mkdir(parents=True)
+                target.write_text(article if avatar_id == 2 else "# Private to other author\n", encoding="utf-8")
+                records[avatar_id][str(material_id)] = {
+                    "author_id": avatar_id, "platform": "youzhiyouxing", "content_type": "article",
+                    "source_key": source_id, "title": source_id, "source_url": f"https://example.com/{source_id}",
+                    "published_at": published, "raw_file": target.relative_to(channel).as_posix(),
+                }
+                write_json(channel / "material.json", {"records": records[avatar_id], "next_id": 3})
+            channel = data / "test_author" / "youzhiyouxing"
+            series_path = channel / "collections" / "ezone.json"
+            series = {"schema_version": 1, "id": "ezone", "root": {
+                "node_id": "root", "children_order": "ordered", "children": [
+                    {"node_id": "chapter", "children_order": "ordered", "children": [
+                        {"node_id": "leaf-1", "material_id": 1},
+                    ]},
+                    {"node_id": "leaf-2", "material_id": 2},
+                ],
+            }}
+            write_json(series_path, series)
+            command = ["-B", "-m", "ingestion.interaction.mcp.server", "--workspace", directory]
+            scope = {"avatar_id": 2, "platform": "youzhiyouxing", "content_type": "article"}
+            async with Client(StdioServerParameters(command=sys.executable, args=command)) as client:
+                listing = await client.call_tool("list_materials", scope)
+                self.assertFalse(listing.is_error)
+                self.assertEqual([item["material_id"] for item in listing.structured_content["items"]], [2, 1])
+                request = {**scope, "series_id": "ezone", "limit": 1}
+                first = await client.call_tool("list_series_materials", request)
+                self.assertFalse(first.is_error)
+                self.assertEqual(first.structured_content["items"][0]["material_id"], 1)
+                cursor = first.structured_content["next_cursor"]
+                last = await client.call_tool("list_series_materials", {**request, "cursor": cursor})
+                self.assertFalse(last.is_error)
+                self.assertEqual(last.structured_content["items"][0]["material_id"], 2)
+                self.assertIsNone(last.structured_content["next_cursor"])
+                for wrong_query in ({"avatar_id": 1}, {"series_id": "other"}):
+                    denied = await client.call_tool("list_series_materials", {**request, "cursor": cursor, **wrong_query})
+                    self.assertTrue(denied.is_error)
+                    self.assertIn("游标", denied.content[0].text)
+                series["root"]["children"].reverse()
+                write_json(series_path, series)
+                stale = await client.call_tool("list_series_materials", {**request, "cursor": cursor})
+                self.assertTrue(stale.is_error)
+                self.assertIn("目录已变化", stale.content[0].text)
+                detail = await client.call_tool("get_material", {**scope, "material_id": 1})
+                self.assertFalse(detail.is_error)
+                self.assertEqual(detail.structured_content["result"], {
+                    "avatar_id": 2, "platform": "youzhiyouxing", "content_type": "article", "material_id": 1,
+                    "source_key": "103", "title": "103", "source_url": "https://example.com/103",
+                    "published_at": "2021-04-08", "markdown": article,
+                    "asset_base": "data/test_author/youzhiyouxing/materials/103",
+                })
+                other = await client.call_tool("get_material", {**scope, "avatar_id": 1, "material_id": 1})
+                self.assertEqual(other.structured_content["result"]["markdown"], "# Private to other author\n")
+                wrong_platform = await client.call_tool("get_material", {**scope, "platform": "bilibili", "material_id": 1})
+                self.assertTrue(wrong_platform.is_error)
+                records[2]["1"]["raw_file"] = str(data / "other_author" / "youzhiyouxing" / "materials" / "101" / "article.md")
+                write_json(channel / "material.json", {"records": records[2], "next_id": 3})
+                redirected = await client.call_tool("get_material", {**scope, "material_id": 1})
+                self.assertTrue(redirected.is_error)
+                self.assertNotIn("Private to other author", redirected.content[0].text)
+            async with Client(StdioServerParameters(command=sys.executable, args=[*command, "--avatar-id", "2"])) as client:
+                for tool, extras in (("list_materials", {}),
+                                     ("list_series_materials", {"series_id": "ezone"}),
+                                     ("get_material", {"material_id": 1})):
+                    denied = await client.call_tool(tool, {**scope, **extras, "avatar_id": 1})
+                    self.assertTrue(denied.is_error)
+                    self.assertIn("读取范围", denied.content[0].text)

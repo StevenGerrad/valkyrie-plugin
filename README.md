@@ -2,7 +2,7 @@
 
 Personal, lightweight digital avatar plugin/harness designed to be operated by local AI coding tools (e.g., Claude Code, Gemini CLI, Cursor, Antigravity).
 
-## 运行加工资料 MCP
+## 运行本地资料 MCP
 
 在项目根目录用 Python 3.12 和 uv 安装锁定依赖，启动 stdio 服务。
 
@@ -24,7 +24,15 @@ uv run --locked valkyrie-mcp --workspace . --avatar-id 1
 }
 ```
 
-从 `data/avatar.json` 取得 `avatar_id` 后，调用 `list_processed_materials` 取得资料 ID 和标题，按 `next_after_id` 翻页。指定系列时使用独立工具 `list_series_processed_materials`，传入必填的 `avatar_id` 和 `series_id`，后续页沿用同一系列。例如史诗级韭菜的每日投资记录使用 `custom-daily-investment`，龟龟投资组合理论使用 `season-5488551`。用 `get_processed_material` 提交 `avatar_id` 与 `material_id` 读取一期加工稿。目录的默认页大小为 10，上限为 20。SDK 的结构化输出中，详情的可空返回值位于 `result` 字段。
+从 `data/avatar.json` 取得 `avatar_id`，选择来源渠道 `platform` 和正文类型 `content_type`。史诗级韭菜使用 `1 / bilibili / subtitle`，ETF 拯救世界使用 `2 / youzhiyouxing / article`。为单博主使用时，将启动命令中的 `--avatar-id` 设为对应 ID。
+
+| 工具 | 额外参数和返回值 |
+|---|---|
+| `list_materials` | 按发布时间列出该博主、渠道和资料类型下的平铺目录。 |
+| `list_series_materials` | 要求传入 `series_id`。史诗级韭菜的每日投资记录为 `custom-daily-investment`，龟龟投资组合理论为 `season-5488551`。ETF 拯救世界的有知有行合集为 `ezone`，按官网目录顺序展开。 |
+| `get_material` | 传入 `material_id`。结构化输出的 `result` 为字幕或图文详情。文章的图片链接相对 `asset_base` 所指的工作区内目录。 |
+
+两个目录工具默认每页 10 条，上限 20 条。请求下一页时将 `next_cursor` 作为 `cursor` 传回，沿用相同的博主、渠道、类型和系列。原有字幕工具 `list_processed_materials`、`list_series_processed_materials` 和 `get_processed_material` 继续可用。
 
 ## 通用能力接入
 

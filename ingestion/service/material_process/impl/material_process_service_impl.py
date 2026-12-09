@@ -4,7 +4,7 @@ import asyncio
 import logging
 
 from ingestion.entity.index import AvatarIndex, MaterialIndex
-from ingestion.storage.material_repository import MaterialRepository
+from ingestion.storage.material_repository import ProcessedSubtitleRepository
 from ..dto.material_process_service_dto import (
     ListProcessedMaterialParam, ListSeriesMaterialParam, ProcessedMaterialDetail, ProcessedMaterialInfo, ProcessedMaterialPage,
 )
@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 class MaterialProcessServiceImpl:
     """在工作线程查询文件仓储，保持 MCP 事件循环可用。"""
 
-    def __init__(self, materials: MaterialRepository) -> None:
+    def __init__(self, materials: ProcessedSubtitleRepository) -> None:
         """接收只读资料仓储。
 
         :param materials: 当前工作区的资料仓储。

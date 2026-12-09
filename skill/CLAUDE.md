@@ -35,6 +35,6 @@
 - **首次采集某位博主**时，先按来源账号核对登记。已有记录就沿用其 ID 和 slug；需要新建时，先执行“维护数字人”，再用登记结果采集投稿。
 - **采集并整理一期字幕**时，先执行“采集 Bilibili 信息”。原稿读回成功后，将返回的 `avatar_id` 和 `material_id` 原样传给“加工材料”。用户只要求采集时，交付原稿即完成。
 - **重新加工已有材料**时，直接执行“加工材料”，按资料索引中的 `raw_file` 读取原稿。若原稿缺失，报告对应的资料 ID 和路径；补齐后沿用同一资料 ID 继续加工。
-- **只查询已有加工稿**时，单博主任务用 `--avatar-id` 启动绑定该博主的只读 MCP。用 `list_processed_materials` 分页查看目录，按指定系列查询用 `list_series_processed_materials` 并传入系列 ID，用 `get_processed_material` 读取该博主的一期 B 站字幕加工稿。每次翻页沿用博主和系列 ID。
+- **只查询已有资料**时，单博主任务用 `--avatar-id` 启动绑定该博主的只读 MCP。查询时填写 `avatar_id`、`platform` 和 `content_type`。用 `list_materials` 查询平铺目录，用 `list_series_materials` 查询指定系列并传入 `series_id`，用 `get_material` 加 `material_id` 读取一份字幕或图文。后续页沿用当前查询并传入上页的 `next_cursor`。字幕加工脚本仍可通过原工具 `get_processed_material` 验收。
 
 每个 B 站分 P 以 BV + CID 唯一定位，单 P 也有 CID。`material_id` 归属博主的渠道，目录按发布时间从新到旧、同一投稿内按 `page` 升序。原稿和加工稿保存在 `data/<slug>/bilibili/video_subtitle/materials/<BV>/<CID>/`。批次入口依据冻结的博主、UID、BV 和 CID 解析当前路径，历史清单仍可读回。

@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from core.file import read_json
+from ingestion.entity.platform import Platform
 
 
 def workspace_path(root: Path, *parts: str) -> Path:
@@ -21,13 +22,14 @@ def workspace_path(root: Path, *parts: str) -> Path:
     return path
 
 
-def bilibili_directory(data: Path, avatar_id: int, *, mid: int | None = None) -> Path:
-    """从博主登记表定位 Bilibili 渠道，按需核对冻结的来源 UID。
+def channel_directory(data: Path, avatar_id: int, platform: Platform, *, mid: int | None = None) -> Path:
+    """从博主登记表定位来源渠道。
 
     :param data: 数据根目录。
     :param avatar_id: 本地数字人 ID。
+    :param platform: 资料来源渠道。
     :param mid: 采集或加工批次登记的 B 站 UID。
-    :returns: 当前博主的 Bilibili 渠道目录。
+    :returns: 当前博主的渠道目录。
     :raises LookupError: 博主尚未登记。
     :raises ValueError: 博主目录名或来源账号不符。
     """
@@ -46,7 +48,18 @@ def bilibili_directory(data: Path, avatar_id: int, *, mid: int | None = None) ->
         url.rstrip("/") for url in avatar.get("source_urls", [])
     }:
         raise ValueError("Bilibili 来源 UID 与作者不符")
-    return workspace_path(data, slug, "bilibili")
+    return workspace_path(data, slug, Platform(platform).value)
+
+
+def bilibili_directory(data: Path, avatar_id: int, *, mid: int | None = None) -> Path:
+    """定位采集 Skill 使用的 Bilibili 渠道。
+
+    :param data: 数据根目录。
+    :param avatar_id: 本地数字人 ID。
+    :param mid: 冻结的 B 站 UID，空值时只定位目录。
+    :returns: 当前博主的 Bilibili 渠道目录。
+    """
+    return channel_directory(data, avatar_id, Platform.BILIBILI, mid=mid)
 
 
 def video_part_directory(channel: Path, bvid: str, cid: int | None) -> Path:

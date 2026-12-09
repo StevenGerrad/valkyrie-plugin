@@ -8,3 +8,5 @@ class Platform(StrEnum):
 
     #: 哔哩哔哩平台，存储标识为 bilibili。
     BILIBILI = "bilibili"
+    #: 有知有行平台，存储标识为 youzhiyouxing。
+    YOUZHIYOUXING = "youzhiyouxing"
