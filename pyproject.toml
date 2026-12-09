@@ -11,6 +11,7 @@ requires-python = ">=3.12"
 dependencies = ["mcp>=2,<3", "pydantic>=2,<3"]
 
 [project.optional-dependencies]
+webpage = ["httpx==0.28.1", "beautifulsoup4>=4.13,<5", "markdownify>=1.2,<2"]
 seaco = [
     "funasr==1.4.29; python_version == '3.12'",
     "faster-whisper==1.2.1; python_version == '3.12'",

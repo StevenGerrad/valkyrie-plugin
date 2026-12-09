@@ -1,3 +1,6 @@
+[webpage]
+timeout_seconds = 30
+
 [bilibili]
 page_size = 30
 download_timeout_seconds = 300

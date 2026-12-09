@@ -1,7 +1,8 @@
-"""从已读取的 HTML 中提取带源码位置的正文段落。"""
+"""提取带源码位置的正文段落，或将 HTML 正文转换成 Markdown。"""
 
 from dataclasses import dataclass
 from html.parser import HTMLParser
+from urllib.parse import urljoin, urlsplit
 
 _BLOCK_TAGS = frozenset({
     "address", "article", "blockquote", "body", "caption", "dd", "div", "dl", "dt",
@@ -122,3 +123,38 @@ def extract_web_text(html: str) -> tuple[WebParagraph, ...]:
     parser.feed(html)
     parser.close()
     return parser.paragraphs()
+
+
+def convert_html_to_markdown(html: str, *, base_url: str | None = None) -> str:
+    """把调用方选定的正文片段转换为 Markdown，保留引用、图片和行内强调。
+
+    :param html: 已完成来源特有标记规范化的 HTML。mark 表示重点。
+    :param base_url: 可选的网页最终地址，用于展开相对链接和图片地址。
+    :returns: Markdown 正文，空输入返回空字符串。
+    :raises ImportError: 项目环境缺少 webpage 可选依赖。
+    """
+    from bs4 import BeautifulSoup
+    from markdownify import MarkdownConverter, abstract_inline_conversion
+
+    class ArticleConverter(MarkdownConverter):
+        """沿用行内标签的空白和代码处理规则，以双等号表达高亮。"""
+
+        convert_mark = abstract_inline_conversion(lambda self: "==")
+
+    body = BeautifulSoup(html, "html.parser")
+    for element in body.select("head, script, style, noscript, template, iframe, button, nav"):
+        element.decompose()
+    for element in body.select("a[href], img[src]"):
+        attribute = "href" if element.name == "a" else "src"
+        value = element[attribute].strip()
+        if base_url and value and not value.startswith("#"):
+            value = urljoin(base_url, value)
+        if urlsplit(value).scheme not in {"", "http", "https", "mailto", "tel"}:
+            if element.name == "img":
+                element.replace_with(element.get("alt", ""))
+            else:
+                element.unwrap()
+            continue
+        element[attribute] = value.replace(" ", "%20")
+    converter = ArticleConverter(heading_style="ATX", bullets="-", table_infer_header=True)
+    return converter.convert_soup(body).strip()

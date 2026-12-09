@@ -1294,6 +1294,18 @@ wheels = [
 ]
 
 [[package]]
+name = "markdownify"
+version = "1.2.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "beautifulsoup4" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/98/29/5e46d8d7aa6c66c73809c0018a435b3271d01fa0f54f8215d634a6a92051/markdownify-1.2.4.tar.gz", hash = "sha256:3837f5eb4caa627473451f9ebb91e00d0f12120fc64d64246bea23934244bd01", size = 19301, upload-time = "2026-11-18T18:17:09.378Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/df/37/9905803c2df99e10c69df1b0ecaad16a559d51cec20e2929006975d1bedc/markdownify-1.2.4-py3-none-any.whl", hash = "sha256:e0375484fdd2bb007e86779fe34c59673d0011b14f8299953aaf0bf092269220", size = 15852, upload-time = "2026-11-18T18:17:08.216Z" },
+]
+
+[[package]]
 name = "markupsafe"
 version = "3.0.4"
 source = { registry = "https://pypi.org/simple" }
@@ -3628,17 +3640,25 @@ transcription = [
     { name = "faster-whisper" },
     { name = "opencc-python-reimplemented" },
 ]
+webpage = [
+    { name = "beautifulsoup4" },
+    { name = "httpx" },
+    { name = "markdownify" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "av", marker = "extra == 'transcription'", specifier = "==17.0.1" },
+    { name = "beautifulsoup4", marker = "extra == 'webpage'", specifier = ">=4.13,<5" },
     { name = "bilibili-api-python", marker = "extra == 'bilibili'", specifier = "==17.4.1" },
     { name = "faster-whisper", marker = "python_full_version == '3.12.*' and extra == 'seaco'", specifier = "==1.2.1" },
     { name = "faster-whisper", marker = "extra == 'transcription'", specifier = "==1.2.1" },
     { name = "funasr", marker = "python_full_version == '3.12.*' and extra == 'seaco'", specifier = "==1.4.29" },
     { name = "httpx", marker = "extra == 'bilibili'", specifier = "==0.28.1" },
     { name = "httpx", marker = "extra == 'llm'", specifier = "==0.28.1" },
+    { name = "httpx", marker = "extra == 'webpage'", specifier = "==0.28.1" },
     { name = "kaldi-native-fbank", marker = "python_full_version == '3.12.*' and extra == 'seaco'", specifier = "==1.23.3" },
+    { name = "markdownify", marker = "extra == 'webpage'", specifier = ">=1.2,<2" },
     { name = "mcp", specifier = ">=2,<3" },
     { name = "openai", marker = "extra == 'llm'", specifier = "==2.38.0" },
     { name = "opencc-python-reimplemented", marker = "extra == 'transcription'", specifier = "==0.1.7" },
@@ -3650,7 +3670,7 @@ requires-dist = [
     { name = "torchaudio", marker = "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'seaco'", specifier = "==2.11.0", index = "https://download.pytorch.org/whl/cpu" },
     { name = "transformers", marker = "python_full_version == '3.12.*' and extra == 'seaco'", specifier = "==5.9.0" },
 ]
-provides-extras = ["seaco", "bilibili", "transcription", "llm"]
+provides-extras = ["webpage", "seaco", "bilibili", "transcription", "llm"]
 
 [[package]]
 name = "websockets"
