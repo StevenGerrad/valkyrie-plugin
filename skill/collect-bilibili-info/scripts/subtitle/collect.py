@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common.asr_config import add_asr_arguments
 from ingestion.bilibili.subtitle import read_part_cues
 from core.file import atomic, digest, now, read_json, save
-from ingestion.storage.impl.local_file.workspace import find, write_lock
+from ingestion.storage.impl.local_file.workspace import find, read_material_index, subtitle_task_paths, workspace_path, write_lock
 
 from core.execution.batch import folder, history, record, task_data
 
@@ -50,7 +50,8 @@ def transcribe(audio: Path, item: dict, cache: Path, model_name: str, cpu_thread
     """用当前工作区的博主词表生成原稿，返回批次登记所需的来源信息。"""
     from subtitle.transcription_task import transcribe as transcribe_task
 
-    glossary = Path("prompt") / Path(item["directory"]).parts[1] / "transcription/glossary.txt"
+    channel, _ = subtitle_task_paths(item)
+    glossary = workspace_path(Path.cwd(), "prompt", channel.parent.name, "transcription", "glossary.txt")
     duration = audio_duration(audio, item["duration_seconds"])
     # stdout 留给单项任务的 JSON 结果。
     with redirect_stdout(sys.stderr):
@@ -68,11 +69,12 @@ def publish_raw(item: dict, source: Path, backup: Path | None = None, replace_sh
     :raises ValueError: 来源、原稿版本或修复范围不符。
     """
     read_part_cues(source, item["duration_seconds"])
-    index_path = Path("data/material.json")
-    raw = Path(item["directory"]) / "raw.srt"
-    rel = raw.relative_to("data").as_posix()
+    channel, directory = subtitle_task_paths(item)
+    index_path = workspace_path(channel, "material.json")
+    raw = workspace_path(directory, "raw.srt")
+    rel = raw.relative_to(channel).as_posix()
     with write_lock():
-        index = read_json(index_path)
+        index = read_material_index(index_path)
         key, rec = find(index, item)
         sha = digest(source)
         if rec.get("raw_file") not in (None, rel):
@@ -103,7 +105,7 @@ def publish_raw(item: dict, source: Path, backup: Path | None = None, replace_sh
             if key in index["records"]:
                 raise ValueError("资料 ID 已占用")
             index["next_id"] += 1
-            rec = dict(author_id=item["avatar_id"], platform="bilibili", source_key=item["bvid"],
+            rec = dict(author_id=item["avatar_id"], platform="bilibili", content_type="subtitle", source_key=item["bvid"],
                        source_url=item["url"], created_at=now(), published_at=item["published_at"],
                        title=item["title"], cid=item["cid"], page=item["page"], part_title=item["part_title"],
                        duration_seconds=item["duration_seconds"], processed_file=None)
@@ -112,10 +114,9 @@ def publish_raw(item: dict, source: Path, backup: Path | None = None, replace_sh
             rec.update(raw_file=rel, content_hash=sha, updated_at=now())
             save(index_path, index)
         stored = read_json(index_path)["records"][key]
-        result = Path("data") / stored["raw_file"]
-        if digest(result) != sha:
+        if stored.get("raw_file") != rel or digest(raw) != sha:
             raise ValueError("原稿读回不一致")
-        detail = dict(material_id=int(key), raw_sha256=sha, raw_segments=len(read_part_cues(result, item["duration_seconds"])))
+        detail = dict(material_id=int(key), raw_sha256=sha, raw_segments=len(read_part_cues(raw, item["duration_seconds"])))
         if replace_sha:
             detail["previous_raw_sha256"] = replace_sha
         return detail
@@ -135,6 +136,8 @@ def main() -> None:
                                  not re.fullmatch(r"[0-9a-f]{64}", args.replace_raw_sha)):
         parser.error("--replace-raw-sha 需要 raw、--srt 和有效的旧版 SHA-256")
     item = task_data(args.batch, args.task)
+    _, directory = subtitle_task_paths(item)
+    audio = workspace_path(directory, "audio.m4a")
     events = history(args.batch, task=args.task)
     previous = events[-1]["seq"] if events else 0
     state = events[-1]["kind"] if events else "planned"
@@ -142,15 +145,13 @@ def main() -> None:
     if state not in permitted:
         raise ValueError(f"当前阶段 {state}，请从该阶段继续")
     ticket = record(args.batch, args.task, previous, args.stage + "_started", {})
-    directory = Path(item["directory"])
-    audio = directory / "audio.m4a"
     try:
         if args.stage == "audio":
             reused = audio.is_file()
             download(item, audio)
             kind, detail = "audio_ready", dict(bytes=audio.stat().st_size, reused=reused)
         else:
-            raw = directory / "raw.srt"
+            raw = workspace_path(directory, "raw.srt")
             metadata = {}
             if args.srt:
                 source, origin = args.srt, "repaired_srt" if args.replace_raw_sha else "provided_srt"

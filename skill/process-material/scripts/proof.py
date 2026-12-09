@@ -6,7 +6,7 @@ from pathlib import Path
 from process import assemble, boundary_samples, read_window
 from core.execution.batch import folder, history, record, task_data
 from core.file import digest, read_json, save
-from ingestion.storage.impl.local_file.workspace import write_lock
+from ingestion.storage.impl.local_file.workspace import subtitle_task_paths, workspace_path, write_lock
 from validate_processed import validate
 
 
@@ -58,7 +58,8 @@ def run(args) -> dict:
     state = last.get("kind")
     starts = [e["detail"] for e in events if e["kind"] == "proof_started"
               and e["detail"].get("workflow") == "two_pass"]
-    raw = Path(item["directory"]) / "raw.srt"
+    _, directory = subtitle_task_paths(item)
+    raw = workspace_path(directory, "raw.srt")
     ready = next((e["detail"] for e in reversed(events) if e["kind"] == "raw_ready"), {})
     if not ready.get("raw_sha256") or digest(raw) != ready["raw_sha256"]:
         raise ValueError("原稿未就绪或已改变")

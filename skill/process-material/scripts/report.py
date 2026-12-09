@@ -8,7 +8,7 @@ from statistics import median, quantiles
 from core.execution.batch import history, manifest
 from integration.converter.subtitle import read_cues
 from core.file import digest, read_json
-from ingestion.storage.impl.local_file.workspace import find
+from ingestion.storage.impl.local_file.workspace import find, read_material_index, subtitle_task_paths, workspace_path
 
 
 def timestamp(event: dict) -> datetime:
@@ -111,17 +111,17 @@ def read_files(t: dict, index: dict) -> tuple[str | None, Path | None, int, Path
     :returns: 资料 ID、可读原稿及段数、可读加工稿及段数。
     """
     mid, record = find(index, t)
-    path = Path(t["directory"])
-    raw, processed = path / "raw.srt", path / "processed.json"
+    channel, path = subtitle_task_paths(t)
+    raw, processed = workspace_path(path, "raw.srt"), workspace_path(path, "processed.json")
     raw_count = processed_count = 0
     try:
-        if record.get("raw_file") == raw.relative_to("data").as_posix() and raw.is_file():
+        if record.get("raw_file") == raw.relative_to(channel).as_posix() and raw.is_file():
             if record.get("content_hash") in (None, digest(raw)):
                 raw_count = len(read_cues(raw))
     except (OSError, ValueError):
         pass
     try:
-        if record.get("processed_file") == processed.relative_to("data").as_posix() and processed.is_file():
+        if record.get("processed_file") == processed.relative_to(channel).as_posix() and processed.is_file():
             obj = read_json(processed)
             sections = obj["sections"]
             if (obj["bvid"], obj["cid"]) == (t["bvid"], t["cid"]) and all(
@@ -185,7 +185,8 @@ def main() -> None:
     args = parser.parse_args()
     plan = manifest(args.batch)
     tasks, batches, grouped, legacy = read_scope([args.batch, *args.include_batch])
-    index = read_json(Path("data/material.json"))
+    channel, _ = subtitle_task_paths(tasks[0])
+    index = read_material_index(workspace_path(channel, "material.json"))
     counts, spans = Counter(), defaultdict(list)
     routes, cases = Counter(), []
     verified = []

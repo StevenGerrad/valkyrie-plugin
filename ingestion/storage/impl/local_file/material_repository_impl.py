@@ -9,6 +9,7 @@ from pathlib import Path
 
 from ingestion.entity.bilibili_part import BilibiliPartEntity, BilibiliPartEntry, BilibiliPartFields
 from ingestion.entity.processed_material import ProcessedMaterialEntity, ProcessedMaterialEntry, SubtitleSegment
+from .workspace import bilibili_directory, read_material_index, video_part_directory, workspace_path
 
 logger = logging.getLogger(__name__)
 
@@ -22,24 +23,46 @@ class MaterialRepositoryImpl:
         :param root: data 目录。
         """
         self._root = root.resolve()
-        self._index = self._root / "material.json"
 
-    def _records(self) -> dict[str, dict]:
-        """从最近一次完整落盘的索引读取记录。
+    def _channel(self, author_id: int) -> Path | None:
+        """从登记表取得该博主的 Bilibili 渠道。
 
+        :param author_id: 数字人 ID。
+        :returns: 该博主的渠道目录，博主未登记时为空。
+        :raises OSError: 登记表损坏或目录越界。
+        """
+        try:
+            return bilibili_directory(self._root, author_id)
+        except KeyError as exc:
+            raise OSError("无法解析博主登记") from exc
+        except LookupError:
+            return None
+        except (TypeError, ValueError) as exc:
+            raise OSError("无法解析博主资料路径") from exc
+
+    @staticmethod
+    def _records(channel: Path) -> dict[str, dict]:
+        """从该博主的渠道索引读取资料记录。
+
+        :param channel: 已核对的渠道目录。
         :returns: 以本地资料 ID 为键的记录集合，初次使用时为空。
         :raises OSError: 索引损坏或不可读。
         """
         try:
-            index = json.loads(self._index.read_text(encoding="utf-8"))
-            records = index["records"]
-            if not isinstance(records, dict):
-                raise ValueError("records 须为对象")
-            return records
-        except FileNotFoundError:
-            return {}
+            return read_material_index(workspace_path(channel, "material.json"))["records"]
         except (ValueError, KeyError, TypeError) as exc:
             raise OSError("无法解析采集索引") from exc
+
+    @staticmethod
+    def _is_processed_subtitle(row: dict, author_id: int) -> bool:
+        """判断索引条目是否属于该博主的 Bilibili 字幕查询范围。
+
+        :param row: 渠道资料索引项。
+        :param author_id: 数字人 ID。
+        :returns: 仅在作者、来源、类型和加工状态匹配时为真。
+        """
+        return (row["author_id"] == author_id and row["platform"] == "bilibili"
+                and row.get("content_type", "subtitle") == "subtitle" and bool(row["processed_file"]))
 
     @staticmethod
     def _part(row: dict) -> BilibiliPartFields:
@@ -61,25 +84,24 @@ class MaterialRepositoryImpl:
         return (published is None, -datetime.fromisoformat(published).timestamp() if published else 0,
                 row["source_key"], row.get("page") or 1, int(key))
 
-    def _series_members(self, author_id: int, series_id: str) -> set[str]:
-        """读取该作者的系列成员，并核对平台快照指向的文件版本。"""
+    @staticmethod
+    def _series_members(channel: Path, series_id: str) -> set[str]:
+        """读取该频道的视频系列成员，并核对平台快照指向的文件版本。
+
+        :param channel: 该博主已核对的 Bilibili 渠道目录。
+        :param series_id: 官方或自定义系列 ID。
+        :returns: 系列包含的投稿 BV 集合。
+        :raises LookupError: 系列不存在。
+        :raises OSError: 系列目录损坏。
+        """
         if not re.fullmatch(r"(?:(?:season|series)-[1-9][0-9]*|custom-[a-z0-9]+(?:-[a-z0-9]+)*)", series_id):
             raise ValueError("系列 ID 格式错误")
         try:
-            avatars = json.loads((self._root / "avatar.json").read_bytes())["records"]
-            author = avatars.get(str(author_id))
-            if author is None:
-                raise LookupError("该博主没有此系列")
-            slug = author["slug"]
-            if not re.fullmatch(r"[a-z][a-z0-9_]*", slug):
-                raise ValueError("无效作者目录")
             custom = series_id.startswith("custom-")
-            directory = self._root / slug / "bilibili" / ("custom_collections" if custom else "collections")
-            path = (directory / f"{series_id}.json").resolve()
-            if not path.is_relative_to(self._root) or path.parent != directory:
-                raise ValueError("无效系列路径")
+            directory = workspace_path(channel, "video_subtitle", "custom_collections" if custom else "collections")
+            path = workspace_path(directory, f"{series_id}.json")
             if not custom:
-                snapshot = json.loads((directory / "_snapshot.json").read_bytes())
+                snapshot = json.loads(workspace_path(directory, "_snapshot.json").read_bytes())
                 if path.name not in snapshot["files"]:
                     raise LookupError("该博主没有此系列")
             source = path.read_bytes()
@@ -112,15 +134,21 @@ class MaterialRepositoryImpl:
         :param author_id: 数字人 ID。
         :param after_id: 上页末项 ID。
         :param limit: 最多返回的索引项数。
+        :param series_id: 选择的 Bilibili 视频系列，空值查询字幕目录。
         :returns: 按投稿和分 P 排列的目录项。
         :raises OSError: 索引结构损坏或读取失败。
         """
-        members = self._series_members(author_id, series_id) if series_id is not None else None
-        records = self._records()
+        channel = self._channel(author_id)
+        if channel is None:
+            if series_id is not None:
+                raise LookupError("该博主没有此系列")
+            return []
+        members = self._series_members(channel, series_id) if series_id is not None else None
+        records = self._records(channel)
         try:
             ordered = sorted(((key, row) for key, row in records.items()
-                              if row["author_id"] == author_id and row["processed_file"]
-                              and (members is None or (row["platform"] == "bilibili" and row["source_key"] in members))), key=self._order)
+                              if self._is_processed_subtitle(row, author_id)
+                              and (members is None or row["source_key"] in members)), key=self._order)
             start = 0
             if after_id is not None:
                 start = next((i + 1 for i, (key, _) in enumerate(ordered) if int(key) == after_id), len(ordered))
@@ -133,28 +161,19 @@ class MaterialRepositoryImpl:
         logger.info("读取加工目录 author_id=%d count=%d", author_id, len(entries))
         return entries
 
-    def _processed_path(self, row: dict) -> Path:
-        """解析本地索引登记的相对路径。
+    @staticmethod
+    def _processed_path(channel: Path, row: dict) -> Path:
+        """核对加工文件相对渠道目录的路径。
 
+        :param channel: 已核对的渠道目录。
         :param row: 已核对作者的索引记录。
-        :returns: 数据目录内、与 BV 号一致的加工文件路径。
+        :returns: 与 BV 及 CID 一致的加工文件绝对路径。
         :raises ValueError: 路径不符合工作区布局。
         """
-        relative = Path(row["processed_file"])
-        parts = relative.parts
-        bv = row["source_key"]
-        if (relative.is_absolute() or relative.drive or not parts
-                or not re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", parts[0])
-                or not re.fullmatch(r"BV[A-Za-z0-9]+", bv)):
-            raise ValueError("加工稿路径无效")
-        cid = row.get("cid")
-        expected = (("bilibili", "processed", f"{bv}.json") if cid is None
-                    else ("bilibili", bv, str(cid), "processed.json"))
-        if parts[1:] != expected or row["platform"] != "bilibili":
+        directory = video_part_directory(channel, row["source_key"], row.get("cid"))
+        path = workspace_path(directory, "processed.json")
+        if Path(row["processed_file"]) != path.relative_to(channel):
             raise ValueError("加工稿位置与索引不一致")
-        path = (self._root / relative).resolve()
-        if not path.is_relative_to(self._root):
-            raise ValueError("加工稿路径超出数据目录")
         return path
 
     def get_processed_by_id(self, author_id: int, material_id: int) -> ProcessedMaterialEntity | None:
@@ -165,12 +184,15 @@ class MaterialRepositoryImpl:
         :returns: 加工稿实体，未命中时为空。
         :raises OSError: 索引已命中但文件损坏或不可读。
         """
-        row = self._records().get(str(material_id))
+        channel = self._channel(author_id)
+        if channel is None:
+            return None
+        row = self._records(channel).get(str(material_id))
         try:
-            if row is None or row["author_id"] != author_id or not row["processed_file"]:
+            if row is None or not self._is_processed_subtitle(row, author_id):
                 logger.info("未命中加工稿 author_id=%d material_id=%d", author_id, material_id)
                 return None
-            data = json.loads(self._processed_path(row).read_text(encoding="utf-8"))
+            data = json.loads(self._processed_path(channel, row).read_text(encoding="utf-8"))
             if (data["bvid"] != row["source_key"] or data.get("cid") != row.get("cid")
                     or not isinstance(data["sections"], list)):
                 raise ValueError("加工稿来源或片段结构无效")

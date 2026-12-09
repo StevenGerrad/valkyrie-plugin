@@ -8,7 +8,7 @@ Personal, lightweight digital avatar plugin/harness designed to be operated by l
 
 ```powershell
 uv sync --locked --python 3.12
-uv run --locked valkyrie-mcp --workspace .
+uv run --locked valkyrie-mcp --workspace . --avatar-id 1
 ```
 
 宿主启动配置示例（按本机安装位置调整路径）。`--directory` 定位插件，`--workspace` 定位包含 `data/` 的用户工作区。宿主通过标准输入输出与该子进程通信。
@@ -18,7 +18,7 @@ uv run --locked valkyrie-mcp --workspace .
   "mcpServers": {
     "valkyrie-ingestion": {
       "command": "uv",
-      "args": ["--directory", "F:/research/project/valkyrie-plugin", "run", "--locked", "valkyrie-mcp", "--workspace", "F:/research/project/valkyrie-plugin"]
+      "args": ["--directory", "F:/research/project/valkyrie-plugin", "run", "--locked", "valkyrie-mcp", "--workspace", "F:/research/project/valkyrie-plugin", "--avatar-id", "1"]
     }
   }
 }
@@ -44,4 +44,4 @@ uv run --locked valkyrie-mcp --workspace .
 
 原稿及加工文件随工作区保存。各层运行日志在 `logs/ingestion/`，通过同一 `run_id` 关联一次 MCP 调用。[采集模块架构设计](ingestion/docs/spec/模块架构设计.md)
 
-每个分 P 以 BV + CID 唯一定位，单 P 也有 CID。每份资料沿用自己的 material_id，目录按发布时间从新到旧、同一投稿内按 page 升序。用列表返回的 next_after_id 翻页；详情按本地 ID 读回。原稿和加工稿保存在 data/<slug>/bilibili/<BV>/<CID>/。
+每个分 P 以 BV + CID 唯一定位并沿用在该博主 B 站渠道中的 `material_id`。目录按发布时间从新到旧、同一投稿内按 `page` 升序。`--avatar-id` 将 MCP 实例绑定到指定博主。正式原稿和加工稿保存在 `data/<slug>/bilibili/video_subtitle/materials/<BV>/<CID>/`，其文件指针相对渠道目录保存在 `data/<slug>/bilibili/material.json`。

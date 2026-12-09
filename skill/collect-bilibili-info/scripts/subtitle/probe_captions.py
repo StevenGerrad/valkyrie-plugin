@@ -10,6 +10,7 @@ from urllib.error import HTTPError
 from integration.fetcher.error import FetchError
 from core.execution.batch import folder, history, manifest, record
 from ingestion.bilibili.subtitle import read_part_cues
+from ingestion.storage.impl.local_file.workspace import subtitle_task_paths, workspace_path
 from integration.converter.subtitle import stamp
 
 
@@ -58,7 +59,8 @@ def main() -> None:
         if (item["initial_raw"] or (args.for_processing and item["initial_processed"])
                 or latest.get(key, "planned") not in {"planned", "retry"}):
             continue
-        if probed.get(key) == "unavailable" or (Path(item["directory"]) / "audio.m4a").is_file():
+        _, directory = subtitle_task_paths(item)
+        if probed.get(key) == "unavailable" or workspace_path(directory, "audio.m4a").is_file():
             continue
         target = destination / (key + ".srt")
         detail = {"task": key}

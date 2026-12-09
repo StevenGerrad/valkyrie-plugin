@@ -5,13 +5,13 @@ import re
 from pathlib import Path
 
 from core.file import digest, now, read_json, save
-from ingestion.storage.impl.local_file.workspace import write_lock
+from ingestion.storage.impl.local_file.workspace import bilibili_directory, workspace_path, write_lock
 
 
 def refresh(root, mid):
     from integration.fetcher.bilibili.platform import fetch, season, series
 
-    manifest = root / "_snapshot.json"
+    manifest = workspace_path(root, "_snapshot.json")
     previous = digest(manifest) if manifest.exists() else None
     documents = {}
     page = 1
@@ -45,13 +45,14 @@ def refresh(root, mid):
             raise ValueError("已有其他刷新提交，请重新读取")
         files = {}
         for name, doc in documents.items():
-            save(root / name, doc)
-            files[name] = digest(root / name)
+            path = workspace_path(root, name)
+            save(path, doc)
+            files[name] = digest(path)
         save(manifest, dict(schema_version=1, mid=mid, snapshot_at=now(), complete=True, files=files))
 
 
 def lookup(root, mid, bv):
-    manifest = root / "_snapshot.json"
+    manifest = workspace_path(root, "_snapshot.json")
     if not manifest.exists():
         return dict(status="归属未知", items=[])
     snapshot = read_json(manifest)
@@ -60,7 +61,9 @@ def lookup(root, mid, bv):
     items = []
     complete = snapshot["complete"]
     for name, expected in snapshot["files"].items():
-        path = root / name
+        if not re.fullmatch(r"(?:season|series)-[1-9][0-9]*\.json", name):
+            raise ValueError("无效栏目文件名")
+        path = workspace_path(root, name)
         if not path.is_file() or digest(path) != expected:
             complete = False
             continue
@@ -85,9 +88,16 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z][a-z0-9_]*", args.slug):
         parser.error("作者目录名无效")
-    home = Path("data") / args.slug / "bilibili"
-    mid = int(read_json(home / "submissions.json")["mid"])
-    root = home / "collections"
+    data = Path("data").resolve()
+    avatars = read_json(workspace_path(data, "avatar.json"))["records"]
+    matches = [int(key) for key, avatar in avatars.items() if avatar["slug"] == args.slug]
+    if len(matches) != 1:
+        parser.error("作者目录未唯一登记")
+    avatar_id = matches[0]
+    home = bilibili_directory(data, avatar_id)
+    mid = int(read_json(workspace_path(home, "video_subtitle", "submissions.json"))["mid"])
+    bilibili_directory(data, avatar_id, mid=mid)
+    root = workspace_path(home, "video_subtitle", "collections")
     if args.refresh:
         refresh(root, mid)
     with write_lock():

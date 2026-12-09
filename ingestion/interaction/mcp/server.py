@@ -52,13 +52,25 @@ class _MaterialId:
         return self.value
 
 
-def create_server(service: MaterialProcessService) -> MCPServer:
+def create_server(service: MaterialProcessService, avatar_scope: int | None = None) -> MCPServer:
     """注册分页目录与单期详情。
 
     :param service: 当前工作区的加工资料服务。
+    :param avatar_scope: 单博主实例允许访问的 ID，空值按调用方明确传入的博主隔离查询。
     :returns: 待运行的 MCP 服务端。
     """
     server = MCPServer("valkyrie-ingestion")
+
+    def require_avatar(avatar_id: int) -> _AvatarId:
+        """把调用的数字人 ID 限制在实例的授权范围内。
+
+        :param avatar_id: 工具入参中的数字人 ID。
+        :returns: 经校验的服务层身份索引。
+        :raises ToolError: 调用试图读取实例范围之外的博主。
+        """
+        if avatar_scope is not None and avatar_id != avatar_scope:
+            raise ToolError("数字人超出此 MCP 实例的读取范围")
+        return _AvatarId(avatar_id)
 
     @server.tool(description="按博主列出已加工期目，返回资料 ID、投稿与分 P 信息及下一页游标。")
     async def list_processed_materials(
@@ -75,7 +87,7 @@ def create_server(service: MaterialProcessService) -> MCPServer:
         with log_run():
             logger.info("MCP list_processed_materials avatar_id=%d after_id=%s limit=%d", avatar_id, after_id, limit)
             return await service.list_processed_materials(
-                _AvatarId(avatar_id), ListProcessedMaterialParam(after_id=after_id, limit=limit),
+                require_avatar(avatar_id), ListProcessedMaterialParam(after_id=after_id, limit=limit),
             )
 
     @server.tool(description="按指定系列分页列出该博主已加工的资料。series_id 必填，后续页沿用同一系列。")
@@ -88,7 +100,7 @@ def create_server(service: MaterialProcessService) -> MCPServer:
             param = ListSeriesMaterialParam(series_id=series_id, after_id=after_id, limit=limit)
             logger.info("读取系列目录 avatar_id=%d series_id=%s", avatar_id, param.series_id)
             try:
-                return await service.list_processed_materials(_AvatarId(avatar_id), param)
+                return await service.list_processed_materials(require_avatar(avatar_id), param)
             except LookupError as exc:
                 raise ToolError(str(exc)) from exc
 
@@ -102,7 +114,7 @@ def create_server(service: MaterialProcessService) -> MCPServer:
         """
         with log_run():
             logger.info("MCP get_processed_material avatar_id=%d material_id=%d", avatar_id, material_id)
-            return await service.get_processed_material(_AvatarId(avatar_id), _MaterialId(material_id))
+            return await service.get_processed_material(require_avatar(avatar_id), _MaterialId(material_id))
 
     return server
 
@@ -111,11 +123,15 @@ def main() -> None:
     """从指定工作区加载数据，以标准输入输出提供 MCP 服务。"""
     parser = argparse.ArgumentParser(description="Valkyrie 加工资料 MCP")
     parser.add_argument("--workspace", type=Path, default=Path.cwd(), help="包含 data/ 的用户工作区")
-    workspace = parser.parse_args().workspace.resolve()
+    parser.add_argument("--avatar-id", type=int, help="将此 MCP 实例绑定到指定数字人")
+    args = parser.parse_args()
+    if args.avatar_id is not None and args.avatar_id <= 0:
+        parser.error("--avatar-id 必须是正整数")
+    workspace = args.workspace.resolve()
     material_service = MaterialProcessServiceImpl(MaterialRepositoryImpl(workspace / "data"))
     with configure_logging(workspace / "logs" / "ingestion", logger_name="ingestion"):
         logger.info("启动本地 stdio 服务")
-        create_server(material_service).run(transport="stdio")
+        create_server(material_service, args.avatar_id).run(transport="stdio")
 
 
 if __name__ == "__main__":

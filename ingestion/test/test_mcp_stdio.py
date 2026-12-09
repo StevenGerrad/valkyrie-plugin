@@ -17,37 +17,45 @@ class ProcessedMaterialMcpTest(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             data = workspace / "data"
-            folder = data / "test_author" / "bilibili" / "processed"
-            folder.mkdir(parents=True)
-            records = {}
-            for item_id, author in [(1, 1), (2, 1), (3, 2), (4, 1), (5, 1)]:
+            channel = data / "test_author" / "bilibili"
+            other_channel = data / "other_author" / "bilibili"
+            folder = channel / "video_subtitle" / "materials"
+            records = {1: {}, 2: {}}
+            for item_id, author in [(1, 1), (2, 1), (3, 2), (4, 1), (5, 1), (6, 1), (1, 2)]:
+                home = channel if author == 1 else other_channel
                 key = f"BV{item_id}"
-                target = folder / f"{key}.json"
-                records[str(item_id)] = {
+                target = home / "video_subtitle" / "materials" / key / "processed.json"
+                row = records[author][str(item_id)] = {
                     "author_id": author, "platform": "bilibili", "source_key": key,
                     "title": key, "source_url": None, "published_at": None,
                     "created_at": "2026-11-01T00:00:00Z", "updated_at": "2026-11-01T00:00:00Z",
                     "raw_file": "unavailable.srt",
-                    "processed_file": target.relative_to(data).as_posix() if item_id != 2 else None,
+                    "processed_file": target.relative_to(home).as_posix() if item_id != 2 else None,
                 }
-                if item_id in (1, 4):
+                if author == 1 and item_id in (1, 4):
                     bv = "BV1bJy7zbE4H"
                     page, cid = (1, 43835000450) if item_id == 4 else (2, 43835000854)
-                    target = folder.parent / bv / str(cid) / "processed.json"
+                    target = folder / bv / str(cid) / "processed.json"
                     target.parent.mkdir(parents=True)
-                    records[str(item_id)].update(source_key=bv, page=page, cid=cid, part_title=f"P{page}",
+                    row.update(source_key=bv, page=page, cid=cid, part_title=f"P{page}",
                                                  duration_seconds=90, published_at="2026-11-22T12:00:00Z",
-                                                 processed_file=target.relative_to(data).as_posix())
+                                                 processed_file=target.relative_to(home).as_posix())
                     target.write_text(json.dumps({
                         "bvid": bv, "cid": cid, "sections": [{"start_time": 1, "end_time": 2, "text": key}],
                         "global_keywords": ["test"],
                     }), encoding="utf-8")
-                elif item_id == 3:
-                    # 另一位博主的旧加工稿仅登记 BV 号，文件沿用旧路径。
+                elif author == 2:
+                    # 另一位博主的旧稿仅登记 BV，且渠道内可以复用相同数字 ID。
+                    target.parent.mkdir(parents=True)
                     target.write_text(json.dumps({"bvid": key, "sections": []}), encoding="utf-8")
-            (data / "material.json").write_text(json.dumps({"records": records, "next_id": 6}), encoding="utf-8")
-            (data / "avatar.json").write_text(json.dumps({"records": {"1": {"slug": "test_author"}}}))
-            custom = folder.parent / "custom_collections"
+                elif item_id == 6:
+                    row["content_type"] = "image_text"
+            for author, home in ((1, channel), (2, other_channel)):
+                (home / "material.json").write_text(json.dumps({"records": records[author], "next_id": 7}), encoding="utf-8")
+            (data / "avatar.json").write_text(json.dumps({"records": {
+                "1": {"slug": "test_author"}, "2": {"slug": "other_author"},
+            }}), encoding="utf-8")
+            custom = channel / "video_subtitle" / "custom_collections"
             custom.mkdir()
             (custom / "custom-example.json").write_text(json.dumps({"id": "custom-example", "videos": ["BV1bJy7zbE4H"]}))
             params = StdioServerParameters(
@@ -91,12 +99,12 @@ class ProcessedMaterialMcpTest(unittest.IsolatedAsyncioTestCase):
                 first = await client.call_tool("get_processed_material", {"avatar_id": 1, "material_id": 4})
                 self.assertEqual(first.structured_content["result"]["cid"], 43835000450)
                 self.assertEqual(first.structured_content["result"]["processed_subtitle"]["segments"][0]["text"], "BV4")
-                swapped = folder.parent / "BV1bJy7zbE4H" / "43835000854" / "processed.json"
+                swapped = folder / "BV1bJy7zbE4H" / "43835000854" / "processed.json"
                 payload = json.loads(swapped.read_text())
                 swapped.write_text(json.dumps(dict(payload, cid=43835000450)))
                 wrong_part = await client.call_tool("get_processed_material", {"avatar_id": 1, "material_id": 1})
                 self.assertTrue(wrong_part.is_error)
-                for item_id in (2, 3, 999):
+                for item_id in (2, 3, 6, 999):
                     missing = await client.call_tool("get_processed_material", {"avatar_id": 1, "material_id": item_id})
                     self.assertFalse(missing.is_error)
                     self.assertEqual(missing.structured_content, {"result": None})
@@ -105,8 +113,23 @@ class ProcessedMaterialMcpTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(legacy.structured_content["result"]["bvid"], "BV3")
                 for field in ("cid", "page", "part_title", "duration_seconds"):
                     self.assertIsNone(legacy.structured_content["result"][field])
+                same_id = await client.call_tool("get_processed_material", {"avatar_id": 2, "material_id": 1})
+                self.assertEqual(same_id.structured_content["result"]["bvid"], "BV1")
+                # 已知索引指向另一博主的真实文件时，仍须拒绝读取。
+                records[1]["5"]["processed_file"] = str(other_channel / records[2]["1"]["processed_file"])
+                (channel / "material.json").write_text(json.dumps({"records": records[1], "next_id": 7}), encoding="utf-8")
                 broken = await client.call_tool("get_processed_material", {"avatar_id": 1, "material_id": 5})
                 self.assertTrue(broken.is_error)
+            scoped = StdioServerParameters(command=sys.executable, args=[
+                "-m", "ingestion.interaction.mcp.server", "--workspace", directory, "--avatar-id", "1",
+            ])
+            async with Client(scoped) as client:
+                for tool, extras in (("list_processed_materials", {}),
+                                     ("list_series_processed_materials", {"series_id": "custom-example"}),
+                                     ("get_processed_material", {"material_id": 1})):
+                    denied = await client.call_tool(tool, {"avatar_id": 2, **extras})
+                    self.assertTrue(denied.is_error)
+                    self.assertIn("读取范围", denied.content[0].text)
             app_logs = list((workspace / "logs" / "ingestion").glob("app-*.log"))
             logged = "".join(path.read_text(encoding="utf-8") for path in app_logs)
             for layer in ("ingestion.interaction", "ingestion.service", "ingestion.storage"):

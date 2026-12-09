@@ -6,7 +6,9 @@ from urllib.request import Request, urlopen
 
 
 from core.file import read_json, save
-from ingestion.storage.impl.local_file.workspace import find, write_lock
+from ingestion.storage.impl.local_file.workspace import (
+    bilibili_directory, find, read_material_index, video_part_directory, workspace_path, write_lock,
+)
 from ingestion.bilibili.subtitle import read_part_cues
 
 from core.execution.batch import initialize
@@ -14,20 +16,17 @@ from core.execution.batch import initialize
 
 def plan(avatar_id: int, start: int, end: int, fetch: bool) -> dict:
     """校验快照范围，生成固定输入并记录批次开始时已有的稿件。"""
-    author = read_json(Path("data/avatar.json"))["records"][str(avatar_id)]
-    slug = author["slug"]
-    if not re.fullmatch(r"[a-z][a-z0-9_]*", slug):
-        raise ValueError("无效作者目录")
-    home = Path("data") / slug / "bilibili"
-    catalog_path = home / "submissions.json"
+    data = Path("data").resolve()
+    home = bilibili_directory(data, avatar_id)
+    author = read_json(workspace_path(data, "avatar.json"))["records"][str(avatar_id)]
+    catalog_path = workspace_path(home, "video_subtitle", "submissions.json")
     catalog = read_json(catalog_path)
     mid = int(catalog["mid"])
-    if f"https://space.bilibili.com/{mid}" not in [url.rstrip("/") for url in author["source_urls"]]:
-        raise ValueError("快照 UID 与作者不符")
+    bilibili_directory(data, avatar_id, mid=mid)
     selected = [s for s in catalog["submissions"] if start <= s["rank"] <= end]
     if start < 1 or end < start or [s["rank"] for s in selected] != list(range(start, end+1)):
         raise ValueError("所选区间不完整")
-    index = read_json(Path("data/material.json"))
+    index = read_material_index(workspace_path(home, "material.json"))
     tasks = []
     for s in selected:
         bv = s["bvid"]
@@ -51,25 +50,25 @@ def plan(avatar_id: int, start: int, end: int, fetch: bool) -> dict:
             cid = int(page["cid"])
             if cid <= 0 or int(page["page"]) <= 0:
                 raise ValueError("无效分 P")
-            directory = home / bv / str(cid)
+            directory = video_part_directory(home, bv, cid)
             task = dict(id=f"{bv}-{cid}", bvid=bv, **page, avatar_id=avatar_id, mid=mid,
                         rank=s["rank"], title=s["title"], published_at=s["published_at"],
-                        video_duration=s["duration_seconds"], directory=directory.as_posix(),
+                        video_duration=s["duration_seconds"], directory=directory.relative_to(Path.cwd()).as_posix(),
                         url=f"https://www.bilibili.com/video/{bv}/?p={page['page']}")
             key, record = find(index, task)
-            raw = directory / "raw.srt"
-            proc = directory / "processed.json"
+            raw = workspace_path(directory, "raw.srt")
+            proc = workspace_path(directory, "processed.json")
             valid_raw = False
             valid_proc = False
             raw_count = None
             try:
-                if record.get("raw_file") == raw.relative_to("data").as_posix():
+                if record.get("raw_file") == raw.relative_to(home).as_posix():
                     raw_count = len(read_part_cues(raw, page["duration_seconds"]))
                     valid_raw = bool(raw_count)
             except (OSError, ValueError):
                 pass
             try:
-                if record.get("processed_file") == proc.relative_to("data").as_posix():
+                if record.get("processed_file") == proc.relative_to(home).as_posix():
                     obj = read_json(proc)
                     valid_proc = (obj["bvid"], obj["cid"]) == (bv, cid) and bool(obj["sections"]) and all(
                         v["text"].strip() and 0 <= v["start_time"] < v["end_time"] for v in obj["sections"])

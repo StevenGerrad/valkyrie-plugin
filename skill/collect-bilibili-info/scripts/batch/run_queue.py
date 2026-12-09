@@ -9,6 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common.asr_config import add_asr_arguments
 from core.execution.batch import history, manifest
+from ingestion.storage.impl.local_file.workspace import subtitle_task_paths, workspace_path
 
 
 def run_stage(batch: str, item: dict, stage: str, model: str, srt: Path | None,
@@ -51,7 +52,8 @@ def main() -> None:
         srt = args.captions/key if args.captions else None
         srt = srt.with_suffix(".srt") if srt else None
         captions[key] = srt if srt and srt.is_file() else None
-        if item["initial_raw"] or captions[key] or state == "audio_ready" or (Path(item["directory"])/"audio.m4a").is_file():
+        _, directory = subtitle_task_paths(item)
+        if item["initial_raw"] or captions[key] or state == "audio_ready" or workspace_path(directory, "audio.m4a").is_file():
             ready.append(item)
         else:
             audio.append(item)

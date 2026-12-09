@@ -15,7 +15,7 @@
 ## 采集前盘点
 
 1. 从工作区的 `data/avatar.json` 取得 `avatar_id`、来源账号和 slug，核对投稿目录的 UID。读取本地快照，展示其获取时间和实际覆盖范围。首次使用且文件缺失时按[投稿目录](catalog.md)初始化。
-2. 对有资料的 BV，按作者、平台、BV 和 CID 匹配 `data/material.json`，按相对 `data/` 的 `raw_file` 读取 SRT。至少有一段可解析的时间码和非空正文才记为“有”。没有有效原稿填半角减号 `-`。有资料但分 P 总数不明时注明“分 P 覆盖未取得”；纯盘点无需为所有投稿联机补齐 pages。已登记但原稿缺失或损坏时，在表下注明序号与原因。
+2. 对有资料的 BV，按博主、字幕类型、BV 和 CID 匹配 `data/<slug>/bilibili/material.json`，按相对该博主 `bilibili/` 的 `raw_file` 读取 SRT。至少有一段可解析的时间码和非空正文才记为“有”。没有有效原稿填半角减号 `-`。有资料但分 P 总数不明时注明“分 P 覆盖未取得”。纯盘点无需为所有投稿联机补齐 `pages`。已登记但原稿缺失或损坏时，在表下注明序号与原因。
 3. 在采集前展示下表。按投稿顺序从头到尾排列，只合并序号连续且原稿状态相同的投稿，单条直接写序号。表头旁标明列表获取时间与实际盘点期数。
 
 | 投稿序号区间 | 本地是否有原稿 | 期数 |
@@ -26,8 +26,8 @@
 ## 逐期采集
 
 1. 将用户指定的序号按本批列表固定为 BV。需要采集时先展示目标清单，每个分 P 一行，包含投稿序号、链接到原视频的标题和单列 BV 号。已有有效原稿时复用原稿和资料 ID。整条投稿展开 pages；指定分 P 则只处理所选页。每个 BV + CID 独立分配一个 material_id。
-2. 开始处理该期来源时记录起点。优先取得用户提供或平台已有的字幕；需要转写时保存音轨，调用本地 SeACo，读取当前博主的 `prompt/<slug>/transcription/glossary.txt`。保留正文和时间码，准备 `data/<slug>/bilibili/<BV>/<CID>/raw.srt`。
-3. 用 `collect.py BATCH TASK raw` 提交原稿。恢复历史暂存稿时先核对来源、CID、SRT 摘要和段数，再传 `--srt 路径`。在工作区写锁内重读 `data/material.json`，按作者、平台、BV、CID 沿用既有资料 ID，新记录取当前 `next_id`。先原子写入正式 SRT，再登记来源、分 P 元数据、时间、相对 `data/` 的 `raw_file` 及原稿 SHA-256（`content_hash`）。新记录的 `processed_file` 初始为 null，复用时保留原有指针。
+2. 开始处理该期来源时记录起点。优先取得用户提供或平台已有的字幕。需要转写时保存音轨，调用本地 SeACo，读取当前博主的 `prompt/<slug>/transcription/glossary.txt`。保留正文和时间码，准备 `data/<slug>/bilibili/video_subtitle/materials/<BV>/<CID>/raw.srt`。
+3. 用 `collect.py BATCH TASK raw` 提交原稿。恢复历史暂存稿时先核对来源、CID、SRT 摘要和段数，再传 `--srt 路径`。在工作区写锁内重读该博主的 `bilibili/material.json`，按作者、渠道、字幕类型、BV 和 CID 沿用既有资料 ID，新记录取渠道索引的 `next_id`。先原子写入正式 SRT，再登记来源、分 P 元数据、时间、相对渠道目录的 `raw_file` 和原稿 SHA-256（`content_hash`）。新记录的 `processed_file` 初始为 `null`，复用时保留原有指针。
 4. 从正式索引读回原稿，核对 BV、CID、路径、摘要、时间码和实际段数后结束计时。按同一投稿快照复核选中分 P 的原稿覆盖。若快照缺少分 P 元数据，按[投稿目录](catalog.md)使用可追溯的整条详情补齐；原稿是否已入库始终由索引和正式 SRT 推导，无需向 `submissions.json` 写状态标记。失败时记录原因和截至失败的耗时，重试计入本期。采集只记录耗时，复用原稿填“复用”。
 5. 用户要求加工时，每期原稿正式读回后即可交给加工 Skill，返回 avatar_id、资料 ID、BV、CID、page、分 P 标题和时长、原稿路径、段数和采集耗时。联动任务由加工 Skill 出一份合并报告。
 

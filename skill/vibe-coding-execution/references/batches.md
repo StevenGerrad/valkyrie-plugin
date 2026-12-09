@@ -1,6 +1,6 @@
 # 批次状态维护协议
 
-从工作区根目录执行。下文 PY 是项目虚拟环境解释器，B 是执行 Skill 的[批次命令入口](../scripts/batch.py)。清单和事件的事务读写统一由 [core.execution.batch](../../../core/execution/batch.py) 提供。每批显式指定 BATCH，不同输入快照或意图用不同 ID。正式资料身份和路径以 data/material.json 为准。
+从工作区根目录执行。下文 PY 是项目虚拟环境解释器，B 是执行 Skill 的[批次命令入口](../scripts/batch.py)。清单和事件的事务读写统一由 [core.execution.batch](../../../core/execution/batch.py) 提供。每批显式指定 BATCH，不同输入快照或意图用不同 ID。B 站字幕的正式资料身份和路径以该博主的 `bilibili/material.json` 为准。历史清单保留开批时的目录，重跑时由字幕入口按冻结的博主、UID、BV 和 CID 解析当前路径。
 
 ## 存放与归属
 

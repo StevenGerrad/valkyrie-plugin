@@ -7,7 +7,7 @@ description: 盘点博主原稿和加工稿的覆盖区间，按投稿序号或�
 
 ## 加工前盘点与选期
 
-1. Bilibili 字幕加工从 [采集前盘点](../collect-bilibili-info/references/collection-workflow.md#采集前盘点)开始。已有本批盘点结果就直接复用。按作者、平台、BV 和 CID 关联本批投稿和资料索引，在原稿状态旁补查 `processed_file`。相对 `data/` 读取 JSON，确认 BV 与 CID 均一致且有带时间码和正文的有效片段，才记为有加工稿。原稿和加工稿两列分别填写：有有效稿件填“有”，没有有效稿件填半角减号 `-`。文件异常在表下注明。
+1. Bilibili 字幕加工从 [采集前盘点](../collect-bilibili-info/references/collection-workflow.md#采集前盘点)开始。已有本批盘点结果就直接复用。按博主、Bilibili 渠道、字幕类型、BV 和 CID 关联投稿与本渠道的 `material.json`，在原稿状态旁补查 `processed_file`。相对该博主的 `bilibili/` 读取 JSON，确认 BV 与 CID 均一致且有带时间码和正文的有效片段，才记为有加工稿。原稿和加工稿两列分别填“有”或半角减号 `-`，文件异常在表下注明。
 2. 先展示该博主的联合覆盖表，注明投稿列表获取时间与实际盘点期数。从最新投稿开始，只有序号连续、原稿与加工稿两项状态都相同才合并；任一状态改变就另起一行。
 
 | 投稿序号区间 | 本地是否有原稿 | 本地是否有加工稿 | 期数 |
@@ -22,7 +22,7 @@ description: 盘点博主原稿和加工稿的覆盖区间，按投稿序号或�
 
 ## 整期校字与全局分段
 
-联动任务复用采集环节冻结的[批次清单和调度协议](../vibe-coding-execution/references/batches.md)。每个 BV + CID 交给一名执行者，在同一会话里完成两遍。主代理按时长、字数和疑点安排就绪资料，沿用已核实的并发和模型。以下命令从工作区根运行，PY 为项目 Python，Q 为 [proof.py](scripts/proof.py)，P 为 [process.py](scripts/process.py)。旧批次已开始的旧格式草稿仍可用原入口收尾，下一份新派工走 Q。初始已有加工稿且无需重做时直接用 P 的 `verify-reuse`。
+联动任务复用采集环节冻结的[批次清单和调度协议](../vibe-coding-execution/references/batches.md)。入口根据该批的 `avatar_id`、UID、BV 和 CID 定位当前资料目录。每个 BV + CID 交给一名执行者，在同一会话里完成两遍。主代理按时长、字数和疑点安排就绪资料，沿用已核实的并发和模型。以下命令从工作区根运行，PY 为项目 Python，Q 为 [proof.py](scripts/proof.py)，P 为 [process.py](scripts/process.py)。旧批次已开始的旧格式草稿仍可用原入口收尾，下一份新派工走 Q。初始已有加工稿且无需重做时直接用 P 的 `verify-reuse`。
 
 1. **先给整期上下文。** 主代理在 `raw_ready` 后登记 `dispatched`，写明原执行者的稳定 `worker` 标识（子代理使用原会话的唯一标识，主代理用 `/root`）。该执行者先加载 `prompt/<slug>/proofreading.md`（如有），再运行 `PY -B Q BATCH TASK start --worker WORKER`，取得标题、整期编号正文和游标。原稿保留所有细粒度时间码；加工时编号仅用于定位。超长稿按字数或上下文容量顺读，保留话题和上下文，有需要再用 `view --cue-range FIRST LAST` 查看范围。跨窗口的一句话可以连读。
 2. **第一遍只校字和标点。** 按上下文辨认公司、人名和金融术语；词表提供候选，保留讲者原意、数字、例子、买卖方向、问答顺序与可理解的口误。不要在每条原字幕末尾硬加标点。只在有具体疑点时定点回听；仍不确定就保留原词或具体标待核。执行者将改动写成局部 JSON，如 `{"changes":[[41,"六十倍市"],[42,"盈率。"]]}`。每期补丁单独存放，文件名包含当前 TASK；调用 `edit` 或 `submit` 前核对文件名中的 TASK 与命令 TASK 一致，恢复旧任务时先用 `view` 确认当前游标和正文，避免把上一期补丁套到下一期。省略的原条目直接沿用，显式空串可消去机械重复，跨条的文字应留在同一最终段落。用 `PY -B Q BATCH TASK edit --worker WORKER --previous SEQ --patch FILE` 保存。长稿可分次交改动，按字数安排输出；不用为没有改动的范围写补丁。

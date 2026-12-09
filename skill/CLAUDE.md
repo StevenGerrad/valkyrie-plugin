@@ -21,7 +21,7 @@
 
 像 Spring 中无状态的服务层 Bean 一样，同一份 Skill 可以服务不同博主和批次。Skill 可以定义状态的结构、存放位置、读写时机和恢复规则，也可以提供执行这些规则的脚本。每次调用通过参数取得工作区及任务标识，读取外部状态；需要跨调用保留的信息必须写回工作区。不得把某次执行的状态写进 `skill/`，也不得依赖上一次聊天的上下文才能继续工作。
 
-- **正式资料**按作者、平台和来源定位。B 站的 `submissions.json` 保存投稿顺序和分 P 来源信息，`data/material.json` 保存每份资料的 ID 与正式文件路径。本地覆盖按投稿目录关联资料索引并读回相应文件计算。
+- **正式资料**先确定博主、渠道和资料类型。`data/<slug>/<渠道>/material.json` 保存该渠道的资料 ID 与相对渠道目录的正式路径。B 站的 `video_subtitle/submissions.json` 保存投稿顺序和分 P 来源信息。按 BV 与 CID 关联投稿快照和渠道索引，再读回文件计算本地覆盖。
 - **批次状态**由工作区的 `logs/vibe-coding/<批次ID>/` 持有，包括本次任务清单、派工进度、耗时和验收结果。如何维护与恢复这些状态，统一由 [Vibe Coding 执行规范的批次状态协议](vibe-coding-execution/references/batches.md) 定义，其他 Skill 复用这份协议。
 
 ## 运行复盘与 Skill 迭代
@@ -35,6 +35,6 @@
 - **首次采集某位博主**时，先按来源账号核对登记。已有记录就沿用其 ID 和 slug；需要新建时，先执行“维护数字人”，再用登记结果采集投稿。
 - **采集并整理一期字幕**时，先执行“采集 Bilibili 信息”。原稿读回成功后，将返回的 `avatar_id` 和 `material_id` 原样传给“加工材料”。用户只要求采集时，交付原稿即完成。
 - **重新加工已有材料**时，直接执行“加工材料”，按资料索引中的 `raw_file` 读取原稿。若原稿缺失，报告对应的资料 ID 和路径；补齐后沿用同一资料 ID 继续加工。
-- **只查询已有加工稿**时，直接使用只读 MCP。用 `list_processed_materials` 分页查看目录，按指定系列查询用 `list_series_processed_materials` 并传入系列 ID，用 `get_processed_material` 读取指定数字人的单期加工稿。
+- **只查询已有加工稿**时，单博主任务用 `--avatar-id` 启动绑定该博主的只读 MCP。用 `list_processed_materials` 分页查看目录，按指定系列查询用 `list_series_processed_materials` 并传入系列 ID，用 `get_processed_material` 读取该博主的一期 B 站字幕加工稿。每次翻页沿用博主和系列 ID。
 
-每个分 P 以 BV + CID 唯一定位，单 P 也有 CID。每份资料沿用自己的 material_id，目录按发布时间从新到旧、同一投稿内按 page 升序。用列表返回的 next_after_id 翻页；详情按本地 ID 读回。原稿和加工稿保存在 data/<slug>/bilibili/<BV>/<CID>/。
+每个 B 站分 P 以 BV + CID 唯一定位，单 P 也有 CID。`material_id` 归属博主的渠道，目录按发布时间从新到旧、同一投稿内按 `page` 升序。原稿和加工稿保存在 `data/<slug>/bilibili/video_subtitle/materials/<BV>/<CID>/`。批次入口依据冻结的博主、UID、BV 和 CID 解析当前路径，历史清单仍可读回。

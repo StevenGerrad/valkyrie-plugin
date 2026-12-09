@@ -9,7 +9,7 @@ from pathlib import Path
 from validate_processed import validate
 from ingestion.bilibili.subtitle import read_part_cues
 from core.file import digest, now, read_json, save
-from ingestion.storage.impl.local_file.workspace import find, write_lock
+from ingestion.storage.impl.local_file.workspace import find, read_material_index, subtitle_task_paths, workspace_path, write_lock
 
 from core.execution.batch import folder, history, record, task_data
 
@@ -62,10 +62,11 @@ def boundary_samples(raw: Path, sections: list[dict], ends: list[int]) -> list[d
     return samples
 
 
-def read_legacy(item: dict, raw: Path, target: Path, last: dict) -> dict:
+def read_legacy(item: dict, channel: Path, raw: Path, target: Path, last: dict) -> dict:
     """读回复用的历史加工稿，并记录现行时间校验结果。
 
     :param item: 冻结任务，开批时已有可读加工稿。
+    :param channel: 已核对的 Bilibili 渠道目录。
     :param raw: 该分 P 的原稿路径。
     :param target: 该分 P 的加工稿路径。
     :param last: 当前任务的上一事件。
@@ -75,8 +76,8 @@ def read_legacy(item: dict, raw: Path, target: Path, last: dict) -> dict:
     if not item["initial_processed"] or last["kind"] not in {"planned", "raw_ready"}:
         raise ValueError("仅可读回复用开批时已有且未派工的加工稿")
     with write_lock():
-        key, rec = find(read_json(Path("data/material.json")), item)
-        if key is None or rec.get("processed_file") != target.relative_to("data").as_posix():
+        key, rec = find(read_material_index(workspace_path(channel, "material.json")), item)
+        if key is None or rec.get("processed_file") != target.relative_to(channel).as_posix():
             raise ValueError("历史加工稿位置与正式索引不符")
         obj = read_json(target)
         sections = obj["sections"]
@@ -86,7 +87,7 @@ def read_legacy(item: dict, raw: Path, target: Path, last: dict) -> dict:
         detail = dict(material_id=int(key), processed_segments=len(sections), processed_sha256=digest(target),
                       reused=True, strict_valid=False)
         try:
-            if rec.get("raw_file") != raw.relative_to("data").as_posix():
+            if rec.get("raw_file") != raw.relative_to(channel).as_posix():
                 raise ValueError("原稿路径与正式索引不符")
             sha = digest(raw)
             if rec.get("content_hash") not in (None, sha):
@@ -107,7 +108,8 @@ async def verify(item: dict, material_id: int, obj: dict) -> None:
     """在独立 MCP 服务进程中逐项比较稿件。"""
     from mcp import Client, StdioServerParameters
     params = StdioServerParameters(command=sys.executable, args=["-m", "ingestion.interaction.mcp.server",
-                                                                  "--workspace", str(Path.cwd())])
+                                                                  "--workspace", str(Path.cwd()),
+                                                                  "--avatar-id", str(item["avatar_id"])])
     async with Client(params) as client:
         reply = await client.call_tool("get_processed_material", {"avatar_id": item["avatar_id"], "material_id": material_id})
         value = (reply.structured_content or {}).get("result") or {}
@@ -132,12 +134,13 @@ def main() -> None:
     events = history(args.batch, task=args.task)
     last = events[-1] if events else {"seq": 0, "kind": "planned"}
     work = folder(args.batch) / args.task
-    raw = Path(item["directory"]) / "raw.srt"
-    target = raw.with_name("processed.json")
+    channel, directory = subtitle_task_paths(item)
+    raw = workspace_path(directory, "raw.srt")
+    target = workspace_path(directory, "processed.json")
     if args.cue_range and args.action != "prepare":
         parser.error("--cue-range 仅用于 prepare")
     if args.action == "verify-reuse":
-        detail = read_legacy(item, raw, target, last)
+        detail = read_legacy(item, channel, raw, target, last)
         seq = record(args.batch, args.task, last["seq"], "verified", detail)
         print(json.dumps(dict(seq=seq, kind="verified", **detail), ensure_ascii=False))
         return
@@ -172,15 +175,15 @@ def main() -> None:
             detail["usage"] = edits["usage"]
         kind = "staged"
     else:
-        index_path = Path("data/material.json")
+        index_path = workspace_path(channel, "material.json")
         with write_lock():
             if two_pass and history(args.batch, task=args.task)[-1]["seq"] != last["seq"]:
                 raise ValueError("加工版本已变化，请按本期最新事件继续")
-            index = read_json(index_path)
+            index = read_material_index(index_path)
             key, rec = find(index, item)
-            if key is None or rec.get("raw_file") != raw.relative_to("data").as_posix() or digest(raw) != expected:
+            if key is None or rec.get("raw_file") != raw.relative_to(channel).as_posix() or digest(raw) != expected:
                 raise ValueError("原稿或索引已变化")
-            rel = target.relative_to("data").as_posix()
+            rel = target.relative_to(channel).as_posix()
             if args.action == "commit":
                 if last["kind"] != "staged" or digest(staged) != last["detail"]["processed_sha256"]:
                     raise ValueError("加工稿未暂存或版本已变化")
