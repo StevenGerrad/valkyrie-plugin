@@ -36,6 +36,8 @@ uv run --locked valkyrie-mcp --workspace . --avatar-id 1
 
 ## 通用能力接入
 
+网页采集与 Markdown 转换可单独安装，运行 `uv sync --locked --inexact --extra webpage`。来源网站的标记规则见[媒体渲染](skill/render-media/SKILL.md)。
+
 在插件根目录运行 `uv sync --locked --all-extras --python 3.12` 在项目根环境安装 B 站、SeACo CPU、Whisper 和模型 API 依赖。
 
 - B 站会话保存在当前工作区的 `.sessions/bilibili.json`。用项目 Python 执行 `-m integration.fetcher.bilibili.session status` 检查登录，执行同一入口的 `login` 子命令扫码续登。
@@ -48,6 +50,8 @@ uv run --locked valkyrie-mcp --workspace . --avatar-id 1
 |---|---|
 | [维护数字人](skill/maintain-avatar/SKILL.md) | 登记博主并维护全局 ID 和目录名。 |
 | [采集 Bilibili 信息](skill/collect-bilibili-info/SKILL.md) | 按 BV 号或链接查询投稿信息，按需采集字幕、下载音频并转写。原稿入库后返回资料 ID。 |
+| [采集网页](skill/collect-webpage/SKILL.md) | 采集单篇网页或合集，保存 Markdown、图片与来源信息。 |
+| [媒体渲染](skill/render-media/SKILL.md) | 按来源识别导读、重点等标记，也可修复已有图文的标记。 |
 | [加工材料](skill/process-material/SKILL.md) | 按资料 ID 校对已有原稿，写入加工 JSON，并通过 MCP 读回。 |
 
 原稿及加工文件随工作区保存。各层运行日志在 `logs/ingestion/`，通过同一 `run_id` 关联一次 MCP 调用。[采集模块架构设计](ingestion/docs/spec/模块架构设计.md)

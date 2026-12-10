@@ -137,9 +137,9 @@ def convert_html_to_markdown(html: str, *, base_url: str | None = None) -> str:
     from markdownify import MarkdownConverter, abstract_inline_conversion
 
     class ArticleConverter(MarkdownConverter):
-        """沿用行内标签的空白和代码处理规则，以双等号表达高亮。"""
+        """保留重点范围，移除来源页面的颜色、类名和交互属性。"""
 
-        convert_mark = abstract_inline_conversion(lambda self: "==")
+        convert_mark = abstract_inline_conversion(lambda self: "<mark>")
 
     body = BeautifulSoup(html, "html.parser")
     for element in body.select("head, script, style, noscript, template, iframe, button, nav"):
