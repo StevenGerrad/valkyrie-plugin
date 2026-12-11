@@ -11,7 +11,7 @@
 | 采集网页文章、帖子或指定合集 | [采集网页](collect-webpage/SKILL.md) | 按来源核对正文和图片，按任务要求交付 Markdown 或登记资料并读回。 |
 | 确认平台标记含义、转换正文或补回遗漏的格式 | [媒体渲染](render-media/SKILL.md) | 对照来源验证各标记的范围，保留正文和资源引用。 |
 | 根据 BV 号或链接查询投稿信息、采集原始字幕或转写音频 | [采集 Bilibili 信息](collect-bilibili-info/SKILL.md) | 只查投稿信息时，返回来源信息即可。采集字幕时，登记并读回原稿，返回 `avatar_id`、`material_id` 和原稿路径。 |
-| 整理已采集的材料，或重新校对某一期 | [加工材料](process-material/SKILL.md) | 目前支持 Bilibili 字幕。用 `avatar_id` 和 `material_id` 定位本地原稿，生成加工稿，再通过 `get_processed_material` 读回核对。 |
+| 加工或按反馈局部修订 Bilibili 字幕 | [加工材料](process-material/SKILL.md) | 按任务选择常规加工或再加工，通过 `get_processed_material` 读回核对。 |
 | 按公司等场景整理已加工的字幕 | [数据集整理](organize-dataset/SKILL.md) | 每份场景稿的正文与对应加工稿逐字一致，公司归属完成定点验收。 |
 
 ## Skill 脚本的演进
@@ -40,7 +40,7 @@
 - **首次采集某位博主**时，先按来源账号核对登记。已有记录就沿用其 ID 和 slug；需要新建时，先执行“维护数字人”，再用登记结果采集投稿。
 - **采集并整理一期字幕**时，先执行“采集 Bilibili 信息”。原稿读回成功后，将返回的 `avatar_id` 和 `material_id` 原样传给“加工材料”。用户只要求采集时，交付原稿即完成。
 - **重新加工已有材料**时，直接执行“加工材料”，按资料索引中的 `raw_file` 读取原稿。若原稿缺失，报告对应的资料 ID 和路径；补齐后沿用同一资料 ID 继续加工。
-- **场景稿验收发现疑似公司名误识别**时，主代理按“加工材料”的局部校对规则核实，先修复并读回确认有误的加工稿，再由原子代理在“数据集整理”中局部重分。
+- **场景稿的 `其他内容` 疑似因公司名误识别而无法归类**时，主代理带原句和线索进入[再加工](process-material/references/reprocessing.md)。修复读回后按需更新公司档案，再由原子代理在“数据集整理”中局部重分。
 - **只查询已有资料**时，单博主任务用 `--avatar-id` 启动绑定该博主的只读 MCP。查询时填写 `avatar_id`、`platform` 和 `content_type`。用 `list_materials` 查询平铺目录，用 `list_series_materials` 查询指定系列并传入 `series_id`，用 `get_material` 加 `material_id` 读取一份字幕或图文。后续页沿用当前查询并传入上页的 `next_cursor`。字幕加工脚本仍可通过原工具 `get_processed_material` 验收。
 
 每个 B 站分 P 以 BV + CID 唯一定位，单 P 也有 CID。`material_id` 归属博主的渠道，目录按发布时间从新到旧、同一投稿内按 `page` 升序。原稿和加工稿保存在 `data/<slug>/bilibili/video_subtitle/materials/<BV>/<CID>/`。批次入口依据冻结的博主、UID、BV 和 CID 解析当前路径，历史清单仍可读回。
