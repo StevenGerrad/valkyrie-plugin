@@ -3,7 +3,12 @@ import argparse
 import json
 from pathlib import Path
 
+from pydantic import TypeAdapter
+
 from ingestion.bilibili.subtitle import read_part_cues
+from ingestion.entity.processed_material import SubtitleReviewIssue
+
+_REVIEW_ISSUES = TypeAdapter(list[SubtitleReviewIssue])
 
 
 def validate(srt: Path, processed: Path, bvid: str, cid: int, duration: float | None) -> int:
@@ -29,6 +34,9 @@ def validate(srt: Path, processed: Path, bvid: str, cid: int, duration: float | 
         index += 1
     if index != len(cues):
         raise ValueError("原段未全部覆盖")
+    issues = _REVIEW_ISSUES.validate_python(data.get("review_issues", []))
+    if any(issue.start_ms < cues[0][0] or issue.end_ms > cues[-1][1] for issue in issues):
+        raise ValueError("待审核事项越出原稿时间范围")
     return len(data["sections"])
 
 

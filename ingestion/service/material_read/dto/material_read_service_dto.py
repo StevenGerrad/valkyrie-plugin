@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from ingestion.entity.bilibili_part import BilibiliPartEntity, BilibiliPartFields
 from ingestion.entity.material import ArticleMaterial, MaterialContentType, MaterialEntry
 from ingestion.entity.platform import Platform
-from ingestion.entity.processed_material import SubtitleMaterial, SubtitleSegment
+from ingestion.entity.processed_material import SubtitleMaterial, SubtitleReviewIssue, SubtitleSegment
 
 type SeriesId = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,127}$")]
 type Cursor = Annotated[str, Field(min_length=1, max_length=512)]
@@ -82,6 +82,8 @@ class SubtitleMaterialDetail(_MaterialSourceDetail, frozen=True):
     segments: list[SubtitleSegment]
     #: 全文关键词。
     global_keywords: list[str]
+    #: 独立于正文的待审核事项。
+    review_issues: list[SubtitleReviewIssue] = Field(default_factory=list)
     #: Bilibili 字幕的分 P 信息。
     bilibili_part: BilibiliPartFields | None = None
 
@@ -95,6 +97,7 @@ class SubtitleMaterialDetail(_MaterialSourceDetail, frozen=True):
         return cls(material_id=entity.id, avatar_id=entity.author_id, platform=entity.platform,
                    source_key=entity.source_key, title=entity.title, source_url=entity.source_url,
                    published_at=entity.published_at, segments=entity.segments, global_keywords=entity.global_keywords,
+                   review_issues=entity.review_issues,
                    bilibili_part=entity.part if isinstance(entity, BilibiliPartEntity) else None)
 
 

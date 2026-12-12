@@ -43,6 +43,7 @@ class ProcessedMaterialMcpTest(unittest.IsolatedAsyncioTestCase):
                     target.write_text(json.dumps({
                         "bvid": bv, "cid": cid, "sections": [{"start_time": 1, "end_time": 2, "text": key}],
                         "global_keywords": ["test"],
+                        "review_issues": [{"start_ms": 1000, "end_ms": 2000, "types": ["numeric"], "note": "单位待核"}],
                     }), encoding="utf-8")
                 elif author == 2:
                     # 另一位博主的旧稿仅登记 BV，且渠道内可以复用相同数字 ID。
@@ -104,6 +105,10 @@ class ProcessedMaterialMcpTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(typed.is_error)
                 self.assertEqual(typed.structured_content["result"]["bilibili_part"]["cid"], 43835000854)
                 self.assertEqual(typed.structured_content["result"]["segments"], detail["processed_subtitle"]["segments"])
+                self.assertEqual(typed.structured_content["result"]["review_issues"], [
+                    {"start_ms": 1000, "end_ms": 2000, "types": ["numeric"], "note": "单位待核"},
+                ])
+                self.assertEqual(typed.structured_content["result"]["review_issues"], detail["processed_subtitle"]["review_issues"])
                 first = await client.call_tool("get_processed_material", {"avatar_id": 1, "material_id": 4})
                 self.assertEqual(first.structured_content["result"]["cid"], 43835000450)
                 self.assertEqual(first.structured_content["result"]["processed_subtitle"]["segments"][0]["text"], "BV4")

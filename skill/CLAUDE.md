@@ -11,7 +11,7 @@
 | 采集网页文章、帖子或指定合集 | [采集网页](collect-webpage/SKILL.md) | 按来源核对正文和图片，按任务要求交付 Markdown 或登记资料并读回。 |
 | 确认平台标记含义、转换正文或补回遗漏的格式 | [媒体渲染](render-media/SKILL.md) | 对照来源验证各标记的范围，保留正文和资源引用。 |
 | 根据 BV 号或链接查询投稿信息、采集原始字幕或转写音频 | [采集 Bilibili 信息](collect-bilibili-info/SKILL.md) | 只查投稿信息时，返回来源信息即可。采集字幕时，登记并读回原稿，返回 `avatar_id`、`material_id` 和原稿路径。 |
-| 加工或按反馈局部修订 Bilibili 字幕 | [加工材料](process-material/SKILL.md) | 按任务选择常规加工或再加工，通过 `get_processed_material` 读回核对。 |
+| 加工 Bilibili 字幕、按原稿区间重整或按反馈局部修订加工稿 | [加工材料](process-material/SKILL.md) | 按任务选择对应子流程，正式采用后通过 `get_processed_material` 读回核对。 |
 | 按公司等场景整理已加工的字幕 | [数据集整理](organize-dataset/SKILL.md) | 每份场景稿的正文与对应加工稿逐字一致，公司归属完成定点验收。 |
 
 ## Skill 脚本的演进

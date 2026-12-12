@@ -7,7 +7,9 @@ from pydantic import BaseModel, Field
 
 from ingestion.entity.bilibili_part import BilibiliPartEntity, BilibiliPartEntry
 from ingestion.entity.platform import Platform
-from ingestion.entity.processed_material import ProcessedMaterialEntity, ProcessedMaterialEntry, SubtitleSegment
+from ingestion.entity.processed_material import (
+    ProcessedMaterialEntity, ProcessedMaterialEntry, SubtitleReviewIssue, SubtitleSegment,
+)
 
 
 class ListProcessedMaterialParam(BaseModel, frozen=True):
@@ -85,6 +87,8 @@ class ProcessedSubtitleInfo(BaseModel):
     segments: list[SubtitleSegment]
     #: 全文关键词。
     global_keywords: list[str]
+    #: 独立于正文的待审核事项。
+    review_issues: list[SubtitleReviewIssue] = Field(default_factory=list)
 
 
 class ProcessedMaterialDetail(_BilibiliPartInfo):
@@ -132,6 +136,6 @@ class ProcessedMaterialDetail(_BilibiliPartInfo):
             source_key=entity.source_key, source_url=entity.source_url,
             published_at=entity.published_at, title=entity.title,
             processed_subtitle=ProcessedSubtitleInfo(
-                segments=entity.segments, global_keywords=entity.global_keywords,
+                segments=entity.segments, global_keywords=entity.global_keywords, review_issues=entity.review_issues,
             ),
         )

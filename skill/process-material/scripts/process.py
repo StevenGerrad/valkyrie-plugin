@@ -28,7 +28,8 @@ def assemble(item: dict, raw: Path, edits: dict) -> dict:
     if next_id != len(cues)+1:
         raise ValueError("尚有原段未校对")
     return dict(bvid=item["bvid"], cid=item["cid"], title=item["title"],
-                sections=sections, global_keywords=edits["global_keywords"])
+                sections=sections, global_keywords=edits["global_keywords"],
+                review_issues=edits.get("review_issues", []))
 
 
 def read_window(raw: Path, bounds: list[int] | None) -> tuple[list[list], list[dict]]:
@@ -116,7 +117,8 @@ async def verify(item: dict, material_id: int, obj: dict) -> None:
         subtitle = value.get("processed_subtitle") or {}
         expected = [dict(start_seconds=s["start_time"], end_seconds=s["end_time"], text=s["text"]) for s in obj["sections"]]
         if (reply.is_error or value.get("bvid") != item["bvid"] or value.get("cid") != item["cid"]
-                or subtitle.get("segments") != expected or subtitle.get("global_keywords") != obj["global_keywords"]):
+                or subtitle.get("segments") != expected or subtitle.get("global_keywords") != obj["global_keywords"]
+                or subtitle.get("review_issues", []) != obj.get("review_issues", [])):
             raise ValueError("MCP 读回与待验收版本不一致")
 
 

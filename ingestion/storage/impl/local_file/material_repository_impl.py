@@ -224,6 +224,7 @@ class LocalSubtitleMaterialRepository:
                 segments=[SubtitleSegment(start_seconds=s["start_time"], end_seconds=s["end_time"], text=s["text"])
                           for s in data["sections"]],
                 global_keywords=data.get("global_keywords", []),
+                review_issues=data.get("review_issues", []),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise OSError("加工资料格式损坏") from exc

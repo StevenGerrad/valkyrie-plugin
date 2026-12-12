@@ -12,7 +12,7 @@ from validate_processed import validate
 
 def apply_delta(draft: dict, delta: dict, size: int, *, submit: bool) -> None:
     """仅覆盖本次指定的原条目、段尾或关键词；允许把跨条的文字并到相邻条目。"""
-    allowed = {"changes", "ends", "global_keywords"} if submit else {"changes"}
+    allowed = {"changes", "ends", "global_keywords", "review_issues"} if submit else {"changes", "review_issues"}
     if not isinstance(delta, dict) or delta.keys() - allowed:
         raise ValueError("补丁包含未知字段或在校字阶段提交了段尾")
     changes = delta.get("changes", [])
@@ -27,7 +27,7 @@ def apply_delta(draft: dict, delta: dict, size: int, *, submit: bool) -> None:
             raise ValueError(f"原段号重复、越界或正文无效：{cue!r}")
         seen.add(cue)
         draft["changes"][str(cue)] = body
-    for key in ("ends", "global_keywords"):
+    for key in ("ends", "global_keywords", "review_issues"):
         if key in delta:
             draft[key] = delta[key]
 
@@ -85,7 +85,7 @@ def run(args) -> dict:
         if not 1 <= first <= end <= len(cues):
             raise ValueError("原段范围无效")
         return dict(seq=last["seq"], state=state, worker=current["worker"], role=current["role"],
-                    ends=draft.get("ends"), global_keywords=draft["global_keywords"],
+                    ends=draft.get("ends"), global_keywords=draft["global_keywords"], review_issues=draft.get("review_issues", []),
                     cues=[[i, draft["changes"].get(str(i), text)] for i, text in cues[first-1:end]])
     if args.previous != last["seq"]:
         raise ValueError(f"草稿已变化，请刷新，本期当前游标为 {last['seq']}")
@@ -123,7 +123,8 @@ def run(args) -> dict:
     if args.action == "edit":
         return append("draft_saved", **detail)
     try:
-        edits = dict(sections=sections(cues, draft), global_keywords=draft["global_keywords"])
+        edits = dict(sections=sections(cues, draft), global_keywords=draft["global_keywords"],
+                     review_issues=draft.get("review_issues", []))
         candidate = assemble(item, raw, edits)
         path = work / f"candidate-after-{last['seq']}.json"
         save(path, candidate)

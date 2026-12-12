@@ -17,4 +17,6 @@
 
 ## 候选稿交付
 
+已冻结清单的本地 SeACo 小批实验可运行 `PY -B skill/collect-bilibili-info/scripts/subtitle/reorganize_raw.py logs/vibe-coding/BATCH`。入口读取 `plan.json` 的 `max_chars` 和 `tasks`，每项含 `rank`、`raw`、`audio`、`duration`、`source_sha256` 及 BV/CID。使用项目并发配置和五秒语音分段上限，输出逐份候选稿、尝试记录、批次进度和 CPU 采样。自动文本覆盖检查使用旧新正文相似度和长度比例，需在报告中注明人工听校情况。
+
 小批测试将候选稿留在批次目录。整期候选全部通过验收后才可正式采用。正式替换前核对原稿版本并保存备份，协调同一资料已存在的加工稿、场景稿与原稿版本。现有 `--replace-raw-sha` 只支持原文与条数一致的时间码修复。再转写稿待正式提交入口支持后才入库。
