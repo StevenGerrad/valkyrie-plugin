@@ -25,7 +25,7 @@
 1. 平台字幕探测写批级 `caption_probe`，记录分 P 和可用、未提供或查询失败。音轨转写记录 `audio_started`、`audio_ready`、`raw_started`、`raw_ready`。外部字幕及原稿复用可直接走原稿阶段。`raw_ready` 记录来源。仅采原稿时以该事件及正式读回为完成条件。
 2. 原稿就绪后主代理登记 `dispatched`，写入稳定的 worker、可核实的 session_id、模型来源和用量基线。通知失败时先确认有没有开工。新加工按[整期校字与全局分段](../../process-material/references/processing.md#整期校字与全局分段)操作。开工后由原执行者恢复已有草稿，单纯重读、局部保存和通知重试均不增加修订轮次。
 3. 两遍加工由 proof.py 登记 `proof_started`（workflow 为 two_pass，role 为 initial、child_repair 或 main_repair）、`draft_saved`、`staged` 或 `proof_rejected`。每次写入绑定任务游标。实验草稿跟随事件保存；返修从最新有效草稿开始。每个子代理加工的分 P 只允许原执行者返修一次，再失败由主代理接手。repair 写明上一版本、原因和责任人；接手立即计入实验，最终验收单列。已交接的旧执行者停写。
-4. 主代理凭最新暂存摘要 commit，通过独立 MCP verify，查看段落端点抽查回执。已提交而读回中断只重试 verify。历史稿走 verify-reuse。已开工的旧格式稿仍可按旧版 prepare、stage、retry 收尾；新版的待修稿统一走 repair。已验收的新流程稿件如获准重新加工，另开批次保留原实验记录。
+4. 主代理核对段落端点与正文复核回执，凭最新暂存摘要 commit；需要正文复核时一并传入回执摘要，再通过独立 MCP verify。已提交而读回中断只重试 verify。历史稿走 verify-reuse。已开工的旧格式稿仍可按旧版 prepare、stage、retry 收尾；新版的待修稿统一走 repair。已验收的新流程稿件如获准重新加工，另开批次保留原实验记录。
 5. 用 summary 和 task 恢复，按摘要核对音频、切块、原稿或加工稿，只补缺阶段。索引在工作区写锁内分配 ID，恢复跨文件写入时只接受相同来源、相同版本的产物。
 
 ## 时间与用量

@@ -130,6 +130,7 @@ def main() -> None:
     parser.add_argument("action", choices=["prepare", "stage", "commit", "verify", "verify-reuse"])
     parser.add_argument("--cue-range", nargs=2, type=int, metavar=("FIRST", "LAST"), help="只读指定的连续原段")
     parser.add_argument("--staged-sha", help="提交前已审阅的暂存稿摘要")
+    parser.add_argument("--review-sha", help="校对前后对照已复核的回执摘要")
     parser.add_argument("--replace-sha", help="明确重做已存在加工稿时，传入原加工稿摘要")
     args = parser.parse_args()
     item = task_data(args.batch, args.task)
@@ -141,6 +142,8 @@ def main() -> None:
     target = workspace_path(directory, "processed.json")
     if args.cue_range and args.action != "prepare":
         parser.error("--cue-range 仅用于 prepare")
+    if args.review_sha and args.action != "commit":
+        parser.error("--review-sha 仅用于 commit")
     if args.action == "verify-reuse":
         detail = read_legacy(item, channel, raw, target, last)
         seq = record(args.batch, args.task, last["seq"], "verified", detail)
@@ -191,6 +194,13 @@ def main() -> None:
                     raise ValueError("加工稿未暂存或版本已变化")
                 if args.staged_sha and args.staged_sha != last["detail"]["processed_sha256"]:
                     raise ValueError("待提交稿与已审阅的版本不符")
+                review = last["detail"].get("transcript_review")
+                if review:
+                    review_path = work / review["file"]
+                    if digest(review_path) != review["sha256"]:
+                        raise ValueError("正文复核回执已变化")
+                    if review["count"] and args.review_sha != review["sha256"]:
+                        raise ValueError("请核对校对前后正文并传入该回执的 --review-sha")
                 if rec.get("processed_file") not in (None, rel):
                     raise ValueError("加工稿索引位置异常")
                 obj = read_json(staged)
@@ -201,6 +211,8 @@ def main() -> None:
                 rec.update(processed_file=rel, updated_at=now())
                 save(index_path, index)
                 kind, detail = "committed", dict(material_id=int(key), processed_sha256=digest(target))
+                if review:
+                    detail["transcript_review"] = review
                 if two_pass:
                     seq = record(args.batch, args.task, last["seq"], kind, detail)
                     print(json.dumps(dict(seq=seq, kind=kind, **detail)))

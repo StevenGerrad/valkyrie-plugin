@@ -1,6 +1,7 @@
 """整期校字、按段尾组装和一次返修的加工入口。"""
 import argparse
 import json
+import re
 from pathlib import Path
 
 from process import assemble, boundary_samples, read_window
@@ -10,11 +11,13 @@ from ingestion.storage.impl.local_file.workspace import subtitle_task_paths, wor
 from validate_processed import validate
 
 
-def apply_delta(draft: dict, delta: dict, size: int, *, submit: bool) -> None:
+def apply_delta(draft: dict, delta: dict, size: int, *, submit: bool, content_review: bool = False) -> None:
     """仅覆盖本次指定的原条目、段尾或关键词；允许把跨条的文字并到相邻条目。"""
     allowed = {"changes", "ends", "global_keywords", "review_issues"} if submit else {"changes", "review_issues"}
     if not isinstance(delta, dict) or delta.keys() - allowed:
         raise ValueError("补丁包含未知字段或在校字阶段提交了段尾")
+    if content_review and submit and "changes" in delta:
+        raise ValueError("先用 edit 保存校字和标点，再用 submit 提交段尾")
     changes = delta.get("changes", [])
     if not isinstance(changes, list):
         raise ValueError("changes 应为 [原段号, 正文] 的列表")
@@ -50,6 +53,33 @@ def sections(cues: list, draft: dict) -> list[dict]:
     return result
 
 
+def transcript_changes(cues: list, draft: dict) -> list[dict]:
+    """列出需要核对的字词变动，保留可能影响数值和代码的符号。
+
+    :param cues: 按原字幕编号排列的正文。
+    :param draft: 已保存的校对补丁。
+    :returns: 按原字幕编号排列的校对前后对照。
+    """
+    marks = r"[，。！？；：、…“”‘’「」『』;!?]"
+    punctuation = re.compile(rf"(?<![A-Za-z0-9]){marks}|{marks}(?![A-Za-z0-9])")
+    revisions = []
+    for cue, original in cues:
+        corrected = draft["changes"].get(str(cue), original)
+        before, after = punctuation.sub("", original), punctuation.sub("", corrected)
+        if before == after:
+            continue
+        if not after.strip():
+            kind = "removed"
+        elif len(after) < len(before):
+            kind = "shortened"
+        elif len(after) > len(before):
+            kind = "expanded"
+        else:
+            kind = "changed"
+        revisions.append(dict(cue=cue, kind=kind, original=original, corrected=corrected))
+    return revisions
+
+
 def run(args) -> dict:
     """从批次事件恢复草稿和责任人，每次写入都绑定上一个游标。"""
     item = task_data(args.batch, args.task)
@@ -75,11 +105,12 @@ def run(args) -> dict:
     if args.action == "start":
         if starts or state != "dispatched" or last["detail"].get("worker") != args.worker:
             raise ValueError("须使用本期派工登记的 worker 开始一次加工")
-        event = append("proof_started", workflow="two_pass", role="initial", worker=args.worker)
+        event = append("proof_started", workflow="two_pass", role="initial", worker=args.worker, content_review=True)
         return dict(**event, title=item["title"], cues=cues)
     if not starts:
         raise ValueError("该任务尚未开始两遍加工")
     current = starts[-1]
+    content_review = starts[0].get("content_review", False)
     if args.action == "view":
         first, end = args.cue_range or (1, len(cues))
         if not 1 <= first <= end <= len(cues):
@@ -111,7 +142,7 @@ def run(args) -> dict:
         detail["usage"] = read_json(args.usage_file)
     try:
         delta = read_json(args.patch) if args.patch else {}
-        apply_delta(draft, delta, len(cues), submit=args.action == "submit")
+        apply_delta(draft, delta, len(cues), submit=args.action == "submit", content_review=content_review)
     except ValueError as exc:
         if args.action == "submit":
             return append("proof_rejected", reason=str(exc), **detail)
@@ -126,12 +157,20 @@ def run(args) -> dict:
         edits = dict(sections=sections(cues, draft), global_keywords=draft["global_keywords"],
                      review_issues=draft.get("review_issues", []))
         candidate = assemble(item, raw, edits)
+        expected_text = "".join(draft["changes"].get(str(cue), text) for cue, text in cues)
+        if "".join(section["text"] for section in candidate["sections"]) != expected_text:
+            raise ValueError("加工段拼接与按原字幕编号排列的校对正文不一致")
         path = work / f"candidate-after-{last['seq']}.json"
         save(path, candidate)
         count = validate(raw, path, item["bvid"], item["cid"], item["duration_seconds"])
         detail["boundary_samples"] = boundary_samples(raw, candidate["sections"], draft["ends"])
     except (ValueError, TypeError, KeyError) as exc:
         return append("proof_rejected", reason=str(exc), **detail)
+    if content_review:
+        revisions = transcript_changes(cues, draft)
+        review = work / f"transcript-review-after-{last['seq']}.json"
+        save(review, dict(raw_sha256=ready["raw_sha256"], changes=revisions))
+        detail["transcript_review"] = dict(file=review.name, sha256=digest(review), count=len(revisions))
     path.replace(work / "processed.json")
     return append("staged", processed_segments=count, processed_sha256=digest(work / "processed.json"), **detail)
 
