@@ -20,6 +20,23 @@ from integration.converter.seaco import SeacoTranscriber
 from integration.converter.subtitle import stamp
 
 
+def report_directory(batch, item):
+    """使用分 P 的身份定位报告，兼容旧批次的序号目录。"""
+    return Path(batch)/str(item.get('task_id', item['rank']))
+
+
+def save_report(path, value):
+    """重试 Windows 上短暂占用报告文件导致的写入失败。"""
+    for attempt_number in range(6):
+        try:
+            save(path, value)
+            return
+        except PermissionError:
+            if attempt_number == 5:
+                raise
+            time.sleep(.05 * (attempt_number + 1))
+
+
 class IntervalTranscriber(SeacoTranscriber):
     """使用已在十份试验中验证的五秒语音分段上限。"""
 
@@ -76,7 +93,7 @@ def attempt(model, audio, original, threshold):
 
 def process(item, batch, settings, threshold):
     """处理一份原稿，正式原稿仅做版本核验。"""
-    target = Path(batch)/str(item['rank'])
+    target = report_directory(batch, item)
     target.mkdir(exist_ok=True)
     # 底层模型每段会输出术语表，将其留在批次日志中。
     with (target/'inference.log').open('a', encoding='utf-8') as log:
@@ -114,7 +131,7 @@ def process(item, batch, settings, threshold):
             report['results'].append(dict(cue=i+1, old_count=len(letters(row[2])), attempts=tries,
                                           state=final['state'], original_range=[left+1,right+1]))
             if len(report['results']) % 10 == 0:
-                save(target/'report.json', report)
+                save_report(target/'report.json', report)
         output = []
         cursor = 0
         while cursor < len(rows):
@@ -126,7 +143,7 @@ def process(item, batch, settings, threshold):
                 output.append(rows[cursor])
                 cursor += 1
         assert all(a[1] <= b[0] for a,b in zip(output, output[1:]))
-        candidate = target/'candidate.srt'
+        candidate = Path('.tmp')/Path(batch).name/f"{item['bvid']}-{item['cid']}"/'candidate.srt'
         atomic(candidate, ''.join(f'{i}\n{stamp(a/1000)} --> {stamp(b/1000)}\n{text}\n\n'
                                  for i,(a,b,text) in enumerate(output,1)).encode('utf-8'))
         assert read_rows(candidate, item['duration']) == output
@@ -135,7 +152,7 @@ def process(item, batch, settings, threshold):
                       target_count=sum(len(letters(r[2]))>threshold for r in rows),
                       remaining_count=sum(len(letters(r[2]))>threshold for r in output),
                       output_cues=len(output), source_unchanged=True)
-        save(target/'report.json', report)
+        save_report(target/'report.json', report)
         return {key:value for key,value in report.items() if key != 'results'}
 
 
@@ -189,33 +206,35 @@ def main():
                     value = future.result()
                     report['tasks'].append(value)
                     report['errors'] = [error for error in report['errors']
-                                        if error['rank'] != item['rank']]
+                                        if error.get('task_id', error['rank']) != item.get('task_id', item['rank'])]
                     print(f"完成 {len(report['tasks'])}/{len(plan['tasks'])}，第 {item['rank']} 期，残留 {value['remaining_count']}",flush=True)
                 except Exception as exc:
-                    report['errors'].append(dict(rank=item['rank'],error=repr(exc)))
-                save(metrics,report)
+                    report['errors'].append(dict(rank=item['rank'], task_id=item.get('task_id', item['rank']), error=repr(exc)))
+                save_report(metrics,report)
     finally:
         stop.set()
         monitor.join()
         report['finished_at'] = now()
         review = []
         for task in report['tasks']:
-            path = args.batch/str(task['rank'])/'report.json'
+            path = report_directory(args.batch, task)/'report.json'
             for result in read_json(path)['results']:
                 attempt_result = result['attempts'][-1]
                 if 'length_ratio' not in attempt_result:
                     continue
-                review.append(dict(rank=task['rank'], cue=result['cue'],
-                                   old_count=attempt_result['old_count'],
-                                   new_count=attempt_result['new_count'],
+                review.append(dict(rank=task['rank'], bvid=task['bvid'], cid=task['cid'], cue=result['cue'],
+                                   old_count=attempt_result.get('old_count', result['old_count']),
+                                   new_count=attempt_result.get('new_count', sum(attempt_result['counts'])),
+                                   window_ms=attempt_result['window_ms'],
                                    length_ratio=attempt_result['length_ratio'],
                                    similarity=attempt_result['similarity'],
-                                   review_flags=attempt_result['review_flags'],
+                                   review_flags=attempt_result.get('review_flags', []),
+                                   raw=task['raw'], report=path.as_posix(),
                                    candidate=task['candidate']))
         report['review_flag_count'] = sum(bool(item['review_flags']) for item in review)
         report['largest_length_ratios'] = sorted(review, key=lambda item:item['length_ratio'],
                                                  reverse=True)[:10]
-        save(metrics,report)
+        save_report(metrics,report)
 
 
 if __name__ == '__main__':
