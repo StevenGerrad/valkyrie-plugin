@@ -109,7 +109,8 @@ def process(item, batch, settings, threshold):
                     covered.update(range(left, right+1))
             report['results'].append(dict(cue=i+1, old_count=len(letters(row[2])), attempts=tries,
                                           state=final['state'], original_range=[left+1,right+1]))
-            save(target/'report.json', report)
+            if len(report['results']) % 10 == 0:
+                save(target/'report.json', report)
         output = []
         cursor = 0
         while cursor < len(rows):
@@ -183,6 +184,8 @@ def main():
                 try:
                     value = future.result()
                     report['tasks'].append(value)
+                    report['errors'] = [error for error in report['errors']
+                                        if error['rank'] != item['rank']]
                     print(f"完成 {len(report['tasks'])}/{len(plan['tasks'])}，第 {item['rank']} 期，残留 {value['remaining_count']}",flush=True)
                 except Exception as exc:
                     report['errors'].append(dict(rank=item['rank'],error=repr(exc)))

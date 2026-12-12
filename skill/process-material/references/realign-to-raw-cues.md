@@ -5,7 +5,7 @@
 ## 筛选
 
 1. 从 `data/avatar.json` 确认博主，在该博主的 `bilibili/material.json` 按 `subtitle` 类型定位。逐份核对加工稿与原稿的来源及登记路径，以 BV + CID 区分分 P。读不到有效原稿或加工稿的资料另列原因。
-2. 本轮以用户传入的正整数 `max_chars` 为阈值，省略时默认 `50`。单条字幕按 Unicode 字母和数字计数，标点、空白和时间码不计。只有每条原字幕的字数都严格小于 `max_chars` 的资料才纳入。任一条超出阈值的分 P 交由[原稿再整理](../../collect-bilibili-info/references/raw-reorganization.md)处理，最长条恰好等于阈值的单列。
+2. 本轮以用户传入的正整数 `max_chars` 为阈值，省略时默认 `50`。单条字幕按 Unicode 字母和数字计数，标点、空白和时间码不计。原稿每条字幕都不超过 `max_chars` 即可纳入，等于上限也计入。任一条超出阈值的分 P 交由[原稿再整理](../../collect-bilibili-info/references/raw-reorganization.md)处理。
 3. 只做统计时，交付扫描范围、实际阈值、满足条件的份数及按阈值排除或无法核验的份数。试跑优先选尚未逐条对齐且没有场景稿的分 P。
 
 ## 对齐与标点
