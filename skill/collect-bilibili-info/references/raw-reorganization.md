@@ -17,6 +17,8 @@
 
 ## 候选稿交付
 
-已冻结清单的本地 SeACo 小批实验可运行 `PY -B skill/collect-bilibili-info/scripts/subtitle/reorganize_raw.py logs/vibe-coding/BATCH`。入口读取 `plan.json` 的 `max_chars` 和 `tasks`，每项含 `rank`、`raw`、`audio`、`duration`、`source_sha256` 及 BV/CID。使用项目并发配置和五秒语音分段上限，输出逐份候选稿、尝试记录、批次进度、CPU 采样及人工复核提示。自动比较不能替代听音频核验，报告须注明人工听校情况。
+已冻结清单的本地 SeACo 批次可运行 `PY -B skill/collect-bilibili-info/scripts/subtitle/reorganize_raw.py logs/vibe-coding/BATCH`。入口读取 `plan.json` 的 `max_chars` 和 `tasks`，每项含 `rank`、`raw`、`audio`、`duration`、`source_sha256` 及 BV/CID。使用项目并发配置和五秒语音分段上限，输出逐份结果、尝试记录、批次进度、CPU 采样及人工复核提示。自动比较不能替代听音频核验，报告须注明人工听校情况。
 
-小批测试将候选稿留在批次目录。整期候选全部通过验收后才可正式采用。正式替换前核对原稿版本并保存备份，协调同一资料已存在的加工稿、场景稿与原稿版本。现有 `--replace-raw-sha` 只支持原文与条数一致的时间码修复。再转写稿待正式提交入口支持后才入库。
+新稿先写入项目根目录 `.tmp/<批次ID>/<BV>-<CID>/` 并验收。提交时在工作区写锁内重新核对 `raw.srt` 与渠道索引的原稿摘要，将原位置的历史 `raw.srt` 备份到该任务的 `.tmp/` 目录，再把新稿写回**原来的 `raw.srt` 路径**，更新同一资料的 `content_hash`，从正式路径和索引读回校验。保留历史备份供回退，批次日志只记路径、摘要和结果。同一 BV + CID 只允许一个写稿任务，其他并发任务使用各自的暂存目录。已有加工稿和场景稿要核对所依赖的原稿版本，后续加工从正式 `raw.srt` 读取新版。原稿再整理的完成条件是正式文件及索引读回成功。
+
+现有 `reorganize_raw.py` 只生成批次目录中的 `candidate.srt`，`collect.py --replace-raw-sha` 也只支持原文与条数一致的时间码修复。使用这两个入口时，须补齐支持正文与段数变化的正式提交能力并验证，再宣告此流程完成；既有候选稿须按上述规则迁入正式位置。用户明确只要求预览时可交付 `.tmp/` 中的稿件供查看。
