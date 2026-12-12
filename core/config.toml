@@ -8,6 +8,6 @@ access_retention_days = 30
 backend = "seaco"
 model = "~/.cache/valkyrie/models/speech_seaco_paraformer_large_asr_nat-zh-cn-16k-common-vocab8404-pytorch"
 # 同时转写的分 P 数，每个进程负责一个分 P。
-processes = 3
+processes = 4
 # 每个 SeACo 进程用于 CPU 推理的线程数。
 cpu_threads = 2
