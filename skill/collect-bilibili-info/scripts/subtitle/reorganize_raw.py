@@ -42,7 +42,7 @@ def read_rows(path, duration):
 
 
 def attempt(model, audio, original, threshold):
-    """转写一个连续区间，记录字数、时间及文本覆盖的自动检查。"""
+    """转写一个连续区间，验收时间与字数，并记录新旧文字差异。"""
     started = time.perf_counter()
     left, right = original[0][0], original[-1][1]
     result = dict(started_at=now(), window_ms=[left, right])
@@ -61,9 +61,13 @@ def attempt(model, audio, original, threshold):
             state = 'invalid_timeline'
         elif max(counts) >= threshold:
             state = 'length_limit'
-        elif min(counts) == 0 or score < .65 or not .70 <= ratio <= 1.35:
-            state = 'text_review'
-        result.update(state=state, segments=rows, counts=counts, similarity=score, length_ratio=ratio)
+        elif min(counts) == 0:
+            state = 'empty_text'
+        result.update(state=state, segments=rows, counts=counts, similarity=score, length_ratio=ratio,
+                      old_count=len(old), new_count=len(new),
+                      review_flags=[name for name, flagged in (
+                          ('length_ratio', not .70 <= ratio <= 1.35),
+                          ('similarity', score < .65)) if flagged])
     except Exception as exc:
         result.update(state='inference_error', error=f'{type(exc).__name__}: {exc}')
     result.update(seconds=time.perf_counter()-started, finished_at=now())
@@ -194,6 +198,23 @@ def main():
         stop.set()
         monitor.join()
         report['finished_at'] = now()
+        review = []
+        for task in report['tasks']:
+            path = args.batch/str(task['rank'])/'report.json'
+            for result in read_json(path)['results']:
+                attempt_result = result['attempts'][-1]
+                if 'length_ratio' not in attempt_result:
+                    continue
+                review.append(dict(rank=task['rank'], cue=result['cue'],
+                                   old_count=attempt_result['old_count'],
+                                   new_count=attempt_result['new_count'],
+                                   length_ratio=attempt_result['length_ratio'],
+                                   similarity=attempt_result['similarity'],
+                                   review_flags=attempt_result['review_flags'],
+                                   candidate=task['candidate']))
+        report['review_flag_count'] = sum(bool(item['review_flags']) for item in review)
+        report['largest_length_ratios'] = sorted(review, key=lambda item:item['length_ratio'],
+                                                 reverse=True)[:10]
         save(metrics,report)
 
 
