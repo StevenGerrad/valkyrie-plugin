@@ -1,6 +1,6 @@
 ---
 name: collect-bilibili-info
-description: 初始化、读取或手动刷新已登记 UP 主的 Bilibili 投稿与视频栏目目录，按 BV 查询合集、系列和小节归属，按投稿快照序号盘点原稿覆盖。支持按序号、BV 号或链接采集字幕、下载音频和首次转写 SRT，也可供加工材料 Skill 调用。
+description: 初始化、读取或手动刷新已登记 UP 主的 Bilibili 投稿与视频栏目目录，按 BV 查询合集、系列和小节归属，按投稿快照序号盘点原稿覆盖。支持采集字幕、保存音频、首次转写以及按字数阈值再整理本地原稿。
 ---
 
 # 采集 Bilibili 信息
@@ -13,6 +13,7 @@ description: 初始化、读取或手动刷新已登记 UP 主的 Bilibili 投�
 | 查询 BV 所属合集、小节或系列，维护自定义系列 | [视频合集与系列](references/collection.md) |
 | 盘点覆盖、按序号或 BV 采集字幕、继续中断的批次 | [字幕采集流程](references/collection-workflow.md) |
 | 从音轨首次转写，配置 CPU 模型、博主词表或分块缓存 | [本地音频首次转写](references/transcription.md) |
+| 按字数筛查已归档的原稿，重转写并细分过长的字幕项 | [原稿再整理](references/raw-reorganization.md) |
 | 汇总单 P、多 P 的原稿覆盖、耗时和正式文件 | [最终报告](references/report.md) |
 
 采集前核对 `avatar_id` 和 B 站 UID。字幕写入 `data/<slug>/bilibili/video_subtitle/materials/`，每个 BV + CID 独立登记到该博主的 `bilibili/material.json` 并读回原稿。采集批次遵循[批次状态协议](../vibe-coding-execution/references/batches.md)。用户同时要求整理字幕时，将该博主已就绪的原稿交给[加工材料](../process-material/SKILL.md)。
