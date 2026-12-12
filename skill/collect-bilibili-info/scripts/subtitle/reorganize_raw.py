@@ -5,6 +5,7 @@ import ctypes
 import hashlib
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -103,6 +104,15 @@ def process(item, batch, settings, threshold):
         raw_bytes = raw.read_bytes()
         assert hashlib.sha256(raw_bytes).hexdigest() == item['source_sha256']
         rows = read_rows(raw, item['duration'])
+        audio_end = None
+        if item.get('last_cue_end') == item['duration']:
+            # 已登记尾条有历史越界时，仅处理落在实际音轨内的旧区间。
+            audio_seconds = float(subprocess.check_output([
+                'ffprobe', '-v', 'error', '-show_entries', 'format=duration',
+                '-of', 'default=nw=1:nk=1', item['audio']], text=True))
+            if item['last_cue_end'] > audio_seconds + 1:
+                audio_end = round(audio_seconds * 1000)
+                item = dict(item, legacy_audio_end_ms=audio_end)
         model = IntervalTranscriber(Path(settings['model']).expanduser(), settings['cpu_threads'],
                                     Path('prompt/shi_shi_jiu_cai/transcription/glossary.txt'))
         report = dict(item, started_at=now(), pid=os.getpid(), results=[])
@@ -111,12 +121,19 @@ def process(item, batch, settings, threshold):
         for i, row in enumerate(rows):
             if len(letters(row[2])) <= threshold or i in covered:
                 continue
+            if audio_end is not None and row[1] > audio_end:
+                report['results'].append(dict(cue=i+1, old_count=len(letters(row[2])), attempts=[],
+                                              state='outside_audio', original_range=[i+1,i+1]))
+                continue
             first = attempt(model, Path(item['audio']), [row], threshold)
             tries = [first]
             left, right = i, i
             if first['state'] == 'length_limit':
                 left, right = max(0, i-1), min(len(rows)-1, i+1)
-                tries.append(attempt(model, Path(item['audio']), rows[left:right+1], threshold))
+                if audio_end is not None and rows[right][1] > audio_end:
+                    right = i
+                if left != right:
+                    tries.append(attempt(model, Path(item['audio']), rows[left:right+1], threshold))
             final = tries[-1]
             if final['state'] == 'accepted':
                 # 组合重试成功时撤销同范围内的旧候选，按原稿索引整体回填。
@@ -219,6 +236,8 @@ def main():
         for task in report['tasks']:
             path = report_directory(args.batch, task)/'report.json'
             for result in read_json(path)['results']:
+                if not result['attempts']:
+                    continue
                 attempt_result = result['attempts'][-1]
                 if 'length_ratio' not in attempt_result:
                     continue

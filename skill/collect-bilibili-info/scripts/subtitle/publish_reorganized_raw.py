@@ -1,6 +1,7 @@
 """将原稿再整理的已验收候选稿归档到正式路径，并备份历史原稿。"""
 import argparse
 import hashlib
+import re
 import sys
 from pathlib import Path
 
@@ -8,6 +9,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 from core.file import atomic, now, read_json, save
 from ingestion.bilibili.subtitle import read_part_cues
 from ingestion.storage.impl.local_file.workspace import write_lock
+
+
+def beyond_audio(path: Path, end_ms: int) -> list[tuple[int, int, str]]:
+    """读取触及音频末端以外的原字幕，忽略重新编号。"""
+    spans = read_part_cues(path)
+    blocks = re.split(r'\n\s*\n', path.read_text(encoding='utf-8-sig').strip())
+    return [(start, end, block.split('\n', 2)[2])
+            for (start, end), block in zip(spans, blocks, strict=True) if end > end_ms]
 
 
 def digest(content: bytes) -> str:
@@ -51,6 +60,10 @@ def publish(task: dict, channel: Path, temporary: Path, index_path: Path) -> dic
         current_bytes = raw.read_bytes()
         current_sha = digest(current_bytes)
         indexed_sha = row.get('content_hash')
+        if (audio_end := task.get('legacy_audio_end_ms')) is not None:
+            reference = backup if backup.is_file() else raw
+            if beyond_audio(candidate, audio_end) != beyond_audio(reference, audio_end):
+                raise ValueError('历史越界字幕正文或时间码发生变化')
         if current_sha == new_sha:
             if indexed_sha not in (None, current_sha, task['source_sha256']):
                 raise ValueError('索引摘要与已更新原稿冲突')
