@@ -17,3 +17,9 @@ description: 初始化、读取或手动刷新已登记 UP 主的 Bilibili 投�
 | 汇总单 P、多 P 的原稿覆盖、耗时和正式文件 | [最终报告](references/report.md) |
 
 采集前核对 `avatar_id` 和 B 站 UID。字幕写入 `data/<slug>/bilibili/video_subtitle/materials/`，每个 BV + CID 独立登记到该博主的 `bilibili/material.json` 并读回原稿。采集批次遵循[批次状态协议](../vibe-coding-execution/references/batches.md)。用户同时要求整理字幕时，将该博主已就绪的原稿交给[加工材料](../process-material/SKILL.md)。
+
+## 本地模型任务的 CPU 监测
+
+本 Skill 中每个运行本地模型的流程都监测本机整体 CPU 使用率，包括首次转写、区间再整理和整期重转写。由批次统一采样，从首个本地模型任务启动前开始，默认每 5 秒采样一次，直至最后一个本地模型任务结束。Windows 可读取系统性能计数器的处理器 `_Total` 利用率。
+
+将带时间戳的样本追加到批次目录的 `cpu-usage.csv`。批次结束后，汇报采样区间、平均和峰值 CPU 使用率，附采样文件链接，并列出配置的进程上限、每进程线程数和实际转写并发峰值。
