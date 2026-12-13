@@ -3,6 +3,7 @@ import argparse
 import csv
 import ctypes
 import hashlib
+import math
 import os
 import re
 import subprocess
@@ -50,8 +51,25 @@ class IntervalTranscriber(SeacoTranscriber):
 
 
 def letters(text):
-    """提取用于计数和覆盖对照的字母数字。"""
+    """提取用于原文覆盖率和相似度对照的字母数字。"""
     return ''.join(c for c in text.casefold() if c.isalnum())
+
+
+ENGLISH_SPAN = re.compile(r"""[A-Za-z][A-Za-z \t.,:;!?'"()/’“”–—\-]*""")
+
+
+def equivalent_chars(text: str, english_char_weight: float = 4) -> float:
+    """按英文段折算单条字幕的等效字数，保留小数。
+
+    :param text: 字幕正文，不含序号和时间码。
+    :param english_char_weight: 折算为一个字的英文字符数。
+    :returns: 中文等非英文字母及数字计全重，英文段含内部空格和标点。
+    """
+    if not math.isfinite(english_char_weight) or english_char_weight <= 0:
+        raise ValueError('英文折算除数必须为有限正数')
+    full = sum(ch.isalnum() and not (ch.isascii() and ch.isalpha()) for ch in text)
+    english = sum(len(m.group().rstrip(' \t')) for m in ENGLISH_SPAN.finditer(text))
+    return full + english / english_char_weight
 
 
 def read_rows(path, duration):
@@ -61,7 +79,7 @@ def read_rows(path, duration):
     return [[a, b, block.split('\n', 2)[2]] for (a, b), block in zip(spans, blocks, strict=True)]
 
 
-def attempt(model, audio, original, threshold, window_ms=180_000):
+def attempt(model, audio, original, threshold, window_ms=180_000, english_char_weight=4):
     """转写一个连续区间，验收时间与字数，并记录新旧文字差异。"""
     started = time.perf_counter()
     left, right = original[0][0], original[-1][1]
@@ -77,7 +95,7 @@ def attempt(model, audio, original, threshold, window_ms=180_000):
             segments = model.transcribe_chunk(audio, start/1000, end/1000)
             inference_seconds += time.perf_counter() - before_inference
             rows.extend([round(s.start*1000), round(s.end*1000), s.text] for s in segments)
-        counts = [len(letters(s[2])) for s in rows]
+        counts = [equivalent_chars(s[2], english_char_weight) for s in rows]
         old = letters(''.join(s[2] for s in original))
         new = letters(''.join(s[2] for s in rows))
         # 长窗口会放大逐字比较的开销，保留字数比例并使用长文本匹配启发式。
@@ -88,7 +106,7 @@ def attempt(model, audio, original, threshold, window_ms=180_000):
             state = 'empty'
         elif any(a < left or b > right or a >= b for a,b,_ in rows) or any(a[1] > b[0] for a,b in zip(rows, rows[1:])):
             state = 'invalid_timeline'
-        elif max(counts) >= threshold:
+        elif max(counts) > threshold:
             state = 'length_limit'
         elif min(counts) == 0:
             state = 'empty_text'
@@ -115,10 +133,10 @@ def merge_ranges(ranges):
     return merged
 
 
-def process_windows(rows, model, audio, threshold, audio_end, report):
+def process_windows(rows, model, audio, threshold, audio_end, report, english_char_weight=4):
     """按连续命中项切窗，局部重试后回填完整原字幕范围。"""
     scan_started = time.perf_counter()
-    counts = [len(letters(row[2])) for row in rows]
+    counts = [equivalent_chars(row[2], english_char_weight) for row in rows]
     starts, ends = zip(*[row[:2] for row in rows])
     usable = len(rows) if audio_end is None else bisect_right(ends, audio_end)
     runs = [list(group) for key, group in groupby(range(usable), lambda i: counts[i] > threshold) if key]
@@ -131,7 +149,7 @@ def process_windows(rows, model, audio, threshold, audio_end, report):
 
     def transcribe(left, right, phase):
         """转写索引范围，并记录实际读取的音频窗口。"""
-        result = attempt(model, audio, rows[left:right], threshold)
+        result = attempt(model, audio, rows[left:right], threshold, english_char_weight=english_char_weight)
         report['results'].append(dict(cue=left+1, original_range=[left+1, right],
                                       old_count=sum(counts[left:right]), phase=phase,
                                       attempts=[result], state=result['state']))
@@ -147,7 +165,7 @@ def process_windows(rows, model, audio, threshold, audio_end, report):
             if result['state'] in ('accepted', 'length_limit'):
                 output.extend(result['segments'])
                 suspect.extend((a, b) for (a, b, _), count in zip(result['segments'], result['counts'])
-                               if count >= threshold)
+                               if count > threshold)
             else:
                 output.extend(rows[left:right])
             left = right
@@ -197,7 +215,7 @@ def process_windows(rows, model, audio, threshold, audio_end, report):
     return output
 
 
-def process(item, batch, settings, threshold):
+def process(item, batch, settings, threshold, english_char_weight=4):
     """处理一份原稿，正式原稿仅做版本核验。"""
     started = time.perf_counter()
     target = report_directory(batch, item)
@@ -223,7 +241,8 @@ def process(item, batch, settings, threshold):
         report = dict(item, started_at=now(), pid=os.getpid(), results=[])
         if audio_end is not None:
             report['legacy_audio_end_ms'] = audio_end
-        output = process_windows(rows, model, Path(item['audio']), threshold, audio_end, report)
+        report.update(english_char_weight=english_char_weight, max_chars=threshold)
+        output = process_windows(rows, model, Path(item['audio']), threshold, audio_end, report, english_char_weight)
         attempts = [entry['attempts'][0] for entry in report['results']]
         cuts = [cut for result in attempts for cut in result['cuts']]
         report.update(window_count=len(cuts), audio_seconds=sum(b-a for a,b in cuts)/1000,
@@ -237,7 +256,7 @@ def process(item, batch, settings, threshold):
         assert read_rows(candidate, item['duration']) == output
         assert raw.read_bytes() == raw_bytes
         report.update(finished_at=now(), candidate=candidate.as_posix(),
-                      remaining_count=sum(len(letters(r[2]))>threshold for r in output),
+                      remaining_count=sum(equivalent_chars(r[2], english_char_weight) > threshold for r in output),
                       output_cues=len(output), source_unchanged=True)
         save_report(target/'report.json', report)
         return {key:value for key,value in report.items() if key != 'results'}
@@ -274,10 +293,16 @@ def main():
     parser.add_argument('batch', type=Path)
     args = parser.parse_args()
     plan = read_json(args.batch/'plan.json')
+    weight = plan.get('english_char_weight', 4)
+    if not math.isfinite(weight) or weight <= 0:
+        parser.error('english_char_weight 必须为有限正数')
     settings = tomllib.loads(Path('core/config.toml').read_text(encoding='utf-8'))['asr']
     metrics = args.batch/'metrics.json'
     report = read_json(metrics) if metrics.is_file() else dict(started_at=now(), settings=settings,
                                                                 max_chars=plan['max_chars'], tasks=[], errors=[])
+    if report['tasks'] and (report.get('english_char_weight') != weight or report['max_chars'] != plan['max_chars']):
+        parser.error('已有结果的计数规则不同，请使用新批次目录')
+    report.update(english_char_weight=weight, max_chars=plan['max_chars'])
     completed = {(item['bvid'], str(item['cid'])) for item in report['tasks']}
     pending = [item for item in plan['tasks'] if (item['bvid'], str(item['cid'])) not in completed]
     report.pop('finished_at', None)
@@ -286,7 +311,7 @@ def main():
     monitor.start()
     try:
         with ProcessPoolExecutor(max_workers=settings['processes']) as pool:
-            futures = {pool.submit(process,item,str(args.batch),settings,plan['max_chars']):item for item in pending}
+            futures = {pool.submit(process,item,str(args.batch),settings,plan['max_chars'],weight):item for item in pending}
             for future in as_completed(futures):
                 item = futures[future]
                 try:
