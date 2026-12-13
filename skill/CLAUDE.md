@@ -12,7 +12,8 @@
 | 确认平台标记含义、转换正文或补回遗漏的格式 | [媒体渲染](render-media/SKILL.md) | 对照来源验证各标记的范围，保留正文和资源引用。 |
 | 根据 BV 号或链接查询投稿信息、采集原始字幕或转写音频 | [采集 Bilibili 信息](collect-bilibili-info/SKILL.md) | 只查投稿信息时，返回来源信息即可。采集字幕时，登记并读回原稿，返回 `avatar_id`、`material_id` 和原稿路径。 |
 | 加工 Bilibili 字幕、按原稿区间重整或按反馈局部修订加工稿 | [加工材料](process-material/SKILL.md) | 按任务选择对应子流程，正式采用后通过 `get_processed_material` 读回核对。 |
-| 按公司等场景整理已加工的字幕或迁移旧场景稿 | [数据集整理](organize-dataset/SKILL.md) | 逐块按视频起止时间读回，正文与覆盖的加工段逐字一致，公司归属完成定点验收。 |
+| 按公司等场景整理已加工的字幕或迁移旧场景稿 | [场景稿整理](organize-dataset/references/scenario.md) | 逐块按视频起止时间读回，正文与覆盖的加工段逐字一致，公司归属完成定点验收。 |
+| 从用户指定的带时间场景稿制作判断题与评分点 | [判断数据集制作](organize-dataset/references/dataset.md) | 同一分 P 的 `dataset.json` 正式读回，逐题核对题面、作者判断、评分点与场景稿区间。 |
 
 ## Skill 脚本的演进
 
