@@ -8,7 +8,9 @@ from pathlib import Path
 
 from core.execution.batch import folder, history, initialize, manifest, record, task_data
 from core.file import digest, read_json, save
-from ingestion.bilibili.subtitle import read_part_cues
+from ingestion.bilibili.subtitle import (
+    DEFAULT_ENGLISH_CHAR_WEIGHT, equivalent_chars, read_part_cues, read_part_rows,
+)
 from ingestion.storage.impl.local_file.workspace import (
     bilibili_directory, read_material_index, video_part_directory, workspace_path, write_lock,
 )
@@ -81,7 +83,8 @@ def normalized(text: str) -> str:
 
 def prepare(batch: str, avatar_id: int, ids: list[str], max_chars: int,
             preview: bool, allow_new: bool, min_failure_limit: int = 10,
-            failure_ratio: Decimal = Decimal("0.10")) -> None:
+            failure_ratio: Decimal = Decimal("0.10"),
+            english_char_weight: float = DEFAULT_ENGLISH_CHAR_WEIGHT) -> None:
     """冻结显式选中的资料，生成可读的编号字幕。
 
     :param batch: 新批次 ID。
@@ -92,6 +95,7 @@ def prepare(batch: str, avatar_id: int, ids: list[str], max_chars: int,
     :param allow_new: 是否允许新建尚无加工稿的资料。
     :param min_failure_limit: 停批数量下限。
     :param failure_ratio: 按冻结任务数计算的停批比例。
+    :param english_char_weight: 英文段字符数折算除数，与原稿整理一致。
     """
     folder(batch)
     if max_chars < 1 or len(ids) != len(set(ids)):
@@ -112,11 +116,15 @@ def prepare(batch: str, avatar_id: int, ids: list[str], max_chars: int,
             raise ValueError(f"资料 {mid} 尚无加工稿")
         _, raw, target, _ = task_files(item)
         raw_sha = digest(raw)
-        cues = read_part_cues(raw, item["duration"])
-        texts = cue_texts(raw)
-        peak = max(len(normalized(text)) for text in texts)
-        if peak > max_chars or len(cues) != len(texts) or digest(raw) != raw_sha:
-            raise ValueError(f"资料 {mid} 的原稿超限、结构异常或已变化")
+        cues = read_part_rows(raw, item["duration"])
+        if digest(raw) != raw_sha:
+            raise ValueError(f"资料 {mid} 的正式原稿已变化")
+        counts = [equivalent_chars(text, english_char_weight) for _, _, text in cues]
+        peak = max(counts)
+        if peak > max_chars:
+            raise ValueError(f"资料 {mid} 第 {counts.index(peak)+1} 条等效字数 {peak} 超过上限 {max_chars}")
+        # 与采集端按原始换行计数，生成单行编号清单时才合并行。
+        texts = [" ".join(text.splitlines()).strip() for _, _, text in cues]
         item.update(raw=raw.relative_to(Path.cwd()).as_posix(), raw_sha=raw_sha,
                     target=target.relative_to(Path.cwd()).as_posix(), cue_count=len(cues), max_chars=peak)
         excerpts[mid] = "\n".join(f"{i:04d}\t{text}" for i, text in enumerate(texts, 1)) + "\n"
@@ -124,7 +132,7 @@ def prepare(batch: str, avatar_id: int, ids: list[str], max_chars: int,
     if len({(t["bvid"], t["cid"]) for t in tasks}) != len(tasks):
         raise ValueError("同一分 P 只能出现一次")
     plan = dict(workflow=WORKFLOW, avatar_id=avatar_id, max_chars=max_chars, preview=preview,
-                glossary=glossary.as_posix(), glossary_sha=digest(glossary) if glossary.is_file() else None,
+                english_char_weight=english_char_weight, glossary=glossary.as_posix(), glossary_sha=digest(glossary) if glossary.is_file() else None,
                 min_failure_limit=min_failure_limit, failure_ratio=str(failure_ratio),
                 failure_limit=failure_limit(len(tasks), min_failure_limit, failure_ratio), tasks=tasks)
     initialize(batch, plan)
@@ -369,6 +377,8 @@ def main() -> None:
     init = commands.add_parser("prepare")
     init.add_argument("--avatar-id", type=int, required=True)
     init.add_argument("--max-chars", type=int, default=50)
+    init.add_argument("--english-char-weight", type=float, default=DEFAULT_ENGLISH_CHAR_WEIGHT,
+                      help="英文段等效字数除数，默认 4，必须为有限正数")
     init.add_argument("--min-failure-limit", type=int, default=10)
     init.add_argument("--failure-ratio", type=Decimal, default=Decimal("0.10"))
     init.add_argument("--preview", action="store_true")
@@ -387,7 +397,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.action == "prepare":
         prepare(args.batch, args.avatar_id, args.ids, args.max_chars, args.preview, args.allow_new,
-                args.min_failure_limit, args.failure_ratio)
+                args.min_failure_limit, args.failure_ratio, args.english_char_weight)
         return
     if manifest(args.batch).get("workflow") != WORKFLOW:
         parser.error("本命令只适用于新区间重整批次")

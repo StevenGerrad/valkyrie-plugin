@@ -5,8 +5,8 @@
 ## 筛选
 
 1. 从 `data/avatar.json` 确认博主，在该博主的 `bilibili/material.json` 按 `subtitle` 类型定位。以 BV + CID 区分分 P，只读取索引 `raw_file` 指向的正式 SRT。缺少有效正式原稿时列明原因，原稿候选由采集流程归档。本流程不迁移、重切或重转写原稿。
-2. 本轮以用户传入的正整数 `max_chars` 为阈值，省略时默认 `50`。单条字幕按 Unicode 字母和数字计数，标点、空白和时间码不计。原稿每条字幕都不超过 `max_chars` 即可纳入，等于上限也计入。任一条超出阈值的分 P 交由[原稿再整理](../../collect-bilibili-info/references/raw-reorganization.md)处理。
-3. 只做统计时，报告扫描范围、实际阈值、满足条件的份数及排除或无法核验的份数。重整已有稿时按用户选定范围冻结任务清单。按发布时间补齐时从早到晚、同一 BV 按分 P 升序，勿用资料 ID 推断时间。没有旧稿时跳过两次旧稿参考。只有用户范围包含无加工稿的资料，才按本流程新建正式加工稿。
+2. 本轮以用户传入的正整数 `max_chars` 为阈值，省略时默认 `50`。盘点和冻结均使用[公共字幕模块](../../../ingestion/bilibili/subtitle.py)的 `read_part_rows` 与 `equivalent_chars`，与原稿整理共用口径。汉字、其他非英文字母及数字逐字符计，英文段含内部空格和英文标点，去掉末尾空白后除以 `english_char_weight`（默认 4，须为有限正数）。编号、时间码和中文标点不计。按原始换行计数，保留小数直接比较，50 通过，50.25 超限。原稿每条字幕都不超过 `max_chars` 即可纳入，等于上限也计入。任一条超出阈值的分 P 交由[原稿再整理](../../collect-bilibili-info/references/raw-reorganization.md)处理。
+3. 只做统计时，报告扫描范围、实际阈值、英文除数、满足条件的份数及排除或无法核验的份数。重整已有稿时按用户选定范围冻结任务清单。按发布时间补齐时从早到晚、同一 BV 按分 P 升序，勿用资料 ID 推断时间。没有旧稿时跳过两次旧稿参考。只有用户范围包含无加工稿的资料，才按本流程新建正式加工稿。
 
 ## 子代理加工
 
@@ -29,7 +29,7 @@
 
 | 操作 | 命令 |
 | --- | --- |
-| 冻结选中的正式资料 | `R BATCH prepare --avatar-id ID MATERIAL_ID ...`。可传 `--max-chars N`、`--min-failure-limit N`、`--failure-ratio 0.10`；只有授权新建时传 `--allow-new`，仅交候选时传 `--preview`。 |
+| 冻结选中的正式资料 | `R BATCH prepare --avatar-id ID MATERIAL_ID ...`。可传 `--max-chars N`、`--english-char-weight 4`、`--min-failure-limit N`、`--failure-ratio 0.10`；只有授权新建时传 `--allow-new`，仅交候选时传 `--preview`。 |
 | 启动归档 | 按正式写回授权启动一次 `R BATCH archive`，处理就绪候选，直至收尾或停批。 |
 | 派工 | `R BATCH dispatch MATERIAL_ID --worker WORKER`。每个子代理一次领一份。 |
 | 候选检查及交回 | 读任务清单与 `.tmp/<批次ID>/<资料ID>/cues.txt`，在同目录写 `edits.json`。以 `R BATCH check MATERIAL_ID --worker WORKER` 检查，再将 `check` 换为 `stage` 正式交回。 |
@@ -58,7 +58,11 @@
 3. **登记场景待同步。** 若已有 `chunk_by_scenario.json`，在结果中标记对应资料待同步，附当前正式加工稿的路径和摘要。后续由[场景稿整理](../../organize-dataset/references/scenario.md#迁移旧稿和同步修订)处理。
 4. **交付或停批总结。** 报告首次通过、返修后通过、终止失败和中止的数量，给出已完成稿的正式链接及可用的旧稿备份链接。失败项列 BV + CID、首次问题、返修结果及最终原因，标明是否已经写回。单独统计交回到开始归档的等待及归档、读回耗时。停批时说明触发条件，交人工判断。
 
+批次清单保存 `max_chars` 上限和 `english_char_weight` 除数，任务的 `max_chars` 记录该稿峰值。历史清单未记录除数时沿用原选期，不重新筛选。
+
 ## 非阻断的一致率
+
+英文折算仅用于原稿准入。LCS、正文长度比和相邻重复检测仍按实际字母与数字比较。
 
 [分析模块](../scripts/alignment_analysis.py)使用 RapidFuzz。自查只提示，交回与归档不等待分数。无论分数多低、缩略或疑似漂移多严重、分析依赖缺失或计算报错，都不因这些信号暂停、退回、要求主代理复核、计失败或停批。错误记入 `metrics_error`。正文疑点另按 `review_issues` 处理，不把统计提示写入正文。
 

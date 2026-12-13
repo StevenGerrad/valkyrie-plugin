@@ -42,6 +42,8 @@ def compare(a: str, b: str) -> dict:
 
 def locations(a: list[str], b: list[str], start: int, end: int, center: int) -> Counter:
     """从局部 LCS 路径取新稿中心条的来源。重复片段优先归给最近的完整匹配。"""
+    if not b[center]:  # 纯标点归一化后无字符可追踪，原稿缺字仍由 compare 统计。
+        return Counter()
     if a[center] == b[center]:
         return Counter({0: len(b[center])})
     raw = "".join(a[start:end])

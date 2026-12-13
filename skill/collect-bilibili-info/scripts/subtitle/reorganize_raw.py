@@ -5,7 +5,6 @@ import ctypes
 import hashlib
 import math
 import os
-import re
 import subprocess
 import sys
 import threading
@@ -19,7 +18,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 from core.file import atomic, now, read_json, save
-from ingestion.bilibili.subtitle import read_part_cues
+from ingestion.bilibili.subtitle import (
+    DEFAULT_ENGLISH_CHAR_WEIGHT, equivalent_chars, read_part_rows as read_rows,
+)
 from integration.converter.seaco import SeacoTranscriber
 from integration.converter.subtitle import stamp
 
@@ -55,31 +56,7 @@ def letters(text):
     return ''.join(c for c in text.casefold() if c.isalnum())
 
 
-ENGLISH_SPAN = re.compile(r"""[A-Za-z][A-Za-z \t.,:;!?'"()/’“”–—\-]*""")
-
-
-def equivalent_chars(text: str, english_char_weight: float = 4) -> float:
-    """按英文段折算单条字幕的等效字数，保留小数。
-
-    :param text: 字幕正文，不含序号和时间码。
-    :param english_char_weight: 折算为一个字的英文字符数。
-    :returns: 中文等非英文字母及数字计全重，英文段含内部空格和标点。
-    """
-    if not math.isfinite(english_char_weight) or english_char_weight <= 0:
-        raise ValueError('英文折算除数必须为有限正数')
-    full = sum(ch.isalnum() and not (ch.isascii() and ch.isalpha()) for ch in text)
-    english = sum(len(m.group().rstrip(' \t')) for m in ENGLISH_SPAN.finditer(text))
-    return full + english / english_char_weight
-
-
-def read_rows(path, duration):
-    """校验并读取原字幕正文和时间边界。"""
-    spans = read_part_cues(path, duration)
-    blocks = re.split(r'\n\s*\n', path.read_text(encoding='utf-8-sig').strip())
-    return [[a, b, block.split('\n', 2)[2]] for (a, b), block in zip(spans, blocks, strict=True)]
-
-
-def attempt(model, audio, original, threshold, window_ms=180_000, english_char_weight=4):
+def attempt(model, audio, original, threshold, window_ms=180_000, english_char_weight=DEFAULT_ENGLISH_CHAR_WEIGHT):
     """转写一个连续区间，验收时间与字数，并记录新旧文字差异。"""
     started = time.perf_counter()
     left, right = original[0][0], original[-1][1]
@@ -133,7 +110,7 @@ def merge_ranges(ranges):
     return merged
 
 
-def process_windows(rows, model, audio, threshold, audio_end, report, english_char_weight=4):
+def process_windows(rows, model, audio, threshold, audio_end, report, english_char_weight=DEFAULT_ENGLISH_CHAR_WEIGHT):
     """按连续命中项切窗，局部重试后回填完整原字幕范围。"""
     scan_started = time.perf_counter()
     counts = [equivalent_chars(row[2], english_char_weight) for row in rows]
@@ -215,7 +192,7 @@ def process_windows(rows, model, audio, threshold, audio_end, report, english_ch
     return output
 
 
-def process(item, batch, settings, threshold, english_char_weight=4):
+def process(item, batch, settings, threshold, english_char_weight=DEFAULT_ENGLISH_CHAR_WEIGHT):
     """处理一份原稿，正式原稿仅做版本核验。"""
     started = time.perf_counter()
     target = report_directory(batch, item)
@@ -293,7 +270,7 @@ def main():
     parser.add_argument('batch', type=Path)
     args = parser.parse_args()
     plan = read_json(args.batch/'plan.json')
-    weight = plan.get('english_char_weight', 4)
+    weight = plan.get('english_char_weight', DEFAULT_ENGLISH_CHAR_WEIGHT)
     if not math.isfinite(weight) or weight <= 0:
         parser.error('english_char_weight 必须为有限正数')
     settings = tomllib.loads(Path('core/config.toml').read_text(encoding='utf-8'))['asr']
