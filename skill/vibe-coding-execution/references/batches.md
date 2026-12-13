@@ -13,7 +13,7 @@
 
 | 目的 | 命令与约定 |
 |---|---|
-| 开批确认容量 | 运行 [capacity.py](../scripts/capacity.py)。宿主明确公开含主代理的总席位才传 `--host-total N`；有已加载的项目配置时传 `--layer PATH`。来源不可见填未知。把配置上限、宿主上限、模型选择、下载和转写并发写入批级事件。|
+| 开批确认容量 | 按当前宿主子流程核对容量（Codex 运行 [capacity.py](../scripts/capacity.py)，宿主明确公开含主代理的总席位才传 `--host-total N`，有已加载的项目配置时传 `--layer PATH`；Antigravity 无本地席位配置，按[Antigravity 子流程](antigravity.md#容量与并发治理)登记默认上限）。来源不可见填未知。把配置上限、宿主上限、模型选择、下载和转写并发写入批级事件。|
 | 看摘要与新增事件 | `PY -B B BATCH summary` 返回各阶段计数和最新游标。`PY -B B BATCH events --since CURSOR` 仅返回游标后的事件，首次从 0 开始。收到阶段完成通知再读取，避免轮询切块目录。|
 | 查看自己的任务 | `PY -B B BATCH task TASK` 返回单项输入和事件；raw_ready 含 material_id、原稿摘要、段数。|
 | 派工或登记异常 | `PY -B B BATCH event TASK PREVIOUS KIND --detail-file FILE`。PREVIOUS 是**该任务**的上一事件序号，首次为 0。程序记录 UTC 时刻，在数据库事务中比较前置版本；冲突时重新读取。detail 是短 JSON，放在批次目录。|
@@ -39,6 +39,6 @@
 - 音轨获取取 `audio_started → audio_ready`，等待转写取 `audio_ready → raw_started`，转写并入库取 `raw_started → raw_ready` 中实际转写的任务。采集总耗时从第一次实际采集开始到原稿读回。标记复用和外部字幕导入。
 - 等待校对取 `raw_ready → 首次 proof_started`，首次校对到第一次交回（`staged` 或 `proof_rejected`），含返工的校对到最终 `staged`，暂存后的验收取最终 `staged → verified`，加工总耗时取首次校对到最终读回。中断或返工的经过时间保留，缺少事件的区间标未知。
 - 阶段汇总给出样本数、中位数、P90 和首项开始至末项结束的时间。阶段可以重叠，整批耗时按实际起止时刻计算。用最后一份新原稿就绪时尚未最终核对的数量及后续耗时识别交付瓶颈。实际并发按不同执行者的重叠工作区间统计。
-- 用量优先宿主 usage，否则按一次派工或返工的起止快照取差，随 `staged` 或该次失败、重试事件记 `usage.scope: "attempt"`。同一尝试只记一处，重试可累加已明确归属的尝试。缓存输入已含在输入中。只有批次数据时保留批级值，逐期填“未取得”。
+- 用量优先宿主 usage（如 Antigravity 直接汇总 `transcript.jsonl` 中对应步骤的 `input_tokens`、`cache_read_tokens`、`output_tokens`），否则按一次派工或返工的起止快照取差，随 `staged` 或该次失败、重试事件记 `usage.scope: "attempt"`。同一尝试只记一处，重试可累加已明确归属的尝试。缓存输入已含在输入中。只有批次数据时保留批级值，逐期填“未取得”。
 - 场景稿沿用上述用量归属和批次耗时口径，逐份计时及记录路径见[场景稿整理](../../organize-dataset/references/scenario.md#逐份耗时和-token)。
 
