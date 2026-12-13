@@ -17,7 +17,7 @@
 
 ## 候选稿交付
 
-本地 SeACo 批次入口为 `scripts/subtitle/reorganize_raw.py`，读取 `plan.json` 的 `max_chars` 和 `tasks`，每项含 `rank`、`raw`、`audio`、`duration`、`source_sha256` 及 BV/CID。当前脚本仍逐条截取超长字幕。启用上述流程前，须先实现并验证批次入口的合并、切窗和局部回填。报告注明是否人工听校。
+本地 SeACo 批次入口为 `scripts/subtitle/reorganize_raw.py`，读取 `plan.json` 的 `max_chars` 和 `tasks`，每项含 `rank`、`raw`、`audio`、`duration`、`source_sha256` 及 BV/CID。入口执行合并、切窗和局部回填。报告注明是否人工听校。
 
 新稿先写入项目根目录 `.tmp/<批次ID>/<BV>-<CID>/` 并验收。提交时在工作区写锁内重新核对 `raw.srt` 与渠道索引的原稿摘要，将原位置的历史 `raw.srt` 备份到该任务的 `.tmp/` 目录，再把新稿写回**原来的 `raw.srt` 路径**，更新同一资料的 `content_hash`，从正式路径和索引读回校验。保留历史备份供回退，批次日志只记路径、摘要和结果。同一 BV + CID 只允许一个写稿任务，其他并发任务使用各自的暂存目录。已有加工稿和场景稿要核对所依赖的原稿版本，后续加工从正式 `raw.srt` 读取新版。原稿再整理的完成条件是正式文件及索引读回成功。
 

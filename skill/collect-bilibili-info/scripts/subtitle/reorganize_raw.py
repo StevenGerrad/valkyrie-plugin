@@ -10,8 +10,10 @@ import sys
 import threading
 import time
 import tomllib
+from bisect import bisect_left, bisect_right
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from difflib import SequenceMatcher
+from itertools import groupby
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
@@ -59,18 +61,27 @@ def read_rows(path, duration):
     return [[a, b, block.split('\n', 2)[2]] for (a, b), block in zip(spans, blocks, strict=True)]
 
 
-def attempt(model, audio, original, threshold):
+def attempt(model, audio, original, threshold, window_ms=180_000):
     """转写一个连续区间，验收时间与字数，并记录新旧文字差异。"""
     started = time.perf_counter()
     left, right = original[0][0], original[-1][1]
     result = dict(started_at=now(), window_ms=[left, right])
+    inference_seconds = 0.0
+    cuts = []
     try:
-        rows = [[round(s.start*1000), round(s.end*1000), s.text]
-                for s in model.transcribe_chunk(audio, left/1000, right/1000)]
+        rows = []
+        for start in range(left, right, window_ms):
+            end = min(start + window_ms, right)
+            cuts.append([start, end])
+            before_inference = time.perf_counter()
+            segments = model.transcribe_chunk(audio, start/1000, end/1000)
+            inference_seconds += time.perf_counter() - before_inference
+            rows.extend([round(s.start*1000), round(s.end*1000), s.text] for s in segments)
         counts = [len(letters(s[2])) for s in rows]
         old = letters(''.join(s[2] for s in original))
         new = letters(''.join(s[2] for s in rows))
-        score = SequenceMatcher(None, old, new, autojunk=False).ratio()
+        # 长窗口会放大逐字比较的开销，保留字数比例并使用长文本匹配启发式。
+        score = SequenceMatcher(None, old, new, autojunk=len(old) > 1000).ratio()
         ratio = len(new)/len(old)
         state = 'accepted'
         if not rows:
@@ -88,12 +99,107 @@ def attempt(model, audio, original, threshold):
                           ('similarity', score < .65)) if flagged])
     except Exception as exc:
         result.update(state='inference_error', error=f'{type(exc).__name__}: {exc}')
+    result.update(cuts=cuts, inference_seconds=inference_seconds)
     result.update(seconds=time.perf_counter()-started, finished_at=now())
     return result
 
 
+def merge_ranges(ranges):
+    """合并重叠的原字幕索引范围。"""
+    merged = []
+    for left, right in sorted(ranges):
+        if merged and left < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], right))
+        else:
+            merged.append((left, right))
+    return merged
+
+
+def process_windows(rows, model, audio, threshold, audio_end, report):
+    """按连续命中项切窗，局部重试后回填完整原字幕范围。"""
+    scan_started = time.perf_counter()
+    counts = [len(letters(row[2])) for row in rows]
+    starts, ends = zip(*[row[:2] for row in rows])
+    usable = len(rows) if audio_end is None else bisect_right(ends, audio_end)
+    runs = [list(group) for key, group in groupby(range(usable), lambda i: counts[i] > threshold) if key]
+    report.update(target_count=sum(count > threshold for count in counts), merged_run_count=len(runs),
+                  scan_seconds=time.perf_counter()-scan_started,
+                  outside_audio_cues=[i+1 for i in range(usable, len(rows)) if counts[i] > threshold])
+    output = []
+    suspect = []
+    cursor = 0
+
+    def transcribe(left, right, phase):
+        """转写索引范围，并记录实际读取的音频窗口。"""
+        result = attempt(model, audio, rows[left:right], threshold)
+        report['results'].append(dict(cue=left+1, original_range=[left+1, right],
+                                      old_count=sum(counts[left:right]), phase=phase,
+                                      attempts=[result], state=result['state']))
+        return result
+
+    for run in runs:
+        left = run[0]
+        output.extend(rows[cursor:left])
+        while left <= run[-1]:
+            right = min(run[-1]+1, bisect_right(ends, starts[left]+180_000))
+            right = max(left+1, right)
+            result = transcribe(left, right, 'initial')
+            if result['state'] in ('accepted', 'length_limit'):
+                output.extend(result['segments'])
+                suspect.extend((a, b) for (a, b, _), count in zip(result['segments'], result['counts'])
+                               if count >= threshold)
+            else:
+                output.extend(rows[left:right])
+            left = right
+        cursor = left
+    output.extend(rows[cursor:])
+
+    def covering(a, b):
+        """返回一个时间范围覆盖的原字幕索引。"""
+        left = min(bisect_right(ends, a), usable-1)
+        return left, max(left+1, min(usable, bisect_left(starts, b)))
+
+    def closed_range(left, right):
+        """扩展边界，直到没有候选字幕跨过边界。"""
+        while True:
+            a, b = starts[left], ends[right-1]
+            crossing = [(x, y) for x, y, _ in output if x < a < y or x < b < y]
+            if not crossing:
+                return left, right
+            expanded = covering(min(a, *(x for x, _ in crossing)), max(b, *(y for _, y in crossing)))
+            if expanded == (left, right):
+                # 候选只跨入了原字幕间隙，也需要包含相邻原字幕。
+                expanded = (left - any(x < a for x, _ in crossing),
+                            right + any(y > b for _, y in crossing))
+            left, right = expanded
+
+    def replace(left, right, segments):
+        """替换已闭合的范围并保留其外侧字幕。"""
+        a, b = starts[left], ends[right-1]
+        output[:] = ([row for row in output if row[1] <= a] + segments
+                     + [row for row in output if row[0] >= b])
+
+    retries = []
+    for a, b in suspect:
+        left, right = covering(a, b)
+        retries.append(closed_range(max(0, left-1), min(usable, right+1)))
+    accepted = []
+    for left, right in merge_ranges(retries):
+        result = transcribe(left, right, 'retry')
+        if result['state'] == 'accepted':
+            replace(left, right, result['segments'])
+            accepted.append((starts[left], ends[right-1]))
+    fallback = [closed_range(*covering(a, b)) for a, b in suspect
+                if not any(start <= a and b <= end for start, end in accepted)]
+    report['retained_original_ranges'] = [[left+1, right] for left, right in merge_ranges(fallback)]
+    for left, right in merge_ranges(fallback):
+        replace(left, right, rows[left:right])
+    return output
+
+
 def process(item, batch, settings, threshold):
     """处理一份原稿，正式原稿仅做版本核验。"""
+    started = time.perf_counter()
     target = report_directory(batch, item)
     target.mkdir(exist_ok=True)
     # 底层模型每段会输出术语表，将其留在批次日志中。
@@ -104,61 +210,26 @@ def process(item, batch, settings, threshold):
         raw_bytes = raw.read_bytes()
         assert hashlib.sha256(raw_bytes).hexdigest() == item['source_sha256']
         rows = read_rows(raw, item['duration'])
-        audio_end = None
-        if item.get('last_cue_end') == item['duration']:
+        audio_end = item.get('legacy_audio_end_ms')
+        if audio_end is None and item.get('last_cue_end') == item['duration']:
             # 已登记尾条有历史越界时，仅处理落在实际音轨内的旧区间。
             audio_seconds = float(subprocess.check_output([
                 'ffprobe', '-v', 'error', '-show_entries', 'format=duration',
                 '-of', 'default=nw=1:nk=1', item['audio']], text=True))
             if item['last_cue_end'] > audio_seconds + 1:
                 audio_end = round(audio_seconds * 1000)
-                item = dict(item, legacy_audio_end_ms=audio_end)
         model = IntervalTranscriber(Path(settings['model']).expanduser(), settings['cpu_threads'],
                                     Path('prompt/shi_shi_jiu_cai/transcription/glossary.txt'))
         report = dict(item, started_at=now(), pid=os.getpid(), results=[])
-        replacements = {}
-        covered = set()
-        for i, row in enumerate(rows):
-            if len(letters(row[2])) <= threshold or i in covered:
-                continue
-            if audio_end is not None and row[1] > audio_end:
-                report['results'].append(dict(cue=i+1, old_count=len(letters(row[2])), attempts=[],
-                                              state='outside_audio', original_range=[i+1,i+1]))
-                continue
-            first = attempt(model, Path(item['audio']), [row], threshold)
-            tries = [first]
-            left, right = i, i
-            if first['state'] == 'length_limit':
-                left, right = max(0, i-1), min(len(rows)-1, i+1)
-                if audio_end is not None and rows[right][1] > audio_end:
-                    right = i
-                if left != right:
-                    tries.append(attempt(model, Path(item['audio']), rows[left:right+1], threshold))
-            final = tries[-1]
-            if final['state'] == 'accepted':
-                # 组合重试成功时撤销同范围内的旧候选，按原稿索引整体回填。
-                overlap = [key for key, (end, _) in replacements.items() if key <= right and end >= left]
-                if any(key < left or replacements[key][0] > right for key in overlap):
-                    final['state'] = 'replacement_overlap'
-                else:
-                    for key in overlap:
-                        del replacements[key]
-                    replacements[left] = (right, final['segments'])
-                    covered.update(range(left, right+1))
-            report['results'].append(dict(cue=i+1, old_count=len(letters(row[2])), attempts=tries,
-                                          state=final['state'], original_range=[left+1,right+1]))
-            if len(report['results']) % 10 == 0:
-                save_report(target/'report.json', report)
-        output = []
-        cursor = 0
-        while cursor < len(rows):
-            if cursor in replacements:
-                end, replacement = replacements[cursor]
-                output.extend(replacement)
-                cursor = end+1
-            else:
-                output.append(rows[cursor])
-                cursor += 1
+        if audio_end is not None:
+            report['legacy_audio_end_ms'] = audio_end
+        output = process_windows(rows, model, Path(item['audio']), threshold, audio_end, report)
+        attempts = [entry['attempts'][0] for entry in report['results']]
+        cuts = [cut for result in attempts for cut in result['cuts']]
+        report.update(window_count=len(cuts), audio_seconds=sum(b-a for a,b in cuts)/1000,
+                      retry_count=sum(entry['phase']=='retry' for entry in report['results']),
+                      inference_seconds=sum(result['inference_seconds'] for result in attempts),
+                      elapsed_seconds=time.perf_counter()-started)
         assert all(a[1] <= b[0] for a,b in zip(output, output[1:]))
         candidate = Path('.tmp')/Path(batch).name/f"{item['bvid']}-{item['cid']}"/'candidate.srt'
         atomic(candidate, ''.join(f'{i}\n{stamp(a/1000)} --> {stamp(b/1000)}\n{text}\n\n'
@@ -166,7 +237,6 @@ def process(item, batch, settings, threshold):
         assert read_rows(candidate, item['duration']) == output
         assert raw.read_bytes() == raw_bytes
         report.update(finished_at=now(), candidate=candidate.as_posix(),
-                      target_count=sum(len(letters(r[2]))>threshold for r in rows),
                       remaining_count=sum(len(letters(r[2]))>threshold for r in output),
                       output_cues=len(output), source_unchanged=True)
         save_report(target/'report.json', report)
