@@ -3613,6 +3613,7 @@ source = { editable = "." }
 dependencies = [
     { name = "mcp" },
     { name = "pydantic" },
+    { name = "rapidfuzz" },
 ]
 
 [package.optional-dependencies]
@@ -3663,6 +3664,7 @@ requires-dist = [
     { name = "openai", marker = "extra == 'llm'", specifier = "==2.38.0" },
     { name = "opencc-python-reimplemented", marker = "extra == 'transcription'", specifier = "==0.1.7" },
     { name = "pydantic", specifier = ">=2,<3" },
+    { name = "rapidfuzz", specifier = ">=3.14,<4" },
     { name = "setuptools", marker = "python_full_version == '3.12.*' and extra == 'seaco'", specifier = "==81.0.0" },
     { name = "torch", marker = "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'seaco'", specifier = "==2.11.0" },
     { name = "torch", marker = "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'seaco'", specifier = "==2.11.0", index = "https://download.pytorch.org/whl/cpu" },

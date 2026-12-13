@@ -71,7 +71,11 @@ def commit(batch: str, event: dict, item: dict, preview: bool) -> None:
             return
         index_path, raw, target, index = task_files(item)
         if digest(raw) != item["raw_sha"]:
-            raise ValueError("正式原稿已变化")
+            if event["kind"] == "staged":
+                emit(batch, event, "skipped", detail | {"reason": "正式原稿版本变化", "started": started})
+                return
+            # committing 可能已替换正式文件，不能将恢复冲突伪装成未写入。
+            raise ValueError("提交中断后正式原稿已变化")
         candidate = candidate_path(batch, event)
         try:
             count = check_candidate(raw, candidate, item)

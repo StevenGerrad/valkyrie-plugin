@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "本地数字人加工资料 MCP"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["mcp>=2,<3", "pydantic>=2,<3"]
+dependencies = ["mcp>=2,<3", "pydantic>=2,<3", "rapidfuzz>=3.14,<4"]
 
 [project.optional-dependencies]
 webpage = ["httpx==0.28.1", "beautifulsoup4>=4.13,<5", "markdownify>=1.2,<2"]

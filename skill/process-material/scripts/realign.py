@@ -3,7 +3,7 @@
 import argparse
 import json
 import re
-from difflib import SequenceMatcher
+from decimal import Decimal, ROUND_CEILING
 from pathlib import Path
 
 from core.execution.batch import folder, history, initialize, manifest, record, task_data
@@ -14,7 +14,14 @@ from ingestion.storage.impl.local_file.workspace import (
 )
 
 WORKFLOW = "raw_cue_realign"
-TERMINAL = {"verified", "previewed", "failed"}
+TERMINAL = {"verified", "previewed", "failed", "skipped"}
+
+
+def failure_limit(size: int, minimum: int, ratio: Decimal) -> int:
+    """按冻结的分 P 数向上取整，避免浮点边界多算一份。"""
+    if minimum < 1 or not ratio.is_finite() or not 0 < ratio <= 1:
+        raise ValueError("最低失败数须为正整数，失败比例须在 (0, 1] 内")
+    return max(minimum, int((size * ratio).to_integral_value(rounding=ROUND_CEILING)))
 
 
 def task_folder(batch: str, mid: str) -> Path:
@@ -73,7 +80,8 @@ def normalized(text: str) -> str:
 
 
 def prepare(batch: str, avatar_id: int, ids: list[str], max_chars: int,
-            preview: bool, allow_new: bool) -> None:
+            preview: bool, allow_new: bool, min_failure_limit: int = 10,
+            failure_ratio: Decimal = Decimal("0.10")) -> None:
     """冻结显式选中的资料，生成可读的编号字幕。
 
     :param batch: 新批次 ID。
@@ -82,6 +90,8 @@ def prepare(batch: str, avatar_id: int, ids: list[str], max_chars: int,
     :param max_chars: 每条原稿的字数上限，含上限。
     :param preview: 为真时只交候选。
     :param allow_new: 是否允许新建尚无加工稿的资料。
+    :param min_failure_limit: 停批数量下限。
+    :param failure_ratio: 按冻结任务数计算的停批比例。
     """
     folder(batch)
     if max_chars < 1 or len(ids) != len(set(ids)):
@@ -115,7 +125,8 @@ def prepare(batch: str, avatar_id: int, ids: list[str], max_chars: int,
         raise ValueError("同一分 P 只能出现一次")
     plan = dict(workflow=WORKFLOW, avatar_id=avatar_id, max_chars=max_chars, preview=preview,
                 glossary=glossary.as_posix(), glossary_sha=digest(glossary) if glossary.is_file() else None,
-                tasks=tasks)
+                min_failure_limit=min_failure_limit, failure_ratio=str(failure_ratio),
+                failure_limit=failure_limit(len(tasks), min_failure_limit, failure_ratio), tasks=tasks)
     initialize(batch, plan)
     for item in tasks:
         work = task_folder(batch, item["id"])
@@ -156,7 +167,7 @@ def direct(batch: str, mid: str, action: str, worker: str, reason: str) -> None:
     with write_lock():
         events = history(batch, task=mid)
         last = events[-1] if events else {"seq": 0, "kind": "planned", "detail": {}}
-        if is_stopped(batch):
+        if is_stopped(batch) or stop_at_limit(batch):
             raise ValueError("批次已停止")
         if action == "dispatch" and last["kind"] == "planned" and worker:
             record(batch, mid, last["seq"], "dispatched", {"worker": worker, "attempt": 1})
@@ -174,14 +185,18 @@ def stop_at_limit(batch: str) -> bool:
     """在写锁内累计终止失败并登记停批。
 
     :param batch: 批次 ID。
-    :returns: 是否已经达到十份失败。
+    :returns: 是否达到冻结上限。旧批次沿用原上限。
     """
     failed = {e["task"] for e in history(batch) if e["kind"] == "failed"}
-    if len(failed) < 10:
+    plan = manifest(batch)
+    limit = plan.get("failure_limit", 10)
+    if len(failed) < limit:
         return False
     prior = history(batch, task="@batch")[-1]
     if prior["kind"] not in {"stopped", "closed"}:
-        record(batch, "@batch", prior["seq"], "stopped", {"reason": "累计终止失败达到十份", "failed": len(failed)})
+        record(batch, "@batch", prior["seq"], "stopped", {
+            "reason": f"累计终止失败达到 {limit} 份", "failed": len(failed), "limit": limit,
+        })
     return True
 
 
@@ -254,13 +269,30 @@ def offer(batch: str, mid: str, worker: str, check: bool) -> None:
     if last["kind"] not in {"dispatched", "returned"} or last["detail"]["worker"] != worker:
         raise ValueError("执行者或交回状态不符")
     work = task_folder(batch, mid)
-    obj, warnings = candidate_from_edits(task_data(batch, mid), read_json(work / "edits.json"))
+    item = task_data(batch, mid)
+    # 派工后另一批可能已重整原稿。持锁确认再跳过，避免把输入冲突算作校字失败。
+    if digest(Path(item["raw"])) != item["raw_sha"]:
+        with write_lock():
+            if is_stopped(batch) or stop_at_limit(batch):
+                raise ValueError("批次已停止")
+            if digest(Path(item["raw"])) != item["raw_sha"]:
+                record(batch, mid, last["seq"], "skipped", {"worker": worker, "reason": "正式原稿版本变化"})
+                print(json.dumps({"state": "skipped", "id": mid}))
+                return
+    obj, warnings = candidate_from_edits(item, read_json(work / "edits.json"))
     detail = dict(worker=worker, attempt=last["detail"]["attempt"], overlap_warnings=warnings)
-    if not check:
+    if check:
+        try:
+            from alignment_analysis import analyze
+            detail["alignment"] = analyze(cue_texts(Path(item["raw"])), obj["sections"])
+        except Exception as exc:
+            # 统计依赖或指标计算故障不得改变交回状态。
+            detail["metrics_error"] = str(exc)
+    else:
         # 用待提交事件的前置游标区分候选，防止晚到的提交覆盖已封存文件。
         target = work / f"candidate-{last['seq']}.json"
         with write_lock():
-            if is_stopped(batch) or history(batch, task=mid)[-1]["seq"] != last["seq"]:
+            if is_stopped(batch) or stop_at_limit(batch) or history(batch, task=mid)[-1]["seq"] != last["seq"]:
                 raise ValueError("任务已交回或已停止")
             if target.exists():
                 if read_json(target) != obj:
@@ -270,18 +302,6 @@ def offer(batch: str, mid: str, worker: str, check: bool) -> None:
             detail.update(candidate=target.relative_to(Path.cwd()).as_posix(), sha=digest(target))
             record(batch, mid, last["seq"], "staged", detail)
     print(json.dumps(detail, ensure_ascii=False))
-
-
-def score(before: str, after: str) -> tuple[int, int, int]:
-    """计算匹配字符、双方字符总数与差异片段数量。
-
-    :param before: 已归一化的参考文本。
-    :param after: 已归一化的新正文。
-    :returns: 匹配数、分母和差异片段数。
-    """
-    match = SequenceMatcher(None, before, after, autojunk=False)
-    matching = sum(block.size for block in match.get_matching_blocks())
-    return matching, len(before) + len(after), sum(op[0] != "equal" for op in match.get_opcodes())
 
 
 def report(batch: str) -> dict:
@@ -304,30 +324,40 @@ def report(batch: str) -> dict:
             raw, new = Path(item["raw"]), Path(item["target"])
             if digest(raw) != item["raw_sha"] or digest(new) != handoff["sha"]:
                 raise ValueError("原稿或正式加工稿已变化")
-            final = [s["text"] for s in read_json(new)["sections"]]
-            per_cue = [score(normalized(a), normalized(b)) for a, b in zip(cue_texts(raw), final, strict=True)]
-            denominator = sum(b for _, b, _ in per_cue)
-            result["raw_similarity"] = round(200 * sum(a for a, _, _ in per_cue) / denominator, 2) if denominator else None
-            result["lowest_cues"] = sorted(
-                (dict(cue=i, similarity=round(200 * a / b, 2), diff_windows=n)
-                 for i, (a, b, n) in enumerate(per_cue, 1) if b and n),
-                key=lambda x: x["similarity"],
-            )[:3]
+            from alignment_analysis import analyze, compare, normalize
+            sections = read_json(new)["sections"]
+            analysis = analyze(cue_texts(raw), sections, full=True)
+            result["alignment"] = analysis
+            result["raw_similarity"] = analysis["cue_similarity"]
+            result["lowest_cues"] = analysis.pop("lowest_cues")
             if handoff.get("backup"):
                 backup = Path(handoff["backup"])
                 if digest(backup) != item["old_sha"]:
                     raise ValueError("旧稿备份摘要不符")
-                before = normalized("".join(s["text"] for s in read_json(backup)["sections"]))
-                after = normalized("".join(final))
-                # 避免对超长稿执行二次复杂度的整稿比较，逐段指标仍保留。
-                if len(before) * len(after) > 100_000_000 and before != after:
-                    result["old_similarity_note"] = "整稿比较超出计算量上限"
-                else:
-                    a, b, _ = score(before, after) if before != after else (len(before), 2 * len(before), 0)
-                    result["old_similarity"] = round(200 * a / b, 2) if b else None
-        except (OSError, TypeError, ValueError, KeyError, AttributeError) as exc:
+                before = normalize("".join(s["text"] for s in read_json(backup)["sections"]))
+                after = normalize("".join(s["text"] for s in sections))
+                result["old_similarity"] = compare(before, after)["similarity"]
+            else:
+                result["old_similarity_note"] = "无旧稿备份"
+        except Exception as exc:
             result["metrics_error"] = str(exc)
-    return dict(batch=batch, batch_events=history(batch, task="@batch"), results=rows)
+    counts = {}
+    for row in rows:
+        state = row["events"][-1]["kind"] if row["events"] else "planned"
+        counts[state] = counts.get(state, 0) + 1
+    review = {}
+    for field in ("similarity", "length_ratio", "longest_run"):
+        candidates = []
+        for row in rows:
+            analysis = row.get("alignment", {})
+            value = analysis.get("whole", {}).get(field, analysis.get(field))
+            if value is None or (field == "longest_run" and not value):
+                continue
+            item = row["item"]
+            candidates.append(dict(id=item["id"], raw=item["raw"], target=item["target"], value=value))
+        review[field] = sorted(candidates, key=lambda c: c["value"], reverse=field == "longest_run")[:5]
+    return dict(batch=batch, batch_events=history(batch, task="@batch"), results=rows, review=review,
+                counts=counts, failure_limit=plan.get("failure_limit", 10), metric="LCS")
 
 
 def main() -> None:
@@ -339,6 +369,8 @@ def main() -> None:
     init = commands.add_parser("prepare")
     init.add_argument("--avatar-id", type=int, required=True)
     init.add_argument("--max-chars", type=int, default=50)
+    init.add_argument("--min-failure-limit", type=int, default=10)
+    init.add_argument("--failure-ratio", type=Decimal, default=Decimal("0.10"))
     init.add_argument("--preview", action="store_true")
     init.add_argument("--allow-new", action="store_true")
     init.add_argument("ids", nargs="+")
@@ -354,7 +386,8 @@ def main() -> None:
     commands.add_parser("stop").add_argument("--reason", required=True)
     args = parser.parse_args()
     if args.action == "prepare":
-        prepare(args.batch, args.avatar_id, args.ids, args.max_chars, args.preview, args.allow_new)
+        prepare(args.batch, args.avatar_id, args.ids, args.max_chars, args.preview, args.allow_new,
+                args.min_failure_limit, args.failure_ratio)
         return
     if manifest(args.batch).get("workflow") != WORKFLOW:
         parser.error("本命令只适用于新区间重整批次")

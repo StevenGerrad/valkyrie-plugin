@@ -22,22 +22,14 @@
 
 ## 阶段和恢复
 
-1. 平台字幕探测写批级 `caption_probe`，记录分 P 和可用、未提供或查询失败。音轨转写记录 `audio_started`、`audio_ready`、`raw_started`、`raw_ready`。外部字幕及原稿复用可直接走原稿阶段。`raw_ready` 记录来源。仅采原稿时以该事件及正式读回为完成条件。
-2. 原稿就绪后主代理登记 `dispatched`，写入稳定的 worker、可核实的 session_id、模型来源和用量基线。通知失败时先确认有没有开工。新加工按[整期校字与全局分段](../../process-material/references/processing.md#整期校字与全局分段)操作。开工后由原执行者恢复已有草稿，单纯重读、局部保存和通知重试均不增加修订轮次。
-3. 常规字幕两遍加工由 proof.py 登记 `proof_started`（workflow 为 two_pass，role 为 initial、child_repair 或 main_repair）、`draft_saved`、`staged` 或 `proof_rejected`。每次写入绑定任务游标。实验草稿跟随事件保存；返修从最新有效草稿开始。常规加工的每个分 P 只允许原子代理返修一次，再失败由主代理接手。repair 写明上一版本、原因和责任人；接手立即计入实验，最终验收单列。已交接的旧执行者停写。
-4. 常规字幕加工由主代理核对段落端点与正文复核回执，凭最新暂存摘要 commit；需要正文复核时一并传入回执摘要，再通过独立 MCP verify。已提交而读回中断只重试 verify。历史稿走 verify-reuse。已开工的旧格式稿仍可按旧版 prepare、stage、retry 收尾；新版的待修稿统一走 repair。已验收的新流程稿件如获准重新加工，另开批次保留原实验记录。
-5. 用 summary 和 task 恢复，按摘要核对音频、切块、原稿或加工稿，只补缺阶段。索引在工作区写锁内分配 ID，恢复跨文件写入时只接受相同来源、相同版本的产物。
-
-### 按原稿区间重整
-
-[区间重整](../../process-material/references/realign-to-raw-cues.md)使用独立的冻结清单和任务事件。子代理封存候选后记录 `staged`，单一归档程序读取增量事件并自动处理。归档记录 `committing`、`committed`、`verified`，其中 `committing` 在正式写入前持久化，`committed` 后的中断只补读回。拒收、一次返修及终止失败也写入同一任务事件流。报告独立计算文本一致率，阶段流转不依赖统计结果。常规加工的 `proof.py repair`、正文复核回执和主代理接手规则不适用。
-
-恢复时先读本批停止状态、按 BV + CID 去重后的终止失败数和本份返修记录。已退回过的稿件只能继续同一次返修或校验已交回的返修稿。累计 10 份时，主代理在 `@batch` 记录停批原因、失败数量和时点。若中断前已达到上限，先补记停批，不恢复派工。停批后须有用户明确指示才可恢复，不能通过更换任务 ID 或新建批次重置失败数及返修次数。
+1. 先读批级事件、冻结输入和任务最新游标。已停批时不得自动派工或提交。按业务 Skill 核对恢复条件，不能通过重建批次重置任务历史。
+2. 用 summary 和 task 定位缺失阶段，核对暂存件、正式产物和索引摘要。中断和返工的经过时间保留，缺少事件的区间标未知。中断后从可确认的最近阶段恢复，已经提交的任务只补读回。交接后旧执行者停写。
+3. 阶段名称、异常分类、返修和接手规则由对应流程定义。见[字幕采集](../../collect-bilibili-info/references/collection-workflow.md)、[常规加工](../../process-material/references/processing.md#整期校字与全局分段)和[区间重整](../../process-material/references/realign-to-raw-cues.md#校验一次返修和停批)。
 
 ## 时间与用量
 
 - 音轨获取取 `audio_started → audio_ready`，等待转写取 `audio_ready → raw_started`，转写并入库取 `raw_started → raw_ready` 中实际转写的任务。采集总耗时从第一次实际采集开始到原稿读回。标记复用和外部字幕导入。
-- 等待校对取 `raw_ready → 首次 proof_started`，首次校对到第一次交回（`staged` 或 `proof_rejected`），含返工的校对到最终 `staged`，暂存后的验收取最终 `staged → verified`，加工总耗时取首次校对到最终读回。中断或返工的经过时间保留，缺少事件的区间标未知。
+- 加工阶段计时由[常规加工](../../process-material/references/processing.md#逐期计时和-token)和[区间重整](../../process-material/references/realign-to-raw-cues.md#正式替换和读回)分别定义。
 - 阶段汇总给出样本数、中位数、P90 和首项开始至末项结束的时间。阶段可以重叠，整批耗时按实际起止时刻计算。用最后一份新原稿就绪时尚未最终核对的数量及后续耗时识别交付瓶颈。实际并发按不同执行者的重叠工作区间统计。
 - 用量优先宿主 usage（如 Antigravity 直接汇总 `transcript.jsonl` 中对应步骤的 `input_tokens`、`cache_read_tokens`、`output_tokens`），否则按一次派工或返工的起止快照取差，随 `staged` 或该次失败、重试事件记 `usage.scope: "attempt"`。同一尝试只记一处，重试可累加已明确归属的尝试。缓存输入已含在输入中。只有批次数据时保留批级值，逐期填“未取得”。
 - 场景稿沿用上述用量归属和批次耗时口径，逐份计时及记录路径见[场景稿整理](../../organize-dataset/references/scenario.md#逐份耗时和-token)。
