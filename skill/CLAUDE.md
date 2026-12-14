@@ -6,6 +6,7 @@
 
 | 用户要做的事 | 入口 | 完成条件 |
 | --- | --- | --- |
+| 查阅本地资料布局、各层契约、盘点覆盖或标记无需处理的条目 | [本地资料规范与管理](manage-local-data/SKILL.md) | 依据统一的数据契约定位目录文件、区分跳过项（`processing`）或持锁完成打标与读回。 |
 | 委派、复用或并行执行规范化任务 | [Vibe Coding 执行规范](vibe-coding-execution/SKILL.md) | 主代理逐项核对请求范围，完成正式归档和读回，在窗口交付结果及未完成项的原因。 |
 | 创建数字人、核对来源账号或更新显示名 | [维护数字人](maintain-avatar/SKILL.md) | 在 `data/avatar.json` 核对登记结果，取得稳定的 `avatar_id` 和目录名 `slug`。 |
 | 采集网页文章、帖子或指定合集 | [采集网页](collect-webpage/SKILL.md) | 按来源核对正文和图片，按任务要求交付 Markdown 或登记资料并读回。 |
@@ -27,7 +28,7 @@
 
 Skill 及其参考文件写可复用的流程、参数和默认值。某次扫描的命中数、涉及文件数、候选清单和测试结果放在该批记录或交付报告中。
 
-- **正式资料**先确定博主、渠道和资料类型。`data/<slug>/<渠道>/material.json` 保存该渠道的资料 ID 与相对渠道目录的正式路径。B 站的 `video_subtitle/submissions.json` 保存投稿顺序和分 P 来源信息。按 BV 与 CID 关联投稿快照和渠道索引，再读回文件计算本地覆盖。
+- **正式资料**先确定博主、渠道和资料类型，存储布局、各层契约与 `processing` 跳过标记均以[本地资料规范与管理](manage-local-data/SKILL.md)为唯一真值。`data/<slug>/<渠道>/material.json` 保存该渠道的资料 ID 与相对渠道目录的正式路径；视频字幕的 `video_subtitle/submissions.json` 保存投稿顺序、分 P 来源信息与跳过标记。盘点和选期时遇到 `processing.status == "skipped"` 单列跳过、不计入缺口。
 - **批次状态**由工作区的 `logs/vibe-coding/<批次ID>/` 持有，包括本次任务清单、派工进度、耗时和验收结果。如何维护与恢复这些状态，统一由 [Vibe Coding 执行规范的批次状态协议](vibe-coding-execution/references/batches.md) 定义，其他 Skill 复用这份协议。
 
 ## 运行复盘与 Skill 迭代

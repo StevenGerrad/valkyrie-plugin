@@ -2,7 +2,7 @@
 
 ## 加工前盘点与选期
 
-1. Bilibili 字幕加工从 [采集前盘点](../../collect-bilibili-info/references/collection-workflow.md#采集前盘点)开始。已有本批盘点结果就直接复用。按博主、Bilibili 渠道、字幕类型、BV 和 CID 关联投稿与本渠道的 `material.json`，在原稿状态旁补查 `processed_file`。相对该博主的 `bilibili/` 读取 JSON，确认 BV 与 CID 均一致且有带时间码和正文的有效片段，才记为有加工稿。原稿和加工稿两列分别填“有”或半角减号 `-`，文件异常在表下注明。
+1. Bilibili 字幕加工从 [采集前盘点](../../collect-bilibili-info/references/collection-workflow.md#采集前盘点)开始。已有本批盘点结果就直接复用。按[盘点与标记操作规范](../../manage-local-data/references/inventory-and-marking.md)，分 P 标有 `processing.status == "skipped"` 时在联合覆盖表记为 `跳过（<reason>）`，不列入目标清单或“需补原稿”。其余分 P 按博主、Bilibili 渠道、字幕类型、BV 和 CID 关联投稿与本渠道的 `material.json`，在原稿状态旁补查 `processed_file`。相对该博主的 `bilibili/` 读取 JSON，确认 BV 与 CID 均一致且有带时间码和正文的有效片段，才记为有加工稿。原稿和加工稿两列分别填“有”或半角减号 `-`，文件异常在表下注明。
 2. 先展示该博主的联合覆盖表，注明投稿列表获取时间与实际盘点期数。从最新投稿开始，只有序号连续、原稿与加工稿两项状态都相同才合并；任一状态改变就另起一行。
 
 | 投稿序号区间 | 本地是否有原稿 | 本地是否有加工稿 | 期数 |

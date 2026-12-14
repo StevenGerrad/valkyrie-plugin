@@ -2,7 +2,7 @@
 
 ## 读取用户指定的场景稿
 
-1. 按用户指定的范围处理。用 `data/avatar.json` 与对应渠道的 `material.json` 定位博主和资料。用户给投稿序号时，先用 `video_subtitle/submissions.json` 映射到 BV 与分 P。每份分 P 独立制作，输入对应目录当前的 `chunk_by_scenario.json`。
+1. 按用户指定的范围处理。用 `data/avatar.json` 与对应渠道的 `material.json` 定位博主和资料。用户给投稿序号时，先用 `video_subtitle/submissions.json` 映射到 BV 与分 P；遇到 `processing.status == "skipped"` 的分 P（见[本地资料规范与管理](../../manage-local-data/SKILL.md)）直接跳过并按 `reason` 汇报，不视为缺失异常。每份分 P 独立制作，输入对应目录当前的 `chunk_by_scenario.json`。
 2. 检查场景稿每块都有 `key`、`start_time`、`end_time`、`text`，并以当前正式加工稿运行 `PY -B skill/organize-dataset/scripts/scenario_chunks.py PROCESSED SCENARIO`。`PY` 为项目解释器，命令从工作区根目录运行。若选中的是两字段旧稿、文件缺失或校验失败，报告该份及原因，继续处理范围内其余合格的分 P。用户另有迁移要求时，按[场景稿迁移流程](scenario.md#迁移旧稿和同步修订)办理。
 3. 记录本次读取的场景稿字节的 SHA-256，用于提交前核对原文及区间所依据的版本。场景稿有修订时，读取修订后的正式稿，复核受影响的题目。
 

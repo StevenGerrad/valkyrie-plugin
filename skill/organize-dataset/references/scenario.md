@@ -2,7 +2,7 @@
 
 ## 定位和分片
 
-1. 在工作区根的 `data/avatar.json` 确认博主 slug，从该博主的 `bilibili/material.json` 读取字幕资料的 `processed_file`。按投稿序号选期时，通过 `video_subtitle/submissions.json` 定位 BV 和分 P。每份分 P 的加工稿单独处理。
+1. 在工作区根的 `data/avatar.json` 确认博主 slug，从该博主的 `bilibili/material.json` 读取字幕资料的 `processed_file`。按投稿序号选期时，通过 `video_subtitle/submissions.json` 定位 BV 和分 P；遇到 `processing.status == "skipped"` 的分 P（见[本地资料规范与管理](../../manage-local-data/SKILL.md)）直接跳过并按 `reason` 汇报，不视为缺失异常。每份分 P 的加工稿单独处理。
 2. 由 `raw_file`、`processed_file` 定位本期正式稿，记录 BV、CID 和两稿摘要。用项目解释器运行 `skill/process-material/scripts/validate_processed.py RAW PROCESSED BV CID --one-to-one`，确认每个加工段的起止时间与一条正式原字幕对应。尚未对齐时交给[按原稿区间重整加工稿](../../process-material/references/realign-to-raw-cues.md)。若加工任务同时重整该期，可按其已校验候选和摘要先拟场景区间，正式验收使用读回后的同版本加工稿。
 3. 阅读整期带时间的加工段，按话题选取连续的完整加工段。场景块以首段开始时间和末段结束时间定位，按同一分 P 的视频时间计秒，沿用加工稿的毫秒精度。话题中断后再次谈到同一家公司时，分别标注。字幕间自然停顿可以保留，场景块长度由话题决定。
 4. 一条加工字幕内发生转场时，结合前后文按主要话题归入一块；有实质歧义就在复核记录中写明时间和原句。每条加工字幕只使用一次。注意代词、简称和音近写法对前一家公司话题的承接。

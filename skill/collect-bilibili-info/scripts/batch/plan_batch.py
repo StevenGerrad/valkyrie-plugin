@@ -14,7 +14,7 @@ from ingestion.bilibili.subtitle import read_part_cues
 from core.execution.batch import initialize
 
 
-def plan(avatar_id: int, start: int, end: int, fetch: bool) -> dict:
+def plan(avatar_id: int, start: int, end: int, fetch: bool, include_skipped: bool = False) -> dict:
     """校验快照范围，生成固定输入并记录批次开始时已有的稿件。"""
     data = Path("data").resolve()
     home = bilibili_directory(data, avatar_id)
@@ -28,6 +28,7 @@ def plan(avatar_id: int, start: int, end: int, fetch: bool) -> dict:
         raise ValueError("所选区间不完整")
     index = read_material_index(workspace_path(home, "material.json"))
     tasks = []
+    skipped = []
     for s in selected:
         bv = s["bvid"]
         if not re.fullmatch(r"BV[A-Za-z0-9]+", bv):
@@ -50,6 +51,13 @@ def plan(avatar_id: int, start: int, end: int, fetch: bool) -> dict:
             cid = int(page["cid"])
             if cid <= 0 or int(page["page"]) <= 0:
                 raise ValueError("无效分 P")
+            proc_mark = page.get("processing")
+            if isinstance(proc_mark, dict) and proc_mark.get("status") == "skipped" and not include_skipped:
+                skipped.append(dict(
+                    rank=s["rank"], bvid=bv, page=page["page"], cid=cid,
+                    title=s["title"], reason=proc_mark.get("reason") or "skipped",
+                ))
+                continue
             directory = video_part_directory(home, bv, cid)
             task = dict(id=f"{bv}-{cid}", bvid=bv, **page, avatar_id=avatar_id, mid=mid,
                         rank=s["rank"], title=s["title"], published_at=s["published_at"],
@@ -77,7 +85,7 @@ def plan(avatar_id: int, start: int, end: int, fetch: bool) -> dict:
             task.update(initial_material_id=int(key) if key else None, initial_raw=valid_raw,
                         initial_raw_segments=raw_count, initial_processed=valid_proc)
             tasks.append(task)
-    return dict(snapshot_at=catalog["snapshot_at"], author=author["name"], tasks=tasks)
+    return dict(snapshot_at=catalog["snapshot_at"], author=author["name"], tasks=tasks, skipped=skipped)
 
 
 if __name__ == "__main__":
@@ -87,16 +95,25 @@ if __name__ == "__main__":
     parser.add_argument("start", type=int)
     parser.add_argument("end", type=int)
     parser.add_argument("--fetch-pages", action="store_true")
+    parser.add_argument("--include-skipped", action="store_true", help="强制纳入标记为 skipped 的分 P")
     args = parser.parse_args()
-    result = plan(args.avatar, args.start, args.end, args.fetch_pages)
-    initialize(args.batch, result)
-    print(f"{result['author']} | {result['snapshot_at']} | {len(result['tasks'])} 份资料")
-    print("|投稿序号|标题|BV|P|CID|分P秒数|资料ID|原稿段数|视频秒数|原稿|加工稿|")
-    print("|---|---|---|---|---|---|---|---|---|---|---|")
-    for t in result["tasks"]:
-        title = t["title"].replace("|", r"\|").replace("\n", " ")
-        cells = [t["rank"], f"[{title}]({t['url']})", t["bvid"], t["page"], t["cid"], t["duration_seconds"],
-                 t["initial_material_id"] or "-", t["initial_raw_segments"] or "-", t["video_duration"],
-                 "有" if t["initial_raw"] else "-", "有" if t["initial_processed"] else "-"]
-        print("|" + "|".join(map(str, cells)) + "|")
+    result = plan(args.avatar, args.start, args.end, args.fetch_pages, args.include_skipped)
+    if result["tasks"]:
+        initialize(args.batch, result)
+    print(f"{result['author']} | {result['snapshot_at']} | {len(result['tasks'])} 份资料（跳过 {len(result['skipped'])} 份）")
+    if result["tasks"]:
+        print("|投稿序号|标题|BV|P|CID|分P秒数|资料ID|原稿段数|视频秒数|原稿|加工稿|")
+        print("|---|---|---|---|---|---|---|---|---|---|---|")
+        for t in result["tasks"]:
+            title = t["title"].replace("|", r"\|").replace("\n", " ")
+            cells = [t["rank"], f"[{title}]({t['url']})", t["bvid"], t["page"], t["cid"], t["duration_seconds"],
+                     t["initial_material_id"] or "-", t["initial_raw_segments"] or "-", t["video_duration"],
+                     "有" if t["initial_raw"] else "-", "有" if t["initial_processed"] else "-"]
+            print("|" + "|".join(map(str, cells)) + "|")
+    else:
+        print("所选区间内无待处理分 P，未初始化批次。")
+    if result["skipped"]:
+        print("\n已跳过分 P（submissions.json 标为 skipped）：")
+        for item in result["skipped"]:
+            print(f"- #{item['rank']} {item['bvid']} P{item['page']} ({item['cid']}): {item['reason']} | {item['title']}")
 

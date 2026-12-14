@@ -14,7 +14,7 @@
 
 ## 写入与验收
 
-预览可直接交付候选稿。正式保存前核对工作区 `data/CLAUDE.md` 和渠道现有索引。用博主、渠道与 `source_key` 查重。当前图文布局为 `data/<slug>/<platform>/materials/<source_key>/article.md`，图片放同目录的 `assets/`。校验路径处于所属渠道内。
+预览可直接交付候选稿。正式保存前核对[网页图文数据规范](../../manage-local-data/references/webpage-article.md)和渠道现有索引。用博主、渠道与 `source_key` 查重。当前图文布局为 `data/<slug>/<platform>/materials/<source_key>/article.md`，图片放同目录的 `assets/`。校验路径处于所属渠道内。
 
 在工作区根使用 `ingestion.storage.impl.local_file.workspace.write_lock()`，锁内重新读取索引和目标文件并检查是否被并发修改。通过 `core.file.atomic` 写文件。新增资料从渠道 `material.json` 的 `next_id` 分配 ID，沿用现有记录格式，`raw_file` 相对渠道根目录。资源和正文就绪后再发布索引。仅补标记无需重建索引。
 
