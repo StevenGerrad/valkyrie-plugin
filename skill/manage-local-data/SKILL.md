@@ -24,6 +24,7 @@ data/
 
 - **索引与指针**：`material.json` 仅登记**已生成正式内容文件**的资料，其 `raw_file`、`processed_file` 等文件路径均相对所属渠道目录（`data/<slug>/<platform>/`）。
 - **只读与写入边界**：只读查询已有正式资料时，使用 `valkyrie-mcp --avatar-id <ID>` 的 `list_materials`、`list_series_materials`、`get_material`；任何修改正式资料、索引或目录快照的写操作均须持工作区写锁并原子落盘后读回核验。
+- **冻结数据集目录 (`dataset/`)**：与 `data/` 同级独立存放，按 `dataset/<slug>/<dataset_id>.json` + `dataset/<slug>/<dataset_id>/<BV>/<CID>/{chunk_by_scenario.json, dataset.json}` 组织（如 `common_dataset`），按视频发布时间正序、分 P 升序展平为连续 `seq`。一经导出即为不可变冻结副本，供后续 `agent` 模块训练与滚动评测专用。
 
 ## 按内容形态查阅数据规范
 
