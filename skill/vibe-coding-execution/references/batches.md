@@ -13,7 +13,7 @@
 
 | 目的 | 命令与约定 |
 |---|---|
-| 开批确认容量 | 按当前宿主子流程核对容量（Codex 运行 [capacity.py](../scripts/capacity.py)，宿主明确公开含主代理的总席位才传 `--host-total N`，有已加载的项目配置时传 `--layer PATH`；Antigravity 无本地席位配置，按[Antigravity 子流程](antigravity.md#容量与并发治理)登记默认上限）。来源不可见填未知。把配置上限、宿主上限、模型选择、下载和转写并发写入批级事件。|
+| 开批确认容量 | 按当前宿主子流程核对容量（Codex 运行 [capacity.py](../scripts/capacity.py)，宿主明确公开含主代理的总席位才传 `--host-total N`，有已加载的项目配置时传 `--layer PATH`；Antigravity 无本地席位配置，按[Antigravity 子流程](antigravity.md#容量与并发治理)登记默认上限；WorkBuddy 无本地席位配置，不运行 `capacity.py`，按[WorkBuddy 子流程](workbuddy.md#容量与并发治理)取默认上限 7、用户指定上限与就绪任务数的最小值）。来源不可见填未知。把配置上限、宿主上限、模型选择、下载和转写并发写入批级事件。|
 | 看摘要与新增事件 | `PY -B B BATCH summary` 返回各阶段计数和最新游标。`PY -B B BATCH events --since CURSOR` 仅返回游标后的事件，首次从 0 开始。收到阶段完成通知再读取，避免轮询切块目录。|
 | 查看自己的任务 | `PY -B B BATCH task TASK` 返回单项输入和事件；raw_ready 含 material_id、原稿摘要、段数。|
 | 派工或登记异常 | `PY -B B BATCH event TASK PREVIOUS KIND --detail-file FILE`。PREVIOUS 是**该任务**的上一事件序号，首次为 0。程序记录 UTC 时刻，在数据库事务中比较前置版本；冲突时重新读取。detail 是短 JSON，放在批次目录。|

@@ -1,6 +1,6 @@
 ---
 name: vibe-coding-execution
-description: 用本地 Vibe Coding 工具（如 Codex、Antigravity）执行本项目任务时，由主代理负责验收、交付和每次执行后的流程复盘。委派或并行执行时用于选择模型、管理子代理生命周期、控制并发、交接产物并记录耗时与用量。
+description: 用本地 Vibe Coding 工具（如 Codex、Antigravity、WorkBuddy）执行本项目任务时，由主代理负责验收、交付和每次执行后的流程复盘。委派或并行执行时用于选择模型、管理子代理生命周期、控制并发、交接产物并记录耗时与用量。
 ---
 
 # Vibe Coding 执行规范
@@ -11,12 +11,13 @@ description: 用本地 Vibe Coding 工具（如 Codex、Antigravity）执行本�
 | --- | --- |
 | Codex | [Codex 执行子流程](references/codex.md) |
 | Antigravity（Gemini App / CLI / IDE） | [Antigravity（Gemini）执行子流程](references/antigravity.md) |
+| WorkBuddy | [WorkBuddy 执行子流程](references/workbuddy.md) |
 
 ## 派工前
 
 1. 在用户授权的委派范围内，把工作拆成可以独立验收的任务。主代理固定批次 ID、任务 ID、输入版本、产物路径、写入范围和完成条件。任务唯一标识和验收单位由业务 Skill 指定。
 2. 委派时先按当前宿主子流程确定本项的目标模型与代理生命周期策略（跨任务复用空闲代理或一任务一新代理）。一个代理同一时间只领一项；自动领取入口须先按 worker 检查业务流程中有无未交回任务，有则返回已有任务 ID，待其已交回或进入终态后再领取新项。认领新项仍用批次事件游标事务确认，避免并发重复领取。同任务返工按业务 Skill 的条件和次数执行，一律回到原会话并说明本项的输入和目标。
-3. 中文名统一用“执行〈任务类型〉任务子代理〈两位编号〉号”，例如“执行字幕校对任务子代理01号”。编号属于执行者角色，在日志中登记其与宿主标识（如 Codex 的 `task_name`、Antigravity 的 `Role` 与 `conversationId`）的对应关系。宿主支持显示标题时使用中文名。
+3. 中文名统一用“执行〈任务类型〉任务子代理〈两位编号〉号”，例如“执行字幕校对任务子代理01号”。编号属于执行者角色，在日志中登记其与宿主标识（如 Codex 的 `task_name`、Antigravity 的 `Role` 与 `conversationId`、WorkBuddy 的 `name` 与 `Agent ID`）的对应关系。宿主支持显示标题时使用中文名。
 
 ### 主代理何时可以领取具体任务
 
@@ -34,13 +35,13 @@ description: 用本地 Vibe Coding 工具（如 Codex、Antigravity）执行本�
 
 ## 创建与模型
 
-- 默认选用当前宿主子流程约定的轻量生产档；用户显式指定其他模型或显式要求继承主代理模型时，按用户选择派工。具体传参见对应宿主子流程（[Codex](references/codex.md#创建与模型) / [Antigravity](references/antigravity.md#模型策略与档位对照表)）。
+- 默认选用当前宿主子流程约定的轻量生产档；宿主不提供模型选择参数时按宿主子流程记为宿主默认；用户显式指定其他模型或显式要求继承主代理模型时，按用户选择派工。具体参见对应宿主子流程（[Codex](references/codex.md#创建与模型) / [Antigravity](references/antigravity.md#模型策略与档位对照表) / [WorkBuddy](references/workbuddy.md#创建与模型)）。
 - 使用独立上下文启动子代理时，在派工消息中给足任务指令、工作目录和输入。若宿主拒绝请求的模型，记录原因，由主代理显式决定替代方案。
-- 每次派工记录选择方式（默认轻量档、显式指定或显式继承）、目标模型及宿主实际模型。实际模型以宿主返回值或会话运行日志为准，无法核实填“未取得”。
+- 每次派工记录选择方式（默认轻量档、宿主默认、显式指定或显式继承）、目标模型及宿主实际模型。实际模型以宿主返回值或会话运行日志为准，无法核实填“未取得”。
 
 ## 调度与通信
 
-首次派工、运行中纠偏、同任务返修、等待唤醒及回收清理的具体工具调用见当前宿主子流程（[Codex](references/codex.md#调度与通信) / [Antigravity](references/antigravity.md#调度与通信)）。所有宿主共同遵守以下交接边界：
+首次派工、运行中纠偏、同任务返修、等待唤醒及回收清理的具体工具调用见当前宿主子流程（[Codex](references/codex.md#调度与通信) / [Antigravity](references/antigravity.md#调度与通信) / [WorkBuddy](references/workbuddy.md#调度与通信)）。所有宿主共同遵守以下交接边界：
 
 - 子代理交回任务 ID、产物路径、输入摘要、校验结果、计时和可取得的用量；主代理收到完成通知后接手验收与归档。
 - 大段正文通过项目根目录 `.tmp/<批次ID>/<任务ID>/` 中的独立暂存件交接。消息里传路径和摘要，避免多个执行者写同一文件。`logs/vibe-coding/` 保存事件、计时、用量与异常记录，不存历史稿或待提交的新稿。
@@ -55,7 +56,7 @@ description: 用本地 Vibe Coding 工具（如 Codex、Antigravity）执行本�
 
 ## 并发、派工和批次状态
 
-- **本项目默认每个聊天最多并发派工 7 个子代理。** 主代理另计。开批时的容量核对方式见当前宿主子流程（Codex 通过 [capacity.py](scripts/capacity.py) 核对用户配置与宿主席位；Antigravity 无本地席位配置，直接以默认上限 7 或用户指定上限结合就绪任务数确定本批上限）。
+- **本项目默认每个聊天最多并发派工 7 个子代理。** 主代理另计。开批时的容量核对方式见当前宿主子流程（Codex 通过 [capacity.py](scripts/capacity.py) 核对用户配置与宿主席位；Antigravity 无本地席位配置，直接以默认上限 7 或用户指定上限结合就绪任务数确定本批上限；WorkBuddy 无本地席位配置，不运行 `capacity.py`，按 [WorkBuddy 子流程](references/workbuddy.md#容量与并发治理) 取默认上限 7、用户指定上限与就绪任务数的最小值）。
 - 主代理按已授权范围，将就绪任务派给执行者。依赖未就绪时由主代理集中等待阶段事件，就绪后再按宿主子流程派工或续派。
 - 批次事件是认领和交接依据。通知发出后按事件确认实际开工。宿主报错或执行者退出时，先核对事件、会话状态及暂存件，再按[恢复协议](references/batches.md#阶段和恢复)续派。通用启动失败按原错误登记，确有平台或模型限流证据时按相应限流处理。
 - **逐步增加派工。** 有任务就绪且当前并发运行稳定时，可逐步加量至本批派工上限。遇到席位拒绝、模型限流、反复启动失败或持续卡顿时，停止加量。
