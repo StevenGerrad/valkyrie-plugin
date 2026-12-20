@@ -29,7 +29,7 @@ uv run --locked valkyrie-mcp --workspace . --avatar-id 1
 | 工具 | 额外参数和返回值 |
 |---|---|
 | `list_materials` | 按发布时间列出该博主、渠道和资料类型下的平铺目录。 |
-| `list_series_materials` | 要求传入 `series_id`。史诗级韭菜的每日投资记录为 `custom-daily-investment`，龟龟投资组合理论为 `season-5488551`。ETF 拯救世界的有知有行合集为 `ezone`，按官网目录顺序展开。 |
+| `list_series_materials` | 要求传入 `series_id`。史诗级韭菜的每日投资记录为 `custom-daily-investment`，无实质内容（无投资知识内容的视频）为 `custom-entertainment`，龟龟投资组合理论为 `season-5488551`。ETF 拯救世界的有知有行合集为 `ezone`，按官网目录顺序展开。 |
 | `get_material` | 传入 `material_id`。结构化输出的 `result` 为字幕或图文详情。文章的图片链接相对 `asset_base` 所指的工作区内目录。 |
 
 两个目录工具默认每页 10 条，上限 20 条。请求下一页时将 `next_cursor` 作为 `cursor` 传回，沿用相同的博主、渠道、类型和系列。原有字幕工具 `list_processed_materials`、`list_series_processed_materials` 和 `get_processed_material` 继续可用。

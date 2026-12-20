@@ -49,7 +49,8 @@ data/
 | 字段 | 必填 | 取值与语义 |
 | --- | --- | --- |
 | `status` | 必填 | 固定枚举 `"skipped"`，表示已确认无需进入原稿、加工稿、场景稿或数据集流程，也不写入 `material.json`。 |
-| `reason` | 必填 | 枚举原因码：<br>- `no_substantive_speech`：无有效口播语音（静默、纯音效/音乐、无有效字幕且转写为空）<br>- `non_substantive_content`：纯搞笑、通知等无实质业务内容<br>- `duplicate`：与其他已收录条目完全重复的内容 |
+| `reason` | 必填 | 枚举原因码：<br>- `no_substantive_speech`：无有效口播语音（静默、纯音效/音乐、无有效字幕且转写为空）<br>- `non_substantive_content`：无实质投资/业务内容。判定口径：未对具体公司、行业、资产或宏观经济给出实质分析，且无投资方法论或心态框架输出；涵盖搞笑整活、生活开箱/设备展示、审核退回补发划水、比赛活动宣发、频道收入自证、纯办卡/免佣/App 工具攻略。**防误杀原则**：标题玩梗、调侃或边吃边聊但正文含实质个股/估值/宏观/心态分析的视频（如《汉堡之谈》《“福嬛传”》）不得标为该项。<br>- `duplicate`：与其他已收录条目完全重复的内容 |
 
-- **消费原则**：所有选期脚本与业务 Skill 遇到 `processing.status == "skipped"` 时默认跳过不派工，并在盘点报告中单列为“已跳过（`<reason>`）”，不计入未采集或各层缺失缺口。已有有效口播与场景稿、仅不含投资判断的视频（如生活开箱/粉丝致谢）在数据集层落盘 `samples: []`，不回溯打 `processing.status = "skipped"`。
+- **消费原则**：所有选期脚本与业务 Skill 遇到 `processing.status == "skipped"` 时默认跳过不派工，并在盘点报告中单列为“已跳过（`<reason>`）”，不计入未采集或各层缺失缺口。
+- **双重记录与全量保留约定**：确认无实质内容后，在 `submissions.json` 标记 `skipped`（`non_substantive_content`），并同步归入自定义系列 `custom_collections/custom-entertainment.json`（标题「无实质内容（无投资知识内容的视频）」）。若此前已入库 `material.json` 与四层文件，保留原记录与文件不删除，以保持全量视频视图完整，正式使用按自定义系列读取。
 - **刷新保护**：刷新目录快照继承已有明细时，必须原样保留已有的 `processing` 标记。
