@@ -36,6 +36,9 @@
 | 处理失败或主动停止 | `R BATCH return MATERIAL_ID --reason "问题及位置"` 登记一次退回；原执行者修好后仍用 `stage`。执行者无法交回可用 `fail` 登记终止，批次需主动停止用 `R BATCH stop --reason "原因"`。 |
 | 生成统计 | `R BATCH report` 从已读回的正式版本和旧稿备份生成批次 `results.json`。 |
 
+- **预登记 `dispatch`**：主代理应在启动子代理前，先使用稳定的角色 `--worker` 名集中执行 `dispatch` 预登记（并在日志中维护角色名与宿主会话 ID 的映射），避免子代理并行启动后执行 `check` / `stage` 出现未认领竞态。
+- **中小批单次 `archive`**：中小批次（如 ≤20 份）可在全部任务 `stage` 完成后一次性运行 `R BATCH archive` 完成归档与读回（通常耗时 <1 秒），无需常驻后台进程；仅超大批量流式生产时再保持 `archive` 常驻。
+
 补丁示例为 `{"changes":{"1":"大家好。"},"review_issues":[{"cue":12,"types":["entity"],"note":"简称待核"}]}`。编号从 1 开始，未列出的字幕沿用 SRT，由程序自动填入全部时间区间。疑点跨段时可加 `last_cue`。
 
 ## 校验、一次返修和停批

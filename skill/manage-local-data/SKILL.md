@@ -51,5 +51,5 @@ data/
 | `status` | 必填 | 固定枚举 `"skipped"`，表示已确认无需进入原稿、加工稿、场景稿或数据集流程，也不写入 `material.json`。 |
 | `reason` | 必填 | 枚举原因码：<br>- `no_substantive_speech`：无有效口播语音（静默、纯音效/音乐、无有效字幕且转写为空）<br>- `non_substantive_content`：纯搞笑、通知等无实质业务内容<br>- `duplicate`：与其他已收录条目完全重复的内容 |
 
-- **消费原则**：所有选期脚本与业务 Skill 遇到 `processing.status == "skipped"` 时默认跳过不派工，并在盘点报告中单列为“已跳过（`<reason>`）”，不计入未采集或各层缺失缺口。
+- **消费原则**：所有选期脚本与业务 Skill 遇到 `processing.status == "skipped"` 时默认跳过不派工，并在盘点报告中单列为“已跳过（`<reason>`）”，不计入未采集或各层缺失缺口。已有有效口播与场景稿、仅不含投资判断的视频（如生活开箱/粉丝致谢）在数据集层落盘 `samples: []`，不回溯打 `processing.status = "skipped"`。
 - **刷新保护**：刷新目录快照继承已有明细时，必须原样保留已有的 `processing` 标记。

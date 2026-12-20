@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import re
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -96,8 +97,33 @@ class Dataset(BaseModel):
 
 _SCENES = TypeAdapter(Annotated[list[SceneChunk], Field(min_length=1)])
 
+_GUESS_STOCK_RE = re.compile(
+    r"(该标的是哪家公司|流向了哪只标的|追买了一只.{0,12}哪|买了什么股票|卖了什么股票|买了哪只|卖了哪只)"
+)
+_RELATIVE_TIME_RE = re.compile(r"(当日|当天|第\d+日投资记录)")
+_DATE_ANCHOR_RE = re.compile(r"(20\d{2}|(?:1[0-2]|[1-9])月)")
 
-def validate_dataset(scenario_bytes: bytes, dataset_bytes: bytes) -> int:
+
+def _validate_question_quality(
+    number: int, question: str, *, allow_relative_time: bool = False
+) -> None:
+    """检查题面是否存在多问拼盘、猜标的回忆或缺少时间锚点的问题。"""
+    q_marks = question.count("？") + question.count("?")
+    if q_marks >= 3:
+        raise ValueError(f"第 {number} 题包含过多子问（{q_marks} 个问号），请拆分为独立判断任务")
+    if _GUESS_STOCK_RE.search(question):
+        raise ValueError(
+            f"第 {number} 题疑似“猜标的/操作回忆”题，请改写为给出标的与前提的独立判断任务"
+        )
+    if not allow_relative_time and _RELATIVE_TIME_RE.search(question) and not _DATE_ANCHOR_RE.search(question):
+        raise ValueError(
+            f"第 {number} 题含相对时间表述但缺少具体年月锚点，请结合视频发布日期补全时间前提（如确属通用语境可传 --allow-relative-time）"
+        )
+
+
+def validate_dataset(
+    scenario_bytes: bytes, dataset_bytes: bytes, *, allow_relative_time: bool = False
+) -> int:
     """核对候选数据集及其直接引用的完整场景块。
 
     :param scenario_bytes: 正式场景稿的原始字节。
@@ -123,6 +149,9 @@ def validate_dataset(scenario_bytes: bytes, dataset_bytes: bytes) -> int:
         if question in questions:
             raise ValueError(f"第 {number} 题的题面重复")
         questions.add(question)
+        _validate_question_quality(
+            number, sample.question, allow_relative_time=allow_relative_time
+        )
         if sum(point.type == "conclusion" for point in sample.scoring_points) != 1:
             raise ValueError(f"第 {number} 题须有一个结论评分点")
         for quote in sample.judgment.original_text:
@@ -137,7 +166,13 @@ def validate_dataset(scenario_bytes: bytes, dataset_bytes: bytes) -> int:
     return len(dataset.samples)
 
 
-def publish_dataset(scenario: Path, candidate: bytes, previous_sha256: str | None) -> tuple[Path, int]:
+def publish_dataset(
+    scenario: Path,
+    candidate: bytes,
+    previous_sha256: str | None,
+    *,
+    allow_relative_time: bool = False,
+) -> tuple[Path, int]:
     """从工作区根目录发布候选稿，并从正式路径重新校验。
 
     :param scenario: 用户指定分 P 的正式场景稿路径。
@@ -156,7 +191,7 @@ def publish_dataset(scenario: Path, candidate: bytes, previous_sha256: str | Non
 
     with write_lock():
         scenario_bytes = scenario.read_bytes()
-        validate_dataset(scenario_bytes, candidate)
+        validate_dataset(scenario_bytes, candidate, allow_relative_time=allow_relative_time)
         # 加工稿修订后可能尚未同步场景稿，发布前核对当前两稿。
         chunks = _SCENES.validate_json(scenario_bytes)
         assemble(read_json(processed)["sections"], [chunk.model_dump() for chunk in chunks], check_text=True)
@@ -169,7 +204,9 @@ def publish_dataset(scenario: Path, candidate: bytes, previous_sha256: str | Non
         published = target.read_bytes()
         if published != candidate:
             raise ValueError("正式数据集读回内容与候选稿不一致")
-        return target, validate_dataset(scenario.read_bytes(), published)
+        return target, validate_dataset(
+            scenario.read_bytes(), published, allow_relative_time=allow_relative_time
+        )
 
 
 def main() -> None:
@@ -179,16 +216,30 @@ def main() -> None:
     parser.add_argument("dataset", type=Path, help="待校验的数据集或待发布的候选稿")
     parser.add_argument("--publish", action="store_true", help="校验并发布到场景稿所在目录")
     parser.add_argument("--replace-sha256", help="待替换的正式数据集摘要")
+    parser.add_argument(
+        "--allow-relative-time",
+        action="store_true",
+        help="允许题面保留未带具体年月的相对时间表述",
+    )
     args = parser.parse_args()
     if args.replace_sha256 and not args.publish:
         parser.error("--replace-sha256 仅用于发布")
     try:
         candidate = args.dataset.read_bytes()
         if args.publish:
-            path, count = publish_dataset(args.scenario, candidate, args.replace_sha256)
+            path, count = publish_dataset(
+                args.scenario,
+                candidate,
+                args.replace_sha256,
+                allow_relative_time=args.allow_relative_time,
+            )
             print(f"正式读回通过：{path}，共 {count} 道题")
         else:
-            count = validate_dataset(args.scenario.read_bytes(), candidate)
+            count = validate_dataset(
+                args.scenario.read_bytes(),
+                candidate,
+                allow_relative_time=args.allow_relative_time,
+            )
             print(f"校验通过：共 {count} 道题")
     except (KeyError, OSError, ValueError) as exc:
         parser.exit(1, f"{exc}\n")

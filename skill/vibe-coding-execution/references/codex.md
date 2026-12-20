@@ -32,7 +32,7 @@
 
 ## 容量与并发核对
 
-- Codex 用户配置对应 `[agents]` 下的 `max_concurrent_threads_per_session`（兼容旧键 `max_threads`）。本批派工上限取项目默认上限 `7`、已知的配置上限及宿主子代理席位数中的最小值，并结合就绪任务数和已占席位决定本轮派工量。
+- Codex 用户配置对应 `[agents]` 下的 `max_concurrent_threads_per_session`（兼容旧键 `max_threads`）。本批派工上限取项目默认上限 `10`、已知的配置上限及宿主子代理席位数中的最小值，并结合就绪任务数和已占席位决定本轮派工量。
 - 开批时运行 [capacity.py](../scripts/capacity.py) 读取 Codex 用户配置（`$CODEX_HOME/config.toml` 或 `~/.codex/config.toml`）；有已加载的项目或托管覆盖时用 `--layer PATH` 按优先级传入；宿主明确公开含主代理的总席位时传 `--host-total N`（脚本自动减 1）。
 - 在批级事件中分别记录配置上限、宿主本次公开的可用子席位、实际峰值三个独立值。配置值、未知值和历史峰值都不能充当实测容量。
 

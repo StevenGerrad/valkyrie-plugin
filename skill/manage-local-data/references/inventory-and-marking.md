@@ -15,6 +15,13 @@
    - **正式数据集**：`dataset.json` 存在且通过 `validate_dataset.py`（含 `scenario_sha256` 匹配当前最新版场景稿）。
 4. **选期脚本消费**：`skill/collect-bilibili-info/scripts/batch/plan_batch.py` 冻结选期时，默认自动跳过 `processing.status == "skipped"` 的分 P（仅在显式传入 `--include-skipped` 时强制纳入），并在选期输出中单列跳过项及 `reason`。
 
+## 统一盘点与单阶段建批脚本
+
+日常全库盘点或启动单阶段批量任务时，**直接调用内置脚本**，不再临时手写统计代码：
+
+- **全库/区间盘点**：`.venv\Scripts\python.exe -B skill/manage-local-data/scripts/inventory.py [--range 1-900]`（严格按 `submissions.json` 分流 `skipped`，输出四层覆盖率与样本数）。
+- **导出单阶段冻结清单**：`.venv\Scripts\python.exe -B skill/manage-local-data/scripts/inventory.py --export-manifest logs/vibe-coding/<BATCH>/manifest.json --stage {processed|scenario|dataset} --batch-id <BATCH> --limit 30`（自动按时长降序排列，并附带 `published_at` 与 `sc_sha256`）。
+
 ## 写入、清除与刷新保留标记
 
 1. **写入前提**：仅对已核实无需进入处理流程的条目打标（例如无字幕且本地 VAD/ASR 均无有效口播的短视频，或经用户确认的非实质内容/重复投稿）。
