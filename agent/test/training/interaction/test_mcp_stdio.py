@@ -73,9 +73,14 @@ class TrainingMcpStdioTest(unittest.IsolatedAsyncioTestCase):
                         "max_step": 2,
                         "actor_shard_size": 5,
                         "judge_shard_size": 3,
+                        "general_window_cap": 45,
                     },
                 )
                 self.assertFalse(init_res.is_error)
+                policy = init_res.structured_content["gate_policy"]
+                self.assertAlmostEqual(policy["forward_pass_score"], 0.10)
+                self.assertAlmostEqual(policy["regression_min_score"], 0.20)
+                self.assertEqual(policy["general_window_cap"], 45)
                 rev = init_res.structured_content["revision"]
 
                 # 2. Step 1 热身推进

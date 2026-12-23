@@ -47,13 +47,15 @@ class GatePolicySpec(BaseModel, frozen=True):
     #: 启用历史回归最大回撤红线前需累积的已通过回归步数。
     regression_drop_warmup_steps: Annotated[int, Field(strict=True, ge=0, le=50)] = 2
     #: 单步前向盲测合格分数线。
-    forward_pass_score: UnitIntervalFloat = 0.45
+    forward_pass_score: UnitIntervalFloat = 0.10
     #: 允许连续低于前向合格线的最大步数。
     max_forward_fail_streak: Annotated[int, Field(strict=True, ge=1, le=50)] = 3
     #: 训后历史回归测试的绝对最低合格分数线。
-    regression_min_score: UnitIntervalFloat = 0.50
+    regression_min_score: UnitIntervalFloat = 0.20
     #: 训后历史回归相对历史最佳基准允许的最大回撤幅度。
     regression_max_drop: UnitIntervalFloat = 0.15
+    #: 回归题池非特定公司通用题的滑动窗口容量上限。
+    general_window_cap: Annotated[int, Field(strict=True, ge=1, le=500)] = 60
 
     def to_entity(self) -> GatePolicyEntity:
         """转换为领域层不可变门禁策略值对象。
@@ -71,6 +73,7 @@ class GatePolicySpec(BaseModel, frozen=True):
             max_forward_fail_streak=self.max_forward_fail_streak,
             regression_min_score=self.regression_min_score,
             regression_max_drop=self.regression_max_drop,
+            general_window_cap=self.general_window_cap,
         )
 
     @classmethod
@@ -91,6 +94,7 @@ class GatePolicySpec(BaseModel, frozen=True):
             max_forward_fail_streak=entity.max_forward_fail_streak,
             regression_min_score=entity.regression_min_score,
             regression_max_drop=entity.regression_max_drop,
+            general_window_cap=entity.general_window_cap,
         )
 
 

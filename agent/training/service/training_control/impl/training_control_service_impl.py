@@ -954,7 +954,11 @@ class TrainingControlServiceImpl:
             for sample in samples_by_seq.get(seq, [])
         ]
         pool = self._eval_repo.get_regression_pool(avatar, exp)
-        pool.merge_promoted_step(step, new_refs)
+        pool.merge_promoted_step(
+            step,
+            new_refs,
+            general_window_cap=exp.gate_policy.general_window_cap,
+        )
         self._eval_repo.save_regression_pool(avatar, exp, pool)
 
     @staticmethod

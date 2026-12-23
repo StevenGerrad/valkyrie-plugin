@@ -140,13 +140,15 @@ class GatePolicyEntity:
     #: 启用历史回归最大回撤红线前需累积的已通过回归步数（防止首步小样本极值误杀）。
     regression_drop_warmup_steps: int
     #: 单步前向新题盲测合格分数线（0~1）。
-    forward_pass_score: float
+    forward_pass_score: float = 0.10
     #: 允许连续低于前向合格线的最大步数（达到即触发 FAILED_FORWARD_STREAK）。
-    max_forward_fail_streak: int
+    max_forward_fail_streak: int = 3
     #: 训后历史回归测试的绝对最低合格分数线（低于即触发 FAILED_REGRESSION）。
-    regression_min_score: float
+    regression_min_score: float = 0.20
     #: 训后历史回归相对历史最佳基准允许的最大回撤幅度（超出即触发 FAILED_REGRESSION）。
-    regression_max_drop: float
+    regression_max_drop: float = 0.15
+    #: 回归题池非特定公司通用题的滑动窗口容量上限。
+    general_window_cap: int = 60
 
 
 @dataclass

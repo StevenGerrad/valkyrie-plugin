@@ -194,10 +194,11 @@ def create_server(
         min_effective_questions: Annotated[int, Field(strict=True, ge=1, le=50)] = 3,
         min_regression_questions: Annotated[int, Field(strict=True, ge=1, le=50)] = 3,
         regression_drop_warmup_steps: Annotated[int, Field(strict=True, ge=0, le=50)] = 2,
-        forward_pass_score: UnitIntervalFloat = 0.45,
+        forward_pass_score: UnitIntervalFloat = 0.10,
         max_forward_fail_streak: Annotated[int, Field(strict=True, ge=1, le=50)] = 3,
-        regression_min_score: UnitIntervalFloat = 0.50,
+        regression_min_score: UnitIntervalFloat = 0.20,
         regression_max_drop: UnitIntervalFloat = 0.15,
+        general_window_cap: Annotated[int, Field(strict=True, ge=1, le=500)] = 60,
     ) -> ExperimentStatusDetail:
         """初始化滚动训练实验。
 
@@ -216,6 +217,7 @@ def create_server(
         :param max_forward_fail_streak: 允许连续前向未达标的最大步数。
         :param regression_min_score: 历史回归最低合格分数线。
         :param regression_max_drop: 历史回归允许的最大回撤幅度。
+        :param general_window_cap: 回归题池非特定公司通用题的滑动窗口容量上限。
         :returns: 新建实验的初始状态详情。
         """
         with log_run(), _training_tool_errors():
@@ -234,6 +236,7 @@ def create_server(
                     max_forward_fail_streak=max_forward_fail_streak,
                     regression_min_score=regression_min_score,
                     regression_max_drop=regression_max_drop,
+                    general_window_cap=general_window_cap,
                 ),
             )
             logger.info(

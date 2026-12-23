@@ -27,8 +27,20 @@ description: 按冻结数据集的 step 顺序驱动数字人滚动训练与盲�
 
 全部状态与产物 100% 持久化在 `training/<slug>/<experiment_id>/` 下（不使用 `.tmp/`）。若中途中断或跨会话恢复，先调用 `get_experiment_status` 读取当前 `step` 与尚处于 `ISSUED` 状态的令牌即可幂等续跑。
 
+### 阶段 0：实验前规划、自动命名与超参审核门（强制）
+每次启动全新实验前，主代理**禁止未经审核直接调用 `init_experiment`**，必须先完成以下动作并等待用户放行：
+
+1. **自动生成 `experiment_id`（无需用户手工指定，防重名且可追溯）**：
+   - 格式：`exp-<release_tag>-s<max_step>-<YYMMDD-HHMMSS>`（如 `exp-v01-s20-261224-003500`；若全量训练可写为 `exp-<release_tag>-full-<YYMMDD-HHMMSS>`）。
+   - 若用户显式指定自定义 `experiment_id`，则按用户指定值执行。
+2. **输出完整《实验执行计划》与双表全量超参**：
+   - **A 类（MCP 冻结实验超参表）**：完整列出全部 16 项（`avatar_id`、`dataset_id`、`experiment_id`、`warmup_end_step`、`max_step`、`actor_shard_size`、`judge_shard_size`、`regression_sample_size`、`min_effective_questions`、`min_regression_questions`、`regression_drop_warmup_steps`、`forward_pass_score`、`max_forward_fail_streak`、`regression_min_score`、`regression_max_drop`、`general_window_cap`），即使沿用默认值也必须写出具体数值并标注`（默认）`或`（本次指定）`。
+   - **B 类（Vibe Coding 编排超参表）**：完整列出主代理调度模型与档位、`avatar_trainer (B1)` / `avatar_actor (A1&B2)` / `avatar_judge (A2&B3)` 模型与档位、子代理并发软上限（默认 `14`）、数字人 `SKILL.md` 行数硬预算（`<= 350`），以及上下文治理顺序（若当前会话较长，应**先独立执行 `/compact` → 再制定计划 → 最后单纯放行执行**）。
+   - **规模预估**：列出本次 `max_step` 覆盖的视频数、总题数、时间跨度与预计子代理调用次数，提示用户按需切换主代理至轻量模型。
+3. **等待放行**：收到用户明确确认指令（如单纯发送“开始执行”，**不要与 `/compact` 合并发送**；如需压缩上下文，应在制定计划前独立完成，避免压缩洗掉刚确认的计划细节或打断执行触发）后，再调用 `init_experiment` 冻结全部超参并进入阶段 A。
+
 ### 阶段 A：实验初始化与热身步（`WARMUP`）
-1. 调用 `init_experiment(avatar_id, dataset_id, experiment_id, ...)` 创建持久化实验目录（显式指定目标冻结数据集 `dataset_id`，默认 `actor_shard_size=8`、`judge_shard_size=5`，控制裁判返回体不超平台单次内联阈值）。
+1. 调用 `init_experiment(avatar_id, dataset_id, experiment_id, ...)` 显式传入阶段 0 审定后的全部超参，创建持久化实验目录（显式指定目标冻结数据集 `dataset_id`）。
 2. 当 `status == "WARMUP"` 时：
    - 调用 `prepare_step(avatar_id, experiment_id, expected_revision)`（自动将初始骨架或上一热身版拷入 `steps/step_XXXX/workspace/` 并签发 `B1_TRAINER` 令牌）；
    - 拉起 `B1` 子代理（仅传入 `avatar_id`、`dispatch_token`、`workspace_dir`）；
