@@ -40,7 +40,7 @@ description: 按冻结数据集的 step 顺序驱动数字人滚动训练与盲�
 3. **等待放行**：收到用户明确确认指令（如单纯发送“开始执行”，**不要与 `/compact` 合并发送**；如需压缩上下文，应在制定计划前独立完成，避免压缩洗掉刚确认的计划细节或打断执行触发）后，再调用 `init_experiment` 冻结全部超参并进入阶段 A。
 
 ### 阶段 A：实验初始化与热身步（`WARMUP`）
-1. 调用 `init_experiment(avatar_id, dataset_id, experiment_id, ...)` 显式传入阶段 0 审定后的全部超参，创建持久化实验目录（显式指定目标冻结数据集 `dataset_id`）。
+1. 调用 `init_experiment(avatar_id, dataset_id, experiment_id, ...)` **显式传入阶段 0 审定后的全部超参**，创建持久化实验目录（显式指定目标冻结数据集 `dataset_id`）。返回后**立即核对返回体中的 `gate_policy`**（如 `forward_pass_score`、`regression_min_score`、`general_window_cap` 等）是否与阶段 0 超参表完全一致；若 MCP 报错不识别新参数或返回旧默认值，**立即停批并提示用户重启 `valkyrie-training` MCP**，严禁带着漂移参数继续执行。
 2. 当 `status == "WARMUP"` 时：
    - 调用 `prepare_step(avatar_id, experiment_id, expected_revision)`（自动将初始骨架或上一热身版拷入 `steps/step_XXXX/workspace/` 并签发 `B1_TRAINER` 令牌）；
    - 拉起 `B1` 子代理（仅传入 `avatar_id`、`dispatch_token`、`workspace_dir`）；
@@ -79,6 +79,7 @@ description: 按冻结数据集的 step 顺序驱动数字人滚动训练与盲�
   2. 调用 `get_experiment_status` 取得最新 `revision`，再调用 MCP `report_subagent_violation(avatar_id, experiment_id, dispatch_token, expected_revision, violation_reason)`：
      - 若返回 `RETRY_SHARD`（该分片首次越界）：用返回的 `replacement_token` 拉起全新子代理**仅重跑该分片 1 次**（其余正常分片不受影响）；
      - 若返回 `ABORTED_EXPERIMENT`（同分片第 2 次越界）：立即 `kill` 所有在途子代理，停止实验并汇报违规详情。
+- **同波多子代理批量审计与回收（防主代理卡点）**：当单回合同时收到多个已完成子代理的唤醒通知时，主代理应**在单条 PowerShell 命令中循环执行 `audit_subagent.py`** 并逐一输出各分片审计结果与退出码；对全部退出码为 `0` 的分片合并调用**一次 `manage_subagents(Action="kill", ConversationIds=[...])`** 批量回收，再统一派发下游分片，避免主代理逐个串行调用工具成为吞吐卡点。
 
 ## 4. 三大实验终止条件与结项报告
 
