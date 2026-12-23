@@ -1,0 +1,441 @@
+"""基于本地 `training/` 文件系统的实验状态、单步令牌表与门禁历史账本仓储实现。"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+from agent.common.errors import RevisionConflictError
+from agent.common.index import (
+    DispatchTokenIndex,
+    ExperimentIndex,
+    QuestionCoord,
+    ResolvedAvatarIndex,
+)
+from agent.training.entity.evaluation_entity import (
+    ExperimentLedgerEntity,
+    GateDecisionKind,
+    StepGateDecisionEntity,
+)
+from agent.training.entity.experiment_entity import (
+    ExperimentEntity,
+    ExperimentStatus,
+    GatePolicyEntity,
+    ShardTokenEntity,
+    StepStateEntity,
+    TokenExecutionContext,
+    TokenStatus,
+    TrackAStatus,
+    TrackBStatus,
+    WorkerRole,
+)
+from agent.training.storage.impl.local_file.training_paths import (
+    experiment_dir,
+    shared_training_lock,
+    step_dir,
+)
+from core.file import contained_path, read_json, save
+
+logger = logging.getLogger(__name__)
+
+
+class LocalExperimentStateRepository:
+    """在 `training/<slug>/<experiment_id>/` 下原子持久化无派生冗余的实验主状态、单步令牌表与门禁账本。"""
+
+    def __init__(self, training_root: Path) -> None:
+        """绑定本地训练状态根目录（`workspace / "training"`）。
+
+        :param training_root: 一级 `training/` 目录路径。
+        """
+        #: 已解析的 `training/` 根目录。
+        self._training_root = training_root.resolve()
+        #: 与同目录其他本地仓储共享的可重入排他写锁。
+        self._lock = shared_training_lock(self._training_root)
+
+    @staticmethod
+    def _serialize_experiment(entity: ExperimentEntity) -> dict[str, Any]:
+        """将实验主实体序列化为无派生冗余的持久化字典。
+
+        :param entity: 实验主实体。
+        :returns: JSON 字典。
+        """
+        pol = entity.gate_policy
+        return {
+            "schema_version": 1,
+            "experiment_id": entity.experiment_id,
+            "avatar_id": entity.avatar_id,
+            "dataset_id": entity.dataset_id,
+            "status": entity.status.value,
+            "warmup_end_step": entity.warmup_end_step,
+            "max_step": entity.max_step,
+            "current_step": entity.current_step,
+            "active_generation_id": entity.active_generation_id,
+            "failure_reason": entity.failure_reason,
+            "gate_policy": {
+                "actor_shard_size": pol.actor_shard_size,
+                "judge_shard_size": pol.judge_shard_size,
+                "regression_sample_size": pol.regression_sample_size,
+                "min_effective_questions": pol.min_effective_questions,
+                "min_regression_questions": pol.min_regression_questions,
+                "regression_drop_warmup_steps": pol.regression_drop_warmup_steps,
+                "forward_pass_score": pol.forward_pass_score,
+                "max_forward_fail_streak": pol.max_forward_fail_streak,
+                "regression_min_score": pol.regression_min_score,
+                "regression_max_drop": pol.regression_max_drop,
+            },
+            "revision": entity.revision,
+            "created_at": entity.created_at.isoformat(),
+            "updated_at": entity.updated_at.isoformat(),
+        }
+
+    @staticmethod
+    def _deserialize_experiment(raw: dict[str, Any]) -> ExperimentEntity:
+        """从持久化字典还原实验主实体。
+
+        :param raw: `experiment.json` 字典。
+        :returns: 实验主实体。
+        """
+        pol = raw["gate_policy"]
+        return ExperimentEntity(
+            experiment_id=str(raw["experiment_id"]),
+            avatar_id=int(raw["avatar_id"]),
+            dataset_id=str(raw["dataset_id"]),
+            status=ExperimentStatus(raw["status"]),
+            warmup_end_step=int(raw["warmup_end_step"]),
+            max_step=int(raw["max_step"]),
+            current_step=int(raw["current_step"]),
+            active_generation_id=raw.get("active_generation_id"),
+            failure_reason=raw.get("failure_reason"),
+            gate_policy=GatePolicyEntity(
+                actor_shard_size=int(pol["actor_shard_size"]),
+                judge_shard_size=int(pol["judge_shard_size"]),
+                regression_sample_size=int(pol["regression_sample_size"]),
+                min_effective_questions=int(pol["min_effective_questions"]),
+                min_regression_questions=int(pol["min_regression_questions"]),
+                regression_drop_warmup_steps=int(pol.get("regression_drop_warmup_steps", 2)),
+                forward_pass_score=float(pol["forward_pass_score"]),
+                max_forward_fail_streak=int(pol["max_forward_fail_streak"]),
+                regression_min_score=float(pol["regression_min_score"]),
+                regression_max_drop=float(pol["regression_max_drop"]),
+            ),
+            revision=int(raw["revision"]),
+            created_at=datetime.fromisoformat(str(raw["created_at"])),
+            updated_at=datetime.fromisoformat(str(raw["updated_at"])),
+        )
+
+    @staticmethod
+    def _serialize_step_state(entity: StepStateEntity) -> dict[str, Any]:
+        """将单步状态实体序列化为无路径与无分片派生列表的纯净字典。
+
+        :param entity: 单步状态实体。
+        :returns: JSON 字典。
+        """
+        tokens_out: dict[str, Any] = {}
+        for tok_id, tok in entity.tokens.items():
+            tokens_out[tok_id] = {
+                "token": tok.token,
+                "role": tok.role.value,
+                "shard_id": tok.shard_id,
+                "attempt": tok.attempt,
+                "status": tok.status.value,
+                "keys": [{"seq": k.seq, "sample_index": k.sample_index} for k in tok.keys],
+                "target_generation_id": tok.target_generation_id,
+                "issued_at": tok.issued_at.isoformat(),
+                "consumed_at": tok.consumed_at.isoformat() if tok.consumed_at else None,
+                "violation_reason": tok.violation_reason,
+            }
+        return {
+            "step": entity.step,
+            "parent_generation_id": entity.parent_generation_id,
+            "candidate_generation_id": entity.candidate_generation_id,
+            "track_a_status": entity.track_a_status.value,
+            "track_b_status": entity.track_b_status.value,
+            "tokens": tokens_out,
+            "created_at": entity.created_at.isoformat(),
+        }
+
+    @staticmethod
+    def _deserialize_step_state(raw: dict[str, Any]) -> StepStateEntity:
+        """从字典还原单步状态实体。
+
+        :param raw: `step_state.json` 字典。
+        :returns: 单步状态实体。
+        """
+        tokens: dict[str, ShardTokenEntity] = {}
+        for tok_id, t in raw.get("tokens", {}).items():
+            tokens[tok_id] = ShardTokenEntity(
+                token=str(t["token"]),
+                role=WorkerRole(t["role"]),
+                shard_id=str(t["shard_id"]),
+                attempt=int(t["attempt"]),
+                status=TokenStatus(t["status"]),
+                keys=tuple(
+                    QuestionCoord(seq=int(k["seq"]), sample_index=int(k["sample_index"]))
+                    for k in t.get("keys", [])
+                ),
+                target_generation_id=str(t["target_generation_id"]),
+                issued_at=datetime.fromisoformat(str(t["issued_at"])),
+                consumed_at=(
+                    datetime.fromisoformat(str(t["consumed_at"]))
+                    if t.get("consumed_at")
+                    else None
+                ),
+                violation_reason=t.get("violation_reason"),
+            )
+        return StepStateEntity(
+            step=int(raw["step"]),
+            parent_generation_id=raw.get("parent_generation_id"),
+            candidate_generation_id=str(raw["candidate_generation_id"]),
+            track_a_status=TrackAStatus(raw["track_a_status"]),
+            track_b_status=TrackBStatus(raw["track_b_status"]),
+            tokens=tokens,
+            created_at=datetime.fromisoformat(str(raw["created_at"])),
+        )
+
+    @staticmethod
+    def _serialize_gate_decision(decision: StepGateDecisionEntity) -> dict[str, Any]:
+        """序列化单步门禁裁决凭证实体。
+
+        :param decision: 门禁裁决实体。
+        :returns: JSON 字典。
+        """
+        return {
+            "step": decision.step,
+            "decision": decision.decision.value,
+            "generation_id": decision.generation_id,
+            "forward_score": decision.forward_score,
+            "forward_effective_questions": decision.forward_effective_questions,
+            "regression_score": decision.regression_score,
+            "regression_effective_questions": decision.regression_effective_questions,
+            "reason": decision.reason,
+            "decided_at": decision.decided_at.isoformat(),
+        }
+
+    @staticmethod
+    def _deserialize_gate_decision(raw: dict[str, Any]) -> StepGateDecisionEntity:
+        """从账本单行或门禁文件还原门禁裁决实体。
+
+        :param raw: 门禁记录字典。
+        :returns: 门禁裁决实体。
+        """
+        return StepGateDecisionEntity(
+            step=int(raw["step"]),
+            decision=GateDecisionKind(str(raw["decision"])),
+            generation_id=raw.get("generation_id"),
+            forward_score=(
+                float(raw["forward_score"])
+                if raw.get("forward_score") is not None
+                else None
+            ),
+            forward_effective_questions=int(raw.get("forward_effective_questions", 0)),
+            regression_score=(
+                float(raw["regression_score"])
+                if raw.get("regression_score") is not None
+                else None
+            ),
+            regression_effective_questions=int(raw.get("regression_effective_questions", 0)),
+            reason=raw.get("reason"),
+            decided_at=datetime.fromisoformat(str(raw["decided_at"])),
+        )
+
+    def get_experiment(
+        self, avatar: ResolvedAvatarIndex, experiment: ExperimentIndex,
+    ) -> ExperimentEntity | None:
+        """读取实验主状态实体；不存在时返回 None。
+
+        :param avatar: 已核验携带 `slug` 的数字人身份索引。
+        :param experiment: 实验身份索引。
+        :returns: 实验主实体或 None。
+        """
+        exp_path = experiment_dir(self._training_root, avatar, experiment) / "experiment.json"
+        if not exp_path.exists():
+            return None
+        try:
+            return self._deserialize_experiment(read_json(exp_path))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise OSError(f"实验状态文件损坏：{exp_path}") from exc
+
+    def create_experiment(
+        self,
+        avatar: ResolvedAvatarIndex,
+        entity: ExperimentEntity,
+    ) -> ExperimentEntity:
+        """在内部排他锁保护下原子创建新实验主状态。
+
+        :param avatar: 已核验携带 `slug` 的数字人身份索引。
+        :param entity: 待创建的实验主实体。
+        :returns: 持久化后的实验主实体。
+        :raises FileExistsError: 实验已存在。
+        """
+        with self._lock.acquire():
+            edir = experiment_dir(self._training_root, avatar, entity)
+            exp_path = edir / "experiment.json"
+            if exp_path.exists():
+                raise FileExistsError(f"训练实验已存在：{entity.experiment_id}")
+            entity.revision = 1
+            save(exp_path, self._serialize_experiment(entity))
+            logger.info(
+                "已创建训练实验 experiment_id=%s slug=%s",
+                entity.experiment_id,
+                avatar.get_avatar_slug(),
+            )
+            return entity
+
+    def save_experiment(
+        self,
+        avatar: ResolvedAvatarIndex,
+        entity: ExperimentEntity,
+        *,
+        expected_revision: int,
+    ) -> ExperimentEntity:
+        """在内部排他锁保护下核对乐观锁版本后递增版本号并原子保存实验主实体。
+
+        :param avatar: 已核验携带 `slug` 的数字人身份索引。
+        :param entity: 待更新的实验主实体。
+        :param expected_revision: 乐观锁前置版本号。
+        :returns: `revision` 已递增的实验主实体。
+        """
+        with self._lock.acquire():
+            current = self.get_experiment(avatar, entity)
+            if current is None:
+                raise LookupError(f"训练实验不存在：{entity.experiment_id}")
+            if current.revision != expected_revision:
+                raise RevisionConflictError(
+                    f"实验状态版本冲突：期望 revision={expected_revision}，当前 revision={current.revision}",
+                )
+            entity.revision = expected_revision + 1
+            entity.updated_at = datetime.now(timezone.utc).replace(microsecond=0)
+            exp_path = experiment_dir(self._training_root, avatar, entity) / "experiment.json"
+            save(exp_path, self._serialize_experiment(entity))
+            return entity
+
+    def get_step_state(
+        self, avatar: ResolvedAvatarIndex, experiment: ExperimentIndex, step: int,
+    ) -> StepStateEntity | None:
+        """读取指定训练步的 `step_state.json`。
+
+        :param avatar: 已核验携带 `slug` 的数字人身份索引。
+        :param experiment: 实验身份索引。
+        :param step: 1 基训练步号。
+        :returns: 单步状态实体或 None。
+        """
+        spath = step_dir(self._training_root, avatar, experiment, step) / "step_state.json"
+        if not spath.exists():
+            return None
+        try:
+            return self._deserialize_step_state(read_json(spath))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise OSError(f"步骤状态文件损坏：{spath}") from exc
+
+    def commit_step_state(
+        self,
+        avatar: ResolvedAvatarIndex,
+        entity: ExperimentEntity,
+        step_state: StepStateEntity,
+        *,
+        expected_revision: int,
+    ) -> ExperimentEntity:
+        """在同一排他锁临界区内先校验实验乐观锁版本，通过后再原子写入单步状态与实验主状态。
+
+        :param avatar: 已核验携带 `slug` 的数字人身份索引。
+        :param entity: 实验主实体。
+        :param step_state: 单步状态实体。
+        :param expected_revision: 乐观锁前置版本号。
+        :returns: `revision` 已递增的实验主实体。
+        """
+        with self._lock.acquire():
+            current = self.get_experiment(avatar, entity)
+            if current is None:
+                raise LookupError(f"训练实验不存在：{entity.experiment_id}")
+            if current.revision != expected_revision:
+                raise RevisionConflictError(
+                    f"实验状态版本冲突：期望 revision={expected_revision}，当前 revision={current.revision}",
+                )
+            spath = (
+                step_dir(self._training_root, avatar, entity, step_state.step)
+                / "step_state.json"
+            )
+            save(spath, self._serialize_step_state(step_state))
+            entity.revision = expected_revision + 1
+            entity.updated_at = datetime.now(timezone.utc).replace(microsecond=0)
+            exp_path = experiment_dir(self._training_root, avatar, entity) / "experiment.json"
+            save(exp_path, self._serialize_experiment(entity))
+            return entity
+
+    def find_token_context(
+        self, avatar: ResolvedAvatarIndex, token: DispatchTokenIndex,
+    ) -> TokenExecutionContext | None:
+        """在指定数字人的所有实验中反查该一次性令牌所属的执行上下文。
+
+        :param avatar: 已核验携带 `slug` 的数字人身份索引。
+        :param token: 派工令牌身份索引。
+        :returns: 匹配到的上下文或 None。
+        """
+        tok_str = token.get_dispatch_token_index()
+        avatar_troot = contained_path(self._training_root, avatar.get_avatar_slug())
+        if not avatar_troot.exists():
+            return None
+        for edir in sorted(avatar_troot.iterdir()):
+            if not edir.is_dir():
+                continue
+            exp_path = edir / "experiment.json"
+            if not exp_path.exists():
+                continue
+            exp = self._deserialize_experiment(read_json(exp_path))
+            spath = edir / "steps" / f"step_{exp.current_step:04d}" / "step_state.json"
+            if not spath.exists():
+                continue
+            sstate = self._deserialize_step_state(read_json(spath))
+            matched = sstate.tokens.get(tok_str)
+            if matched is not None:
+                return TokenExecutionContext(experiment=exp, step_state=sstate, token=matched)
+        return None
+
+    def get_ledger(
+        self, avatar: ResolvedAvatarIndex, experiment: ExperimentIndex,
+    ) -> ExperimentLedgerEntity:
+        """读取实验已完结各步的 `ledger.jsonl` 并还原为账本实体。
+
+        :param avatar: 已核验携带 `slug` 的数字人身份索引。
+        :param experiment: 实验身份索引。
+        :returns: 历史账本实体。
+        """
+        ledger_path = experiment_dir(self._training_root, avatar, experiment) / "ledger.jsonl"
+        if not ledger_path.exists():
+            return ExperimentLedgerEntity()
+        entries: list[StepGateDecisionEntity] = []
+        try:
+            for line in ledger_path.read_text(encoding="utf-8").splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                entries.append(self._deserialize_gate_decision(json.loads(stripped)))
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            raise OSError(f"实验门禁账本损坏：{ledger_path}") from exc
+        return ExperimentLedgerEntity(entries=tuple(entries))
+
+    def record_gate_decision(
+        self,
+        avatar: ResolvedAvatarIndex,
+        experiment: ExperimentIndex,
+        decision: StepGateDecisionEntity,
+    ) -> None:
+        """保存当步 `gate_decision.json`，并在属于正式账本事件时追加至 `ledger.jsonl`。
+
+        :param avatar: 已核验携带 `slug` 的数字人身份索引。
+        :param experiment: 实验身份索引。
+        :param decision: 单步门禁裁决凭证实体。
+        """
+        with self._lock.acquire():
+            edir = experiment_dir(self._training_root, avatar, experiment)
+            sdir = step_dir(self._training_root, avatar, experiment, decision.step)
+            payload = self._serialize_gate_decision(decision)
+            save(sdir / "gate_decision.json", payload)
+            if decision.decision.is_ledger_event():
+                ledger_path = edir / "ledger.jsonl"
+                ledger_path.parent.mkdir(parents=True, exist_ok=True)
+                with ledger_path.open("a", encoding="utf-8") as ledger_file:
+                    ledger_file.write(json.dumps(payload, ensure_ascii=False) + "\n")

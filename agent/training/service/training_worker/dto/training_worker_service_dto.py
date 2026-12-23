@@ -1,0 +1,391 @@
+"""定义子代理工作者服务的业务入参模型与最小权限防泄漏输出 DTO。"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Self
+
+from pydantic import BaseModel, Field
+
+from agent.common.enums import ScoringPointType
+from agent.common.index import QuestionCoord
+from agent.dataset.entity.dataset_entity import (
+    DatasetUnitEntity,
+    EvalSampleEntity,
+    OriginalQuoteEntity,
+    ScoringPointEntity,
+    TrainingSectionEntity,
+)
+from agent.training.entity.evaluation_entity import PointVerdict, QuestionAnswerEntity
+from agent.training.entity.experiment_entity import EvalTrack
+
+type PositiveInt = Annotated[int, Field(strict=True, ge=1)]
+type NonBlankText = Annotated[str, Field(min_length=1)]
+
+
+class QuestionCoordModel(BaseModel, frozen=True):
+    """跨发卷、交卷与判分统一复用的题目唯一坐标 DTO，实现 `QuestionIndex`。"""
+
+    #: 冻结数据集中的 1 基连续资料序号。
+    seq: PositiveInt
+    #: 该份资料评测集内的 1 基题号。
+    sample_index: PositiveInt
+
+    def get_question_coord(self) -> QuestionCoord:
+        """转换为领域层题目坐标值对象。
+
+        :returns: 题目坐标值对象。
+        """
+        return QuestionCoord(seq=self.seq, sample_index=self.sample_index)
+
+    @classmethod
+    def from_entity(cls, coord: QuestionCoord) -> Self:
+        """从领域层题目坐标值对象构造坐标 DTO。
+
+        :param coord: 领域坐标对象。
+        :returns: 题目坐标 DTO。
+        """
+        return cls(seq=coord.seq, sample_index=coord.sample_index)
+
+
+class QuestionPredictionInput(BaseModel, frozen=True):
+    """作答子代理（A1/B2）对单道盲测题提交的回答条目。"""
+
+    #: 题目唯一坐标。
+    key: QuestionCoordModel
+    #: 数字人给出的核心判断结论。
+    answer: NonBlankText
+    #: 支撑该结论的推理过程、条件与风险依据。
+    reasoning: NonBlankText
+    #: 推理中引用的数字人规则小节或出处标签列表。
+    cited_refs: list[str] = Field(default_factory=list)
+
+
+class SubmitPredictionsParam(BaseModel, frozen=True):
+    """作答子代理提交整份分片答卷的业务入参模型。"""
+
+    #: 覆盖本分片全部授权题目的答卷列表。
+    answers: Annotated[list[QuestionPredictionInput], Field(min_length=1)]
+
+
+class PointScoreInput(BaseModel, frozen=True):
+    """裁判子代理（A2/B3）对单个结构化采分点的裁决输入（采分点类别由冻结样本权威决定，无需重复输入）。"""
+
+    #: 本题内的 1 基采分点编号。
+    point_index: PositiveInt
+    #: 四档定性裁决枚举。
+    verdict: PointVerdict
+    #: 简短客观的裁决理由。
+    rationale: NonBlankText
+
+
+class QuestionScoreInput(BaseModel, frozen=True):
+    """裁判子代理对单道题目的完整判分输入。"""
+
+    #: 题目唯一坐标。
+    key: QuestionCoordModel
+    #: 覆盖本题全部采分点的逐点裁决列表。
+    point_scores: Annotated[list[PointScoreInput], Field(min_length=1)]
+    #: 原题面是否存在严重泄题或残缺瑕疵（为真时剔除出统计分母）。
+    noise_flag: bool = False
+
+
+class SubmitScoresParam(BaseModel, frozen=True):
+    """裁判子代理提交整份分片判分结果的业务入参模型。"""
+
+    #: 覆盖本分片全部授权题目的判分列表。
+    scores: Annotated[list[QuestionScoreInput], Field(min_length=1)]
+
+
+class GetTrainingInfoParam(BaseModel, frozen=True):
+    """训练子代理（B1）拉取当步及可选历史已解锁步资料的入参模型。"""
+
+    #: 可选的历史回看步号列表（所有步号必须满足 `1 <= step <= current_step`）。
+    lookback_steps: list[PositiveInt] | None = None
+
+
+class CommitCandidateParam(BaseModel, frozen=True):
+    """训练子代理提交封存当步候选数字人快照的入参模型。"""
+
+    #: 本步新增、修订或时态改判的核心知识条目摘要。
+    change_summary: Annotated[str, Field(min_length=1, max_length=4000)]
+
+
+class ExamQuestionInfo(BaseModel, frozen=True):
+    """交付盲测作答子代理（A1/B2）的脱敏单题视图（严格物理剥离标题、来源号、答案与采分点）。"""
+
+    #: 题目唯一坐标。
+    key: QuestionCoordModel
+    #: 提问所属的历史发布时点（作为合法时点背景，严禁使用此后后见之明）。
+    published_at: datetime
+    #: 可独立作答的中文题面。
+    question: str
+
+    @classmethod
+    def from_entity(cls, sample: EvalSampleEntity) -> Self:
+        """将完整评测样本脱敏投影为盲测考题视图。
+
+        :param sample: 评测样本实体。
+        :returns: 盲测考题 DTO。
+        """
+        return cls(
+            key=QuestionCoordModel.from_entity(sample.coord),
+            published_at=sample.published_at,
+            question=sample.question,
+        )
+
+
+class ExamShardDetail(BaseModel, frozen=True):
+    """交付作答子代理的分片盲测考卷与唯一合法只读数字人目录详情。"""
+
+    #: 实验唯一标识。
+    experiment_id: str
+    #: 当前 1 基训练步号。
+    step: int
+    #: 当前作答分片标识。
+    shard_id: str
+    #: 被测数字人版本号。
+    target_generation_id: str
+    #: 该子代理唯一允许只读访问的数字人 Skill 目录路径。
+    allowed_skill_dir: str | None
+    #: 本分片待作答的有序盲测题列表。
+    questions: list[ExamQuestionInfo]
+
+
+class PredictionSubmitResult(BaseModel, frozen=True):
+    """作答子代理封存分片答卷后的极简回执（不向隔离子代理暴露乐观锁或下游编排拓扑）。"""
+
+    #: 已封存核销的作答分片标识。
+    shard_id: str
+    #: 所属评测轨道枚举。
+    track: EvalTrack
+
+
+class SubmittedPredictionInfo(BaseModel, frozen=True):
+    """交付独立裁判核对的已封存考生单题回答 DTO。"""
+
+    #: 数字人给出的核心判断结论。
+    answer: str
+    #: 支撑结论的推理过程与条件依据。
+    reasoning: str
+    #: 考生自报引用的规则或卡片出处标签列表。
+    cited_refs: list[str]
+
+    @classmethod
+    def from_entity(cls, entity: QuestionAnswerEntity) -> Self:
+        """从单题答卷实体构造裁判核对视图。
+
+        :param entity: 单题答卷实体。
+        :returns: 封存答卷 DTO。
+        """
+        return cls(
+            answer=entity.answer,
+            reasoning=entity.reasoning,
+            cited_refs=list(entity.cited_refs),
+        )
+
+
+class QuoteRubricInfo(BaseModel, frozen=True):
+    """交付独立裁判的原话证据摘录 DTO。"""
+
+    #: 原话通用区间定位符。
+    locator: str
+    #: 逐字原话文本。
+    text: str
+
+    @classmethod
+    def from_entity(cls, entity: OriginalQuoteEntity) -> Self:
+        """从原话实体构造输出 DTO。
+
+        :param entity: 原话摘录实体。
+        :returns: 原话证据 DTO。
+        """
+        return cls(locator=entity.locator, text=entity.text)
+
+
+class ScoringPointRubricInfo(BaseModel, frozen=True):
+    """交付独立裁判的结构化采分点标准 DTO。"""
+
+    #: 本题内的 1 基采分点编号。
+    point_index: int
+    #: 采分点语义类别枚举。
+    point_type: ScoringPointType
+    #: 可独立核对的判分语义描述。
+    text: str
+    #: 支撑该采分点的通用定位符列表。
+    locators: list[str]
+
+    @classmethod
+    def from_entity(cls, entity: ScoringPointEntity) -> Self:
+        """从采分点实体构造裁判评分标准项。
+
+        :param entity: 采分点领域实体。
+        :returns: 采分点标准 DTO。
+        """
+        return cls(
+            point_index=entity.point_index,
+            point_type=entity.point_type,
+            text=entity.text,
+            locators=list(entity.locators),
+        )
+
+
+class ScoringQuestionInfo(BaseModel, frozen=True):
+    """交付独立裁判子代理（A2/B3）的单题判分数据包（题面 + 封存答卷 + 官方评分标准）。"""
+
+    #: 题目唯一坐标。
+    key: QuestionCoordModel
+    #: 原始资料发布时点。
+    published_at: datetime
+    #: 中文题面。
+    question: str
+    #: 已封存的考生答卷。
+    prediction: SubmittedPredictionInfo
+    #: 官方参考简短结论。
+    reference_conclusion: str
+    #: 官方参考完整判断与理由说明。
+    reference_text: str
+    #: 支撑判断的原话摘录列表。
+    reference_quotes: list[QuoteRubricInfo]
+    #: 需逐项给出裁决的结构化采分点列表。
+    scoring_points: list[ScoringPointRubricInfo]
+
+    @classmethod
+    def from_entity(
+        cls,
+        sample: EvalSampleEntity,
+        prediction: QuestionAnswerEntity,
+    ) -> Self:
+        """合并官方评测样本实体与考生封存答卷实体构造单题判分包。
+
+        :param sample: 官方评测样本实体。
+        :param prediction: 考生封存答卷实体。
+        :returns: 单题判分包 DTO。
+        """
+        return cls(
+            key=QuestionCoordModel.from_entity(sample.coord),
+            published_at=sample.published_at,
+            question=sample.question,
+            prediction=SubmittedPredictionInfo.from_entity(prediction),
+            reference_conclusion=sample.conclusion,
+            reference_text=sample.judgment_text,
+            reference_quotes=[QuoteRubricInfo.from_entity(q) for q in sample.quotes],
+            scoring_points=[ScoringPointRubricInfo.from_entity(p) for p in sample.scoring_points],
+        )
+
+
+class ScoringShardDetail(BaseModel, frozen=True):
+    """交付独立裁判子代理的分片判分数据包详情。"""
+
+    #: 实验唯一标识。
+    experiment_id: str
+    #: 当前 1 基训练步号。
+    step: int
+    #: 当前裁判分片标识。
+    shard_id: str
+    #: 所属评测轨道枚举。
+    track: EvalTrack
+    #: 被评判的数字人版本号。
+    evaluated_generation_id: str
+    #: 本分片待逐采分点裁决的题目列表。
+    items: list[ScoringQuestionInfo]
+
+
+class ScoreSubmitResult(BaseModel, frozen=True):
+    """独立裁判子代理提交分片判分后的极简回执（不暴露全局轨道或乐观锁状态）。"""
+
+    #: 已核销的裁判分片标识。
+    shard_id: str
+    #: 所属评测轨道枚举。
+    track: EvalTrack
+
+
+class TrainingSectionInfo(BaseModel, frozen=True):
+    """交付训练子代理（B1）的跨模态通用训练段落 DTO。"""
+
+    #: 单元内的 1 基段落序号。
+    section_index: int
+    #: 段落归属的主题或标准主体（公司）名称。
+    topic_key: str
+    #: 通用区间定位符（用于构建 `[source_id@locator | YYYY-MM-DD]` 溯源标签）。
+    locator: str
+    #: 经校对的段落完整正文。
+    content: str
+
+    @classmethod
+    def from_entity(cls, entity: TrainingSectionEntity) -> Self:
+        """从训练段落领域实体构造输出 DTO。
+
+        :param entity: 训练段落实体。
+        :returns: 训练段落 DTO。
+        """
+        return cls(
+            section_index=entity.section_index,
+            topic_key=entity.topic_key,
+            locator=entity.locator,
+            content=entity.content,
+        )
+
+
+class TrainingUnitInfo(BaseModel, frozen=True):
+    """交付训练子代理的单份已解锁训练资料单元 DTO。"""
+
+    #: 所属 1 基训练步号。
+    step: int
+    #: 冻结数据集中的 1 基连续资料序号。
+    seq: int
+    #: 跨渠道统一物理来源标识。
+    source_id: str
+    #: 原始资料发布时间。
+    published_at: datetime
+    #: 原始资料标题。
+    title: str
+    #: 按原始顺序排列的训练段落列表。
+    sections: list[TrainingSectionInfo]
+
+    @classmethod
+    def from_entity(cls, entity: DatasetUnitEntity) -> Self:
+        """从资料单元领域实体构造训练输入 DTO。
+
+        :param entity: 资料单元实体。
+        :returns: 训练单元 DTO。
+        """
+        return cls(
+            step=entity.step,
+            seq=entity.seq,
+            source_id=entity.source_id,
+            published_at=entity.published_at,
+            title=entity.title,
+            sections=[TrainingSectionInfo.from_entity(sec) for sec in entity.sections],
+        )
+
+
+class TrainingInfoDetail(BaseModel, frozen=True):
+    """交付训练子代理（B1）的当步（及可选已解锁历史步）训练资料包详情。"""
+
+    #: 实验唯一标识。
+    experiment_id: str
+    #: 当前正在训练的 1 基步号。
+    current_step: int
+    #: 待构建的候选数字人版本号。
+    candidate_generation_id: str
+    #: B1 唯一允许读写的草稿沙箱目录路径。
+    workspace_dir: str
+    #: 按发布时间正序排列的已解锁训练资料单元列表。
+    units: list[TrainingUnitInfo]
+
+
+class CandidateCommitResult(BaseModel, frozen=True):
+    """训练子代理封存候选数字人快照后的极简回执，实现 `GenerationIndex`。"""
+
+    #: 所属 1 基训练步号。
+    step: int
+    #: 已原子封存的只读候选版本号。
+    candidate_generation_id: str
+
+    def get_generation_index(self) -> str:
+        """读取已封存候选数字人的版本标识。
+
+        :returns: 候选版本号。
+        """
+        return self.candidate_generation_id

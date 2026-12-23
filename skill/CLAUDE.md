@@ -15,6 +15,8 @@
 | 加工 Bilibili 字幕、按原稿区间重整或按反馈局部修订加工稿 | [加工材料](process-material/SKILL.md) | 按任务选择对应子流程，正式采用后通过 `get_processed_material` 读回核对。 |
 | 按公司等场景整理已加工的字幕或迁移旧场景稿 | [场景稿整理](organize-dataset/references/scenario.md) | 逐块按视频起止时间读回，正文与覆盖的加工段逐字一致，公司归属完成定点验收。 |
 | 从用户指定的带时间场景稿制作判断题与评分点 | [判断数据集制作](organize-dataset/references/dataset.md) | 同一分 P 的 `dataset.json` 正式读回，逐题核对题面、作者判断、评分点与场景稿区间。 |
+| 按冻结数据集的 step 顺序编排数字人双轨并发训练、盲测、越界监控与熔断停批 | [数字人滚动训练与隔离编排](train-avatar/SKILL.md) | 主代理零业务上下文调度子代理、逐个完成 `audit_subagent.py` 越界审计，持久化推进至 `COMPLETED` 或确定性熔断终态。 |
+| 在单步训练沙箱内从当步资料构建或增量迭代数字人本体 Skill 包 | [数字人构建与增量迭代](distill-avatar/SKILL.md) | 在 `steps/step_XXXX/workspace/` 内完成条目级增量更新、时态改判标注与出处锚定，并提交候选版本封存。 |
 
 ## Skill 脚本的演进
 

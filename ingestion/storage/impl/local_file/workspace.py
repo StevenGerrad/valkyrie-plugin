@@ -1,11 +1,29 @@
 """本地资料写锁、Bilibili 目录定位与来源匹配。"""
-import os
-import re
-from contextlib import contextmanager
-from pathlib import Path
 
-from core.file import read_json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+import re
+
+from core.file import ReentrantFileLock, contained_path, read_json
 from ingestion.entity.platform import Platform
+from ingestion.storage.impl.local_file.avatar_repository_impl import LocalAvatarRepository
+
+
+@dataclass(frozen=True)
+class _AvatarIdRef:
+    """将整数数字人 ID 适配为 `AvatarRepository` 所需的 `AvatarIndex`。"""
+
+    #: 本地数字人整数 ID。
+    avatar_id: int
+
+    def get_avatar_index(self) -> int:
+        """读取数字人 ID。
+
+        :returns: 整数 ID。
+        """
+        return self.avatar_id
 
 
 def workspace_path(root: Path, *parts: str) -> Path:
@@ -16,14 +34,16 @@ def workspace_path(root: Path, *parts: str) -> Path:
     :returns: 可用于读写的绝对路径。
     :raises ValueError: 路径越界或被重定向。
     """
-    path = root.joinpath(*parts)
-    if not path.is_relative_to(root) or path.resolve() != path:
-        raise ValueError("资料路径超出所选范围或被重定向")
-    return path
+    try:
+        return contained_path(root, *parts)
+    except ValueError as exc:
+        raise ValueError("资料路径超出所选范围或被重定向") from exc
 
 
-def channel_directory(data: Path, avatar_id: int, platform: Platform, *, mid: int | None = None) -> Path:
-    """从博主登记表定位来源渠道。
+def channel_directory(
+    data: Path, avatar_id: int, platform: Platform, *, mid: int | None = None,
+) -> Path:
+    """通过统一的数字人只读仓储定位来源渠道目录并核对可选的 B 站 UID。
 
     :param data: 数据根目录。
     :param avatar_id: 本地数字人 ID。
@@ -31,24 +51,18 @@ def channel_directory(data: Path, avatar_id: int, platform: Platform, *, mid: in
     :param mid: 采集或加工批次登记的 B 站 UID。
     :returns: 当前博主的渠道目录。
     :raises LookupError: 博主尚未登记。
-    :raises ValueError: 博主目录名或来源账号不符。
+    :raises ValueError: 来源账号与登记记录不符或渠道目录被重定向。
+    :raises OSError: 登记表损坏或目录标识非法。
     """
-    data = data.resolve()
-    registry = workspace_path(data, "avatar.json")
-    try:
-        avatar = read_json(registry)["records"].get(str(avatar_id))
-    except FileNotFoundError as exc:
-        raise LookupError("数字人尚未登记") from exc
+    resolved_data = data.resolve()
+    avatar = LocalAvatarRepository(resolved_data).get_avatar(_AvatarIdRef(avatar_id))
     if avatar is None:
         raise LookupError("数字人尚未登记")
-    slug = avatar["slug"]
-    if not re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", slug):
-        raise ValueError("无效作者目录")
     if mid is not None and f"https://space.bilibili.com/{mid}" not in {
-        url.rstrip("/") for url in avatar.get("source_urls", [])
+        url.rstrip("/") for url in avatar.source_urls
     }:
         raise ValueError("Bilibili 来源 UID 与作者不符")
-    return workspace_path(data, slug, Platform(platform).value)
+    return workspace_path(resolved_data, avatar.slug, Platform(platform).value)
 
 
 def bilibili_directory(data: Path, avatar_id: int, *, mid: int | None = None) -> Path:
@@ -71,7 +85,9 @@ def video_part_directory(channel: Path, bvid: str, cid: int | None) -> Path:
     :returns: 当前资料的目录。
     :raises ValueError: 资料标识无效或路径被重定向。
     """
-    if not re.fullmatch(r"BV[A-Za-z0-9]+", bvid) or (cid is not None and (type(cid) is not int or cid <= 0)):
+    if not re.fullmatch(r"BV[A-Za-z0-9]+", bvid) or (
+        cid is not None and (type(cid) is not int or cid <= 0)
+    ):
         raise ValueError("无效 BV 或 CID")
     parts = (bvid,) if cid is None else (bvid, str(cid))
     return workspace_path(channel, "video_subtitle", "materials", *parts)
@@ -105,39 +121,37 @@ def read_material_index(path: Path) -> dict:
         index = read_json(path)
     except FileNotFoundError:
         return {"records": {}, "next_id": 1}
-    if not isinstance(index["records"], dict) or type(index["next_id"]) is not int or index["next_id"] < 1:
+    if (
+        not isinstance(index["records"], dict)
+        or type(index["next_id"]) is not int
+        or index["next_id"] < 1
+    ):
         raise ValueError("渠道资料索引无效")
     return index
 
 
 @contextmanager
-def write_lock():
-    """复用项目数据目录的跨进程单写锁。"""
-    with Path("data/.workspace-write.lock").open("a+b", buffering=0) as lock:
-        lock.seek(0)
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            lock.seek(0)
-            if os.name == "nt":
-                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(lock, fcntl.LOCK_UN)
+def write_lock() -> Iterator[None]:
+    """复用项目数据目录的跨进程排他写锁。"""
+    with ReentrantFileLock(Path("data/.workspace-write.lock")).acquire():
+        yield
 
 
 def find(index: dict, item: dict) -> tuple[str | None, dict]:
-    """按作者、平台、BV、CID 找到唯一记录。"""
-    hits = [(k, r) for k, r in index["records"].items()
-            if (r["author_id"], r["platform"], r["source_key"], r.get("cid")) ==
-               (item["avatar_id"], "bilibili", item["bvid"], item["cid"])
-            and r.get("content_type", "subtitle") == "subtitle"]
+    """按作者、平台、BV、CID 找到唯一记录。
+
+    :param index: 渠道资料索引字典。
+    :param item: 待匹配的资料标识字典。
+    :returns: `(记录键或 None, 记录内容字典)`。
+    :raises ValueError: 相同来源匹配到多份资料。
+    """
+    hits = [
+        (k, r)
+        for k, r in index["records"].items()
+        if (r["author_id"], r["platform"], r["source_key"], r.get("cid"))
+        == (item["avatar_id"], "bilibili", item["bvid"], item["cid"])
+        and r.get("content_type", "subtitle") == "subtitle"
+    ]
     if len(hits) > 1:
         raise ValueError("相同来源匹配到多份资料")
     return hits[0] if hits else (None, {})
-

@@ -1,0 +1,550 @@
+"""装配数字人滚动训练管控服务与子代理工作者服务，通过官方 SDK 的 stdio 传输提供零泄漏训练 MCP 接口。"""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+import logging
+from pathlib import Path
+from typing import Annotated
+
+from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
+
+from agent.common.errors import AgentError
+from agent.dataset.storage.impl.local_file.frozen_dataset_repository_impl import (
+    LocalFrozenDatasetRepository,
+)
+from agent.training.service.training_control.dto.training_control_service_dto import (
+    EvaluateStepGateParam,
+    ExperimentStatusDetail,
+    GatePolicySpec,
+    InitExperimentParam,
+    NonNegativeInt,
+    PositiveInt,
+    PrepareStepParam,
+    ReportViolationParam,
+    SlugIdentifier,
+    StepGateDecisionDetail,
+    UnitIntervalFloat,
+    ViolationResolutionDetail,
+)
+from agent.training.service.training_control.impl.training_control_service_impl import (
+    TrainingControlServiceImpl,
+)
+from agent.training.service.training_control.training_control_service import (
+    TrainingControlService,
+)
+from agent.training.service.training_worker.dto.training_worker_service_dto import (
+    CandidateCommitResult,
+    CommitCandidateParam,
+    ExamShardDetail,
+    GetTrainingInfoParam,
+    PredictionSubmitResult,
+    QuestionPredictionInput,
+    QuestionScoreInput,
+    ScoreSubmitResult,
+    ScoringShardDetail,
+    SubmitPredictionsParam,
+    SubmitScoresParam,
+    TrainingInfoDetail,
+)
+from agent.training.service.training_worker.impl.training_worker_service_impl import (
+    TrainingWorkerServiceImpl,
+)
+from agent.training.service.training_worker.training_worker_service import (
+    TrainingWorkerService,
+)
+from agent.training.storage.impl.local_file.evaluation_shard_repository_impl import (
+    LocalEvaluationShardRepository,
+)
+from agent.training.storage.impl.local_file.experiment_state_repository_impl import (
+    LocalExperimentStateRepository,
+)
+from agent.training.storage.impl.local_file.generation_snapshot_repository_impl import (
+    LocalGenerationSnapshotRepository,
+)
+from core import configure_logging, log_run
+from ingestion.service.avatar_read.impl.avatar_read_service_impl import (
+    AvatarReadServiceImpl,
+)
+from ingestion.storage.impl.local_file.avatar_repository_impl import (
+    LocalAvatarRepository,
+)
+
+logger = logging.getLogger("agent.training.interaction.mcp")
+type LocalId = Annotated[int, Field(strict=True, gt=0)]
+type TokenText = Annotated[str, Field(min_length=1, max_length=256)]
+
+
+@dataclass(frozen=True)
+class _AvatarId:
+    """将工具入参中的数字人整数 ID 适配为服务层身份索引协议。"""
+
+    #: 本地数字人整数标识。
+    value: int
+
+    def get_avatar_index(self) -> int:
+        """读取数字人整数标识。
+
+        :returns: 数字人 ID。
+        """
+        return self.value
+
+
+@dataclass(frozen=True)
+class _DatasetId:
+    """将工具入参中的冻结数据集标识适配为服务层身份索引协议。"""
+
+    #: 冻结数据集标识。
+    value: str
+
+    def get_dataset_index(self) -> str:
+        """读取数据集唯一标识。
+
+        :returns: 数据集 ID。
+        """
+        return self.value
+
+
+@dataclass(frozen=True)
+class _ExperimentId:
+    """将工具入参中的实验标识字符串适配为服务层身份索引协议。"""
+
+    #: 实验唯一标识。
+    value: str
+
+    def get_experiment_index(self) -> str:
+        """读取实验唯一标识。
+
+        :returns: 实验 ID。
+        """
+        return self.value
+
+
+@dataclass(frozen=True)
+class _TokenId:
+    """将工具入参中的一次性派工令牌字符串适配为服务层身份索引协议。"""
+
+    #: 派工令牌字符串。
+    value: str
+
+    def get_dispatch_token_index(self) -> str:
+        """读取派工令牌字符串。
+
+        :returns: 令牌 ID。
+        """
+        return self.value
+
+
+@contextmanager
+def _training_tool_errors() -> Iterator[None]:
+    """将训练服务层的可预期领域异常与校验错误统一转换为 MCP ToolError。"""
+    try:
+        yield
+    except (LookupError, AgentError, ValueError, FileExistsError, OSError) as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def create_server(
+    control_service: TrainingControlService,
+    worker_service: TrainingWorkerService,
+    avatar_scope: int | None = None,
+) -> MCPServer:
+    """注册 5 个主代理编排管控工具与 6 个上下文隔离子代理工具。
+
+    :param control_service: 主代理训练管控服务。
+    :param worker_service: 子代理工作者服务。
+    :param avatar_scope: 可选的单数字人隔离绑定 ID；未指定时按每次工具入参隔离访问。
+    :returns: 待启动的 MCP 服务端实例。
+    """
+    server = MCPServer("valkyrie-training")
+
+    def require_avatar(avatar_id: int) -> _AvatarId:
+        """校验调用的数字人 ID 是否在当前 MCP 实例的授权范围内。
+
+        :param avatar_id: 工具入参中的数字人整数 ID。
+        :returns: 适配后的身份索引。
+        :raises ToolError: 数字人超出当前 MCP 实例限定的范围。
+        """
+        if avatar_scope is not None and avatar_id != avatar_scope:
+            raise ToolError("数字人超出此训练 MCP 实例的授权范围")
+        return _AvatarId(avatar_id)
+
+    # ---------------- 主代理（Orchestrator）5 个零业务正文管控工具 ----------------
+
+    @server.tool(
+        description=(
+            "【主代理专用】在显式指定的冻结数据集上创建新的持久化滚动训练实验与空回归题池。"
+            "dataset_id 必填；返回初始实验状态与乐观锁 revision，不含任何业务题面或资料正文。"
+        ),
+    )
+    async def init_experiment(
+        avatar_id: LocalId,
+        dataset_id: SlugIdentifier,
+        experiment_id: SlugIdentifier,
+        warmup_end_step: NonNegativeInt = 1,
+        max_step: PositiveInt | None = None,
+        actor_shard_size: Annotated[int, Field(strict=True, ge=1, le=30)] = 8,
+        judge_shard_size: Annotated[int, Field(strict=True, ge=1, le=20)] = 5,
+        regression_sample_size: Annotated[int, Field(strict=True, ge=1, le=50)] = 8,
+        min_effective_questions: Annotated[int, Field(strict=True, ge=1, le=50)] = 3,
+        min_regression_questions: Annotated[int, Field(strict=True, ge=1, le=50)] = 3,
+        regression_drop_warmup_steps: Annotated[int, Field(strict=True, ge=0, le=50)] = 2,
+        forward_pass_score: UnitIntervalFloat = 0.45,
+        max_forward_fail_streak: Annotated[int, Field(strict=True, ge=1, le=50)] = 3,
+        regression_min_score: UnitIntervalFloat = 0.50,
+        regression_max_drop: UnitIntervalFloat = 0.15,
+    ) -> ExperimentStatusDetail:
+        """初始化滚动训练实验。
+
+        :param avatar_id: 数字人整数 ID。
+        :param dataset_id: 显式绑定的冻结数据集标识（必填，不设默认值）。
+        :param experiment_id: 新实验唯一标识。
+        :param warmup_end_step: 冷启动热身截止步号。
+        :param max_step: 规划推进的最大步号，为空时默认取数据集总步数。
+        :param actor_shard_size: 作答子代理单分片最大题数。
+        :param judge_shard_size: 裁判子代理单分片最大题数。
+        :param regression_sample_size: 每步历史回归抽样上限。
+        :param min_effective_questions: 计入前向失利连击的最少有效题数。
+        :param min_regression_questions: 启用回归判定的最少有效回归题数。
+        :param regression_drop_warmup_steps: 启用回归最大回撤红线的热身回归步数。
+        :param forward_pass_score: 前向盲测合格分数线。
+        :param max_forward_fail_streak: 允许连续前向未达标的最大步数。
+        :param regression_min_score: 历史回归最低合格分数线。
+        :param regression_max_drop: 历史回归允许的最大回撤幅度。
+        :returns: 新建实验的初始状态详情。
+        """
+        with log_run(), _training_tool_errors():
+            param = InitExperimentParam(
+                experiment_id=experiment_id,
+                warmup_end_step=warmup_end_step,
+                max_step=max_step,
+                gate_policy=GatePolicySpec(
+                    actor_shard_size=actor_shard_size,
+                    judge_shard_size=judge_shard_size,
+                    regression_sample_size=regression_sample_size,
+                    min_effective_questions=min_effective_questions,
+                    min_regression_questions=min_regression_questions,
+                    regression_drop_warmup_steps=regression_drop_warmup_steps,
+                    forward_pass_score=forward_pass_score,
+                    max_forward_fail_streak=max_forward_fail_streak,
+                    regression_min_score=regression_min_score,
+                    regression_max_drop=regression_max_drop,
+                ),
+            )
+            logger.info(
+                "MCP init_experiment avatar_id=%d dataset=%s exp=%s warmup=%d max_step=%s",
+                avatar_id, dataset_id, experiment_id, warmup_end_step, max_step,
+            )
+            return await control_service.init_experiment(
+                require_avatar(avatar_id), _DatasetId(dataset_id), param,
+            )
+
+    @server.tool(
+        description=(
+            "【主代理专用】只读查询实验全局生命周期状态、账本实时指标、当前步双轨子状态及待派发的活跃令牌列表。"
+        ),
+    )
+    async def get_experiment_status(
+        avatar_id: LocalId, experiment_id: SlugIdentifier,
+    ) -> ExperimentStatusDetail | None:
+        """读取实验状态与当前步活跃令牌。
+
+        :param avatar_id: 数字人整数 ID。
+        :param experiment_id: 实验唯一标识。
+        :returns: 实验状态详情，实验不存在时返回空。
+        """
+        with log_run(), _training_tool_errors():
+            return await control_service.get_experiment_status(
+                require_avatar(avatar_id), _ExperimentId(experiment_id),
+            )
+
+    @server.tool(
+        description=(
+            "【主代理专用】幂等初始化当前训练步的 workspace 草稿沙箱，"
+            "同时签发轨道 A 前向盲测作答分片令牌（A1）与轨道 B 增量训练令牌（B1）。"
+        ),
+    )
+    async def prepare_step(
+        avatar_id: LocalId,
+        experiment_id: SlugIdentifier,
+        expected_revision: PositiveInt,
+    ) -> ExperimentStatusDetail:
+        """准备当前步沙箱并签发初始双轨令牌。
+
+        :param avatar_id: 数字人整数 ID。
+        :param experiment_id: 实验唯一标识。
+        :param expected_revision: 乐观锁前置版本号。
+        :returns: 更新后的实验状态及待派发活跃令牌。
+        """
+        with log_run(), _training_tool_errors():
+            logger.info(
+                "MCP prepare_step avatar_id=%d exp=%s rev=%d",
+                avatar_id, experiment_id, expected_revision,
+            )
+            return await control_service.prepare_step(
+                require_avatar(avatar_id),
+                _ExperimentId(experiment_id),
+                PrepareStepParam(expected_revision=expected_revision),
+            )
+
+    @server.tool(
+        description=(
+            "【主代理专用】核对乐观锁 revision 后吊销越界违规子代理令牌并清理其污染产物。"
+            "首次越界仅重签该分片替换令牌（RETRY_SHARD）；同一分片二次越界立即熔断停批（ABORTED_EXPERIMENT）。"
+        ),
+    )
+    async def report_subagent_violation(
+        avatar_id: LocalId,
+        experiment_id: SlugIdentifier,
+        dispatch_token: TokenText,
+        expected_revision: PositiveInt,
+        violation_reason: Annotated[str, Field(min_length=1, max_length=2000)],
+    ) -> ViolationResolutionDetail:
+        """上报并处置越界违规子代理。
+
+        :param avatar_id: 数字人整数 ID。
+        :param experiment_id: 实验唯一标识。
+        :param dispatch_token: 违规子代理所持令牌。
+        :param expected_revision: 乐观锁前置版本号。
+        :param violation_reason: 审计脚本报告的违规详情。
+        :returns: 单分片重签令牌或实验熔断结果。
+        """
+        with log_run(), _training_tool_errors():
+            logger.warning(
+                "MCP report_subagent_violation avatar_id=%d exp=%s token=%s rev=%d reason=%s",
+                avatar_id, experiment_id, dispatch_token, expected_revision, violation_reason,
+            )
+            return await control_service.report_subagent_violation(
+                require_avatar(avatar_id),
+                _ExperimentId(experiment_id),
+                _TokenId(dispatch_token),
+                ReportViolationParam(
+                    expected_revision=expected_revision,
+                    violation_reason=violation_reason,
+                ),
+            )
+
+    @server.tool(
+        description=(
+            "【主代理专用】基于磁盘落盘的判分分片与账本执行独立门禁裁决。"
+            "支持任一轨率先完结时的短路熔断预检，以及双轨达标后的候选版本晋升与回归题池更新。"
+        ),
+    )
+    async def evaluate_step_gate(
+        avatar_id: LocalId,
+        experiment_id: SlugIdentifier,
+        expected_revision: PositiveInt,
+    ) -> StepGateDecisionDetail:
+        """执行当前步独立门禁裁决。
+
+        :param avatar_id: 数字人整数 ID。
+        :param experiment_id: 实验唯一标识。
+        :param expected_revision: 乐观锁前置版本号。
+        :returns: 门禁裁决详情。
+        """
+        with log_run(), _training_tool_errors():
+            logger.info(
+                "MCP evaluate_step_gate avatar_id=%d exp=%s rev=%d",
+                avatar_id, experiment_id, expected_revision,
+            )
+            return await control_service.evaluate_step_gate(
+                require_avatar(avatar_id),
+                _ExperimentId(experiment_id),
+                EvaluateStepGateParam(expected_revision=expected_revision),
+            )
+
+    # ---------------- 子代理（Worker）6 个一次性令牌隔离工具 ----------------
+
+    @server.tool(
+        description=(
+            "【盲测作答子代理 A1/B2 专用】凭一次性作答令牌读取本分片脱敏考题列表（仅含坐标、提问时点与题面）。"
+        ),
+    )
+    async def get_exam_questions(
+        avatar_id: LocalId, dispatch_token: TokenText,
+    ) -> ExamShardDetail:
+        """读取盲测分片脱敏考题。
+
+        :param avatar_id: 数字人整数 ID。
+        :param dispatch_token: A1 或 B2 槽位一次性令牌。
+        :returns: 脱敏考卷与唯一允许读取的数字人目录。
+        """
+        with log_run(), _training_tool_errors():
+            return await worker_service.get_exam_questions(
+                require_avatar(avatar_id), _TokenId(dispatch_token),
+            )
+
+    @server.tool(
+        description=(
+            "【盲测作答子代理 A1/B2 专用】提交并封存本分片完整答卷，自动核销作答令牌。"
+        ),
+    )
+    async def submit_exam_predictions(
+        avatar_id: LocalId,
+        dispatch_token: TokenText,
+        answers: Annotated[list[QuestionPredictionInput], Field(min_length=1)],
+    ) -> PredictionSubmitResult:
+        """提交封存盲测答卷分片。
+
+        :param avatar_id: 数字人整数 ID。
+        :param dispatch_token: A1 或 B2 槽位一次性令牌。
+        :param answers: 覆盖本分片全部题目的答卷列表。
+        :returns: 极简答卷封存回执。
+        """
+        with log_run(), _training_tool_errors():
+            return await worker_service.submit_exam_predictions(
+                require_avatar(avatar_id),
+                _TokenId(dispatch_token),
+                SubmitPredictionsParam(answers=answers),
+            )
+
+    @server.tool(
+        description=(
+            "【独立裁判子代理 A2/B3 专用】凭一次性裁判令牌读取本分片题面、封存考生答卷及官方结构化采分点标准。"
+        ),
+    )
+    async def get_scoring_packet(
+        avatar_id: LocalId, dispatch_token: TokenText,
+    ) -> ScoringShardDetail:
+        """读取独立裁判分片判分包。
+
+        :param avatar_id: 数字人整数 ID。
+        :param dispatch_token: A2 或 B3 槽位一次性令牌。
+        :returns: 分片判分数据包详情。
+        """
+        with log_run(), _training_tool_errors():
+            return await worker_service.get_scoring_packet(
+                require_avatar(avatar_id), _TokenId(dispatch_token),
+            )
+
+    @server.tool(
+        description=(
+            "【独立裁判子代理 A2/B3 专用】提交本分片逐题逐采分点裁决结果并核销裁判令牌。"
+        ),
+    )
+    async def submit_exam_scores(
+        avatar_id: LocalId,
+        dispatch_token: TokenText,
+        scores: Annotated[list[QuestionScoreInput], Field(min_length=1)],
+    ) -> ScoreSubmitResult:
+        """提交独立裁判分片评分结果。
+
+        :param avatar_id: 数字人整数 ID。
+        :param dispatch_token: A2 或 B3 槽位一次性令牌。
+        :param scores: 覆盖本分片全部题目与采分点的裁决列表。
+        :returns: 极简判分提交回执。
+        """
+        with log_run(), _training_tool_errors():
+            return await worker_service.submit_exam_scores(
+                require_avatar(avatar_id),
+                _TokenId(dispatch_token),
+                SubmitScoresParam(scores=scores),
+            )
+
+    @server.tool(
+        description=(
+            "【训练子代理 B1 专用】凭一次性训练令牌读取当前步（及可选不超过当前步的历史步）的通用训练段落资料。"
+        ),
+    )
+    async def get_training_info(
+        avatar_id: LocalId,
+        dispatch_token: TokenText,
+        lookback_steps: list[PositiveInt] | None = None,
+    ) -> TrainingInfoDetail:
+        """读取已解锁的训练步资料包。
+
+        :param avatar_id: 数字人整数 ID。
+        :param dispatch_token: B1 训练槽位一次性令牌。
+        :param lookback_steps: 可选的历史回看步号列表（不得超过当前步）。
+        :returns: 训练资料详情。
+        """
+        with log_run(), _training_tool_errors():
+            return await worker_service.get_training_info(
+                require_avatar(avatar_id),
+                _TokenId(dispatch_token),
+                GetTrainingInfoParam(lookback_steps=lookback_steps),
+            )
+
+    @server.tool(
+        description=(
+            "【训练子代理 B1 专用】校验并原子封存 workspace 草稿沙箱至只读 candidate 目录，核销训练令牌。"
+        ),
+    )
+    async def commit_candidate_generation(
+        avatar_id: LocalId,
+        dispatch_token: TokenText,
+        change_summary: Annotated[str, Field(min_length=1, max_length=4000)],
+    ) -> CandidateCommitResult:
+        """封存当步候选数字人快照。
+
+        :param avatar_id: 数字人整数 ID。
+        :param dispatch_token: B1 训练槽位一次性令牌。
+        :param change_summary: 本步核心知识新增与修订摘要。
+        :returns: 极简候选版本封存回执。
+        """
+        with log_run(), _training_tool_errors():
+            return await worker_service.commit_candidate_generation(
+                require_avatar(avatar_id),
+                _TokenId(dispatch_token),
+                CommitCandidateParam(change_summary=change_summary),
+            )
+
+    return server
+
+
+def main() -> None:
+    """解析命令行工作区配置，装配高内聚仓储与服务层并通过 stdio 启动训练 MCP 服务。"""
+    parser = argparse.ArgumentParser(description="Valkyrie 数字人滚动训练与盲测隔离 MCP")
+    parser.add_argument(
+        "--workspace",
+        type=Path,
+        default=Path.cwd(),
+        help="包含 data/avatar.json、dataset/ 与 training/ 的工作区根目录",
+    )
+    parser.add_argument(
+        "--avatar-id",
+        type=int,
+        help="可选：将此 MCP 实例绑定到单一数字人整数 ID",
+    )
+    parser.add_argument(
+        "--skeleton-dir",
+        type=Path,
+        default=None,
+        help="可选：冷启动首步复制的空白数字人骨架目录（默认取工作区 skill/distill-avatar/assets/avatar-skeleton）",
+    )
+    args = parser.parse_args()
+    if args.avatar_id is not None and args.avatar_id <= 0:
+        parser.error("--avatar-id 必须是正整数")
+
+    workspace = args.workspace.resolve()
+    skeleton_dir = (
+        args.skeleton_dir.resolve()
+        if args.skeleton_dir is not None
+        else (workspace / "skill" / "distill-avatar" / "assets" / "avatar-skeleton").resolve()
+    )
+    training_root = workspace / "training"
+    avatar_repo = LocalAvatarRepository(workspace / "data")
+    avatar_service = AvatarReadServiceImpl(avatar_repo)
+    dataset_repo = LocalFrozenDatasetRepository(workspace / "dataset")
+    state_repo = LocalExperimentStateRepository(training_root)
+    eval_repo = LocalEvaluationShardRepository(training_root)
+    snapshot_repo = LocalGenerationSnapshotRepository(training_root, skeleton_dir)
+    control_service = TrainingControlServiceImpl(
+        avatar_service, dataset_repo, state_repo, eval_repo, snapshot_repo,
+    )
+    worker_service = TrainingWorkerServiceImpl(
+        avatar_service, dataset_repo, state_repo, eval_repo, snapshot_repo,
+    )
+
+    with configure_logging(workspace / "logs" / "training", logger_name="agent"):
+        logger.info("启动 valkyrie-training stdio MCP 服务 workspace=%s", workspace)
+        create_server(control_service, worker_service, args.avatar_id).run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()
