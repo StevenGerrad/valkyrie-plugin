@@ -36,15 +36,31 @@ def build_synthetic_workspace(root: Path) -> Path:
         encoding="utf-8",
     )
 
-    skeleton = root / "skill" / "distill-avatar" / "assets" / "avatar-skeleton"
-    (skeleton / "references" / "companies").mkdir(parents=True, exist_ok=True)
-    (skeleton / "SKILL.md").write_text(
-        "---\nname: test-avatar\ndescription: 测试数字人骨架\n---\n\n# 核心框架\n初始骨架\n",
+    skeleton_v1 = (
+        root / "agent" / "skill" / "v0" / "v0_0" / "v0_0_1"
+        / "distill-avatar" / "assets" / "avatar-skeleton"
+    )
+    (skeleton_v1 / "references" / "companies").mkdir(parents=True, exist_ok=True)
+    (skeleton_v1 / "SKILL.md").write_text(
+        "---\nname: test-avatar\ndescription: 测试数字人骨架 v0.0.1\n---\n\n# 核心框架\n初始骨架 v0.0.1\n",
         encoding="utf-8",
     )
-    (skeleton / "references" / "methodology.md").write_text("# 方法论\n", encoding="utf-8")
-    (skeleton / "references" / "macro-and-market.md").write_text("# 宏观\n", encoding="utf-8")
-    (skeleton / "references" / "companies" / "_README.md").write_text("# 公司卡说明\n", encoding="utf-8")
+    (skeleton_v1 / "references" / "methodology.md").write_text("# 方法论\n", encoding="utf-8")
+    (skeleton_v1 / "references" / "macro-and-market.md").write_text("# 宏观\n", encoding="utf-8")
+    (skeleton_v1 / "references" / "companies" / "_README.md").write_text("# 公司卡说明\n", encoding="utf-8")
+
+    skeleton_v2 = (
+        root / "agent" / "skill" / "v0" / "v0_0" / "v0_0_2"
+        / "distill-avatar" / "assets" / "avatar-skeleton"
+    )
+    (skeleton_v2 / "references").mkdir(parents=True, exist_ok=True)
+    (skeleton_v2 / "SKILL.md").write_text(
+        "---\nname: test-avatar\ndescription: 测试数字人骨架 v0.0.2\n---\n\n# 核心框架\n初始纯抽象骨架 v0.0.2\n",
+        encoding="utf-8",
+    )
+    (skeleton_v2 / "references" / "business-and-valuation.md").write_text("# 商业模式与估值\n", encoding="utf-8")
+    (skeleton_v2 / "references" / "trading-and-risk.md").write_text("# 交易与风控\n", encoding="utf-8")
+    (skeleton_v2 / "references" / "macro-and-market.md").write_text("# 宏观与赛道\n", encoding="utf-8")
 
     ds_base = root / "dataset" / "test_blogger"
     ds_files = ds_base / "common_dataset"

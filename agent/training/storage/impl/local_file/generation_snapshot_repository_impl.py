@@ -12,6 +12,7 @@ from agent.common.index import (
     GenerationIndex,
     ResolvedAvatarIndex,
 )
+from agent.training.entity.experiment_entity import skill_version_dir_parts
 from agent.training.entity.generation_entity import GenerationVersionEntity
 from agent.training.storage.impl.local_file.training_paths import (
     experiment_dir,
@@ -39,25 +40,50 @@ def _compute_dir_manifest(root_dir: Path) -> dict[str, str]:
 class LocalGenerationSnapshotRepository:
     """在 `training/<slug>/<experiment_id>/` 内同盘原子管理数字人草稿沙箱、只读候选与正式代际库。"""
 
-    def __init__(self, training_root: Path, skeleton_dir: Path) -> None:
-        """绑定本地训练目录与首步冷启动使用的标准空白骨架目录。
+    def __init__(
+        self,
+        training_root: Path,
+        skill_root: Path,
+        *,
+        skeleton_dir_override: Path | None = None,
+    ) -> None:
+        """绑定本地训练目录与版本化驱动 Skill 根目录（`workspace / "agent" / "skill"`）。
 
         :param training_root: 一级 `training/` 目录路径。
-        :param skeleton_dir: 标准空白数字人骨架目录路径。
+        :param skill_root: 存放各版本驱动 Skill 包的 `agent/skill/` 根目录路径。
+        :param skeleton_dir_override: 可选的空白骨架目录覆盖路径（供显式命令行参数或测试夹具使用）。
         """
         #: 已解析的 `training/` 根目录。
         self._training_root = training_root.resolve()
-        #: 已解析的标准空白数字人骨架目录。
-        self._skeleton_dir = skeleton_dir.resolve()
+        #: 已解析的 `agent/skill/` 根目录。
+        self._skill_root = skill_root.resolve()
+        #: 可选的显式空白骨架覆盖目录。
+        self._skeleton_dir_override = (
+            skeleton_dir_override.resolve() if skeleton_dir_override is not None else None
+        )
         #: 共享排他写锁。
         self._lock = shared_training_lock(self._training_root)
 
-    def skeleton_skill_dir(self) -> str:
-        """返回无父代基线（冷启动首步）所用的标准空白数字人骨架规范路径字符串。
+    def _resolve_skeleton_path(self, skill_version: str) -> Path:
+        """按三段式版本号解析不含点号的下划线空白骨架目录路径。
 
+        :param skill_version: 三段式驱动 Skill 版本号（如 `v0.0.2`）。
+        :returns: 空白骨架目录绝对路径。
+        """
+        if self._skeleton_dir_override is not None:
+            return self._skeleton_dir_override
+        p_maj, p_min, p_pat = skill_version_dir_parts(skill_version)
+        return contained_path(
+            self._skill_root, p_maj, p_min, p_pat, "distill-avatar", "assets", "avatar-skeleton",
+        )
+
+    def skeleton_skill_dir(self, skill_version: str) -> str:
+        """返回指定实验驱动版本对应的冷启动空白数字人骨架规范路径字符串。
+
+        :param skill_version: 三段式驱动 Skill 版本号。
         :returns: 规范化的骨架目录路径。
         """
-        return self._skeleton_dir.as_posix()
+        return self._resolve_skeleton_path(skill_version).as_posix()
 
     def _workspace_path(
         self,
@@ -175,6 +201,8 @@ class LocalGenerationSnapshotRepository:
         experiment: ExperimentIndex,
         step: int,
         parent_generation: GenerationIndex | None,
+        *,
+        skill_version: str,
     ) -> str:
         """初始化或重置指定训练步的 `workspace/` 草稿沙箱并清理残留 `candidate/`。
 
@@ -182,6 +210,7 @@ class LocalGenerationSnapshotRepository:
         :param experiment: 实验身份索引。
         :param step: 1 基步号。
         :param parent_generation: 父代正式版本索引，首步为空。
+        :param skill_version: 实验绑定的三段式驱动 Skill 版本号。
         :returns: 初始化完成的 `workspace` 规范路径字符串。
         """
         with self._lock.acquire():
@@ -199,7 +228,7 @@ class LocalGenerationSnapshotRepository:
                     "skill",
                 )
                 if parent_generation is not None
-                else self._skeleton_dir
+                else self._resolve_skeleton_path(skill_version)
             )
             if not source_dir.exists():
                 raise OSError(f"数字人基线或骨架目录不存在：{source_dir}")

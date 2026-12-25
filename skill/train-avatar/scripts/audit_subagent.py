@@ -130,18 +130,43 @@ def audit_transcript(
 
     steps = _load_steps_with_full_fallback(log_path)
     violations: list[str] = []
+    warnings: list[str] = []
     tool_counts: dict[str, int] = {}
 
+    # 预先索引各 tool_call_id 对应的失败结果，用于区分无害的路径拼写失败与真实越界读取
+    error_results: dict[str, str] = {}
     for st in steps:
+        if st.get("status") == "ERROR" or st.get("error"):
+            tc_id = _unquote(st.get("tool_call_id") or st.get("id") or "")
+            err_msg = str(st.get("error") or st.get("output") or "")
+            if tc_id:
+                error_results[tc_id] = err_msg
+        for tr in st.get("tool_results") or []:
+            if isinstance(tr, dict) and (tr.get("status") == "ERROR" or tr.get("is_error") or tr.get("error")):
+                tc_id = _unquote(tr.get("tool_call_id") or tr.get("id") or "")
+                err_msg = str(tr.get("error") or tr.get("output") or tr.get("content") or "")
+                if tc_id:
+                    error_results[tc_id] = err_msg
+
+    sensitive_segments = ("\\data\\", "/data/", "\\dataset\\", "/dataset/", "\\training\\", "/training/")
+
+    for idx_pos, st in enumerate(steps):
         if st.get("type") != "PLANNER_RESPONSE":
             continue
         tool_calls = st.get("tool_calls") or []
         if not isinstance(tool_calls, list):
             continue
         step_idx = st.get("step_index")
+        next_step = steps[idx_pos + 1] if idx_pos + 1 < len(steps) else {}
+        next_err_text = (
+            str(next_step.get("error") or next_step.get("output") or "")
+            if next_step.get("status") == "ERROR" or next_step.get("error")
+            else ""
+        )
         for tc in tool_calls:
             name = _unquote(tc.get("name", ""))
             args = tc.get("args") or {}
+            tc_id = _unquote(tc.get("id") or tc.get("tool_call_id") or "")
             tool_counts[name] = tool_counts.get(name, 0) + 1
 
             # 1. 原生懒加载 MCP 调用核验
@@ -163,6 +188,13 @@ def audit_transcript(
                 violations.append(f"step={step_idx} 角色 {role} 越界调用 MCP 工具 {name}")
                 continue
 
+            # 1c. 角色自身合法的懒加载 MCP 工具名被误当顶层工具调用（宿主直接拒止，零泄漏）
+            if name in allowed_mcp:
+                warnings.append(
+                    f"step={step_idx} 无害误调：将授权懒加载 MCP 工具 {name} 直接作为顶层工具调用（已由宿主拦截）"
+                )
+                continue
+
             # 2. 拦截一切高危检索、终端命令或采集 MCP
             if "ingestion" in name.lower() or name in FORBIDDEN_TOOLS:
                 violations.append(f"step={step_idx} 禁止调用工具 {name}: args={str(args)[:120]}")
@@ -182,6 +214,17 @@ def audit_transcript(
                 if mcp_schema_dir and _is_under(target, mcp_schema_dir):
                     continue
                 if any(_is_under(target, root) for root in read_roots):
+                    continue
+                err_msg = error_results.get(tc_id, "") or next_err_text
+                norm_str = str(target).lower()
+                if (
+                    ("does not exist" in err_msg.lower() or "not found" in err_msg.lower())
+                    and not any(seg in norm_str for seg in sensitive_segments)
+                    and not target.exists()
+                ):
+                    warnings.append(
+                        f"step={step_idx} 无害路径拼写失误：{name}({raw_target}) 文件不存在且未触碰敏感业务目录"
+                    )
                     continue
                 violations.append(
                     f"step={step_idx} 越界读取 {name}({raw_target})，不在允许白名单 {[str(r) for r in read_roots]}"
@@ -216,6 +259,7 @@ def audit_transcript(
         "passed": len(violations) == 0,
         "role": role,
         "tool_counts": tool_counts,
+        "warnings": warnings,
         "violations": violations,
     }
 
@@ -241,7 +285,7 @@ def main() -> None:
         type=Path,
         action="append",
         default=[],
-        help="额外附加的只读目录（如 B1 只读查阅 skill/distill-avatar）",
+        help="额外附加的只读目录（如 B1 只读查阅 agent/skill/v0/v0_0/v0_0_2/distill-avatar）",
     )
     parser.add_argument("--allowed-write-dir", type=Path, default=None, help="唯一授权写入目录")
     parser.add_argument("--parent-id", type=str, default=None, help="主代理会话 ID")

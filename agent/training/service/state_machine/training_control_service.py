@@ -8,7 +8,7 @@ from agent.common.index import (
     DispatchTokenIndex,
     ExperimentIndex,
 )
-from agent.training.service.training_control.dto.training_control_service_dto import (
+from agent.training.service.state_machine.dto.training_control_service_dto import (
     EvaluateStepGateParam,
     ExperimentStatusDetail,
     InitExperimentParam,

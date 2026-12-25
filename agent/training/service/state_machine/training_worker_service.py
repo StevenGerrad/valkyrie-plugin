@@ -3,7 +3,7 @@
 from typing import Protocol
 
 from agent.common.index import AvatarIndex, DispatchTokenIndex
-from agent.training.service.training_worker.dto.training_worker_service_dto import (
+from agent.training.service.state_machine.dto.training_worker_service_dto import (
     CandidateCommitResult,
     CommitCandidateParam,
     ExamShardDetail,

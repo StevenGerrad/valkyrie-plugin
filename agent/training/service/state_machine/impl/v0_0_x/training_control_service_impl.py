@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 
 from agent.common.avatar_guard import require_registered_avatar
 from agent.common.errors import (
@@ -36,6 +37,7 @@ from agent.training.entity.experiment_entity import (
     TrackBStatus,
     ViolationAction,
     WorkerRole,
+    parse_skill_version,
 )
 from agent.training.entity.regression_pool_entity import (
     PoolQuestionRefEntity,
@@ -45,7 +47,7 @@ from agent.training.service.sandbox_policy import (
     COLD_START_GENERATION_ID,
     resolve_token_sandbox,
 )
-from agent.training.service.training_control.dto.training_control_service_dto import (
+from agent.training.service.state_machine.dto.training_control_service_dto import (
     ActiveTokenInfo,
     EvaluateStepGateParam,
     ExperimentStatusDetail,
@@ -83,7 +85,12 @@ class _GenerationRef:
 
 
 class TrainingControlServiceImpl:
-    """基于独立的数据集仓储、实验状态仓储、评测分片仓储与代际快照仓储实现主代理训练管控服务。"""
+    """基于独立的数据集仓储、实验状态仓储、评测分片仓储与代际快照仓储实现 `0.0.x` 主代理训练管控状态机。"""
+
+    #: 当前实现归属的实验状态机系列版本。
+    STATE_MACHINE_VERSION = "0.0.x"
+    #: 当前状态机兼容的 `(major, minor)` 驱动 Skill 版本前缀。
+    COMPATIBLE_SERIES = (0, 0)
 
     def __init__(
         self,
@@ -258,6 +265,18 @@ class TrainingControlServiceImpl:
                 f"warmup_end_step ({param.warmup_end_step}) 不能大于 max_step ({resolved_max_step})",
             )
 
+        maj, minor, _ = parse_skill_version(param.skill_version)
+        if (maj, minor) != self.COMPATIBLE_SERIES:
+            raise ValueError(
+                f"skill_version ({param.skill_version}) 与当前状态机版本 "
+                f"{self.STATE_MACHINE_VERSION} 不兼容",
+            )
+        skeleton_path = Path(self._snapshot_repo.skeleton_skill_dir(param.skill_version))
+        if not skeleton_path.exists():
+            raise LookupError(
+                f"驱动 Skill 版本 {param.skill_version} 对应的空白骨架目录不存在：{skeleton_path}",
+            )
+
         now = datetime.now(timezone.utc)
         initial_status = (
             ExperimentStatus.WARMUP
@@ -268,6 +287,8 @@ class TrainingControlServiceImpl:
             experiment_id=param.experiment_id,
             avatar_id=avatar.get_avatar_index(),
             dataset_id=dataset_id,
+            state_machine_version=self.STATE_MACHINE_VERSION,
+            skill_version=param.skill_version,
             status=initial_status,
             warmup_end_step=param.warmup_end_step,
             max_step=resolved_max_step,
@@ -345,6 +366,7 @@ class TrainingControlServiceImpl:
             exp,
             exp.current_step,
             _GenerationRef(parent_gen) if parent_gen is not None else None,
+            skill_version=exp.skill_version,
         )
 
         now = datetime.now(timezone.utc)
@@ -547,6 +569,7 @@ class TrainingControlServiceImpl:
                 exp,
                 step,
                 _GenerationRef(parent_gen) if parent_gen is not None else None,
+                skill_version=exp.skill_version,
             )
             reg_actor_ids = step_state.active_shard_ids(WorkerRole.B2_REGRESSION_ACTOR)
             reg_judge_ids = step_state.active_shard_ids(WorkerRole.B3_REGRESSION_JUDGE)

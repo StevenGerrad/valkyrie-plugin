@@ -5,9 +5,35 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+import re
 import secrets
 
 from agent.common.index import QuestionCoord
+
+_SKILL_VERSION_RE = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+
+
+def parse_skill_version(skill_version: str) -> tuple[int, int, int]:
+    """解析并校验三段式实验驱动 Skill 版本号（如 `v0.0.2`）。
+
+    :param skill_version: 三段式版本字符串。
+    :returns: `(major, minor, patch)` 整数三元组。
+    :raises ValueError: 版本字符串不符合 `vX.Y.Z` 规范。
+    """
+    match = _SKILL_VERSION_RE.fullmatch(skill_version)
+    if match is None:
+        raise ValueError(f"非法的三段式 skill_version：{skill_version}（应为 vX.Y.Z）")
+    return int(match.group(1)), int(match.group(2)), int(match.group(3))
+
+
+def skill_version_dir_parts(skill_version: str) -> tuple[str, str, str]:
+    """将三段式版本号映射为不含点号的下划线三级目录段（如 `v0.0.2 -> ('v0', 'v0_0', 'v0_0_2')`）。
+
+    :param skill_version: 三段式版本字符串。
+    :returns: `(vX, vX_Y, vX_Y_Z)` 目录名三元组。
+    """
+    maj, minor, patch = parse_skill_version(skill_version)
+    return f"v{maj}", f"v{maj}_{minor}", f"v{maj}_{minor}_{patch}"
 
 
 class ExperimentStatus(StrEnum):
@@ -161,6 +187,10 @@ class ExperimentEntity:
     avatar_id: int
     #: 绑定的冻结数据集标识。
     dataset_id: str
+    #: 绑定的实验状态机系列版本号（如 `0.0.x`）。
+    state_machine_version: str
+    #: 绑定的实验驱动 Skill 三段式版本号（如 `v0.0.2`）。
+    skill_version: str
     #: 当前实验生命周期状态。
     status: ExperimentStatus
     #: 冷启动热身截止步号（0 表示不设热身步）。

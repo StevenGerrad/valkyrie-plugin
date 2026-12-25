@@ -26,17 +26,14 @@ from agent.training.entity.experiment_entity import (
     ViolationAction,
     WorkerRole,
 )
-from agent.training.service.training_control.dto.training_control_service_dto import (
+from agent.training.service.state_machine.dto.training_control_service_dto import (
     EvaluateStepGateParam,
     GatePolicySpec,
     InitExperimentParam,
     PrepareStepParam,
     ReportViolationParam,
 )
-from agent.training.service.training_control.impl.training_control_service_impl import (
-    TrainingControlServiceImpl,
-)
-from agent.training.service.training_worker.dto.training_worker_service_dto import (
+from agent.training.service.state_machine.dto.training_worker_service_dto import (
     CommitCandidateParam,
     GetTrainingInfoParam,
     PointScoreInput,
@@ -45,7 +42,9 @@ from agent.training.service.training_worker.dto.training_worker_service_dto impo
     SubmitPredictionsParam,
     SubmitScoresParam,
 )
-from agent.training.service.training_worker.impl.training_worker_service_impl import (
+from agent.training.service.state_machine.impl.v0_0_x import (
+    STATE_MACHINE_VERSION,
+    TrainingControlServiceImpl,
     TrainingWorkerServiceImpl,
 )
 from agent.training.storage.impl.local_file.evaluation_shard_repository_impl import (
@@ -142,12 +141,12 @@ class TrainingWorkflowServiceTest(unittest.IsolatedAsyncioTestCase):
         :returns: `(control_service, worker_service, state_repo, eval_repo)`。
         """
         training_root = ws / "training"
-        skeleton = ws / "skill" / "distill-avatar" / "assets" / "avatar-skeleton"
+        skill_root = ws / "agent" / "skill"
         avatar_svc = AvatarReadServiceImpl(LocalAvatarRepository(ws / "data"))
         ds_repo = LocalFrozenDatasetRepository(ws / "dataset")
         state_repo = LocalExperimentStateRepository(training_root)
         eval_repo = LocalEvaluationShardRepository(training_root)
-        snap_repo = LocalGenerationSnapshotRepository(training_root, skeleton)
+        snap_repo = LocalGenerationSnapshotRepository(training_root, skill_root)
         control = TrainingControlServiceImpl(
             avatar_svc, ds_repo, state_repo, eval_repo, snap_repo,
         )
@@ -253,6 +252,7 @@ class TrainingWorkflowServiceTest(unittest.IsolatedAsyncioTestCase):
                 dataset,
                 InitExperimentParam(
                     experiment_id="exp-lifecycle-01",
+                    skill_version="v0.0.2",
                     warmup_end_step=1,
                     max_step=3,
                     gate_policy=GatePolicySpec(
@@ -265,6 +265,8 @@ class TrainingWorkflowServiceTest(unittest.IsolatedAsyncioTestCase):
                 ),
             )
             self.assertEqual(st.status, ExperimentStatus.WARMUP)
+            self.assertEqual(st.state_machine_version, STATE_MACHINE_VERSION)
+            self.assertEqual(st.skill_version, "v0.0.2")
 
             # 核对磁盘 experiment.json 不含 slug、trained_up_to_step 或任何累计派生计数器
             exp_json = json.loads(
@@ -495,6 +497,7 @@ class TrainingWorkflowServiceTest(unittest.IsolatedAsyncioTestCase):
                 dataset,
                 InitExperimentParam(
                     experiment_id="exp-reg-halt",
+                    skill_version="v0.0.1",
                     warmup_end_step=1,
                     max_step=3,
                     gate_policy=GatePolicySpec(
@@ -569,6 +572,7 @@ class TrainingWorkflowServiceTest(unittest.IsolatedAsyncioTestCase):
                 dataset,
                 InitExperimentParam(
                     experiment_id="exp-violation",
+                    skill_version="v0.0.2",
                     warmup_end_step=0,
                     max_step=2,
                     gate_policy=GatePolicySpec(actor_shard_size=3),
@@ -650,6 +654,68 @@ class TrainingWorkflowServiceTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res2.action, ViolationAction.ABORTED_EXPERIMENT)
             self.assertEqual(res2.experiment_status, ExperimentStatus.ABORTED_VIOLATION)
             self.assertIsNone(res2.replacement_token)
+
+    async def test_skill_version_skeleton_resolution_and_legacy_compat(self) -> None:
+        """验证下划线路径动态骨架解析、状态机版本不兼容拦截与旧版 experiment.json 兼容读取。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = build_synthetic_workspace(Path(tmp))
+            control, _, _, _ = self._wire_services(ws)
+            avatar = _AvatarRef(1)
+            dataset = _DatasetRef("common_dataset")
+
+            # 1. 不兼容的状态机系列号（v0.1.0 vs 0.0.x）立即拦截
+            with self.assertRaises(ValueError):
+                await control.init_experiment(
+                    avatar,
+                    dataset,
+                    InitExperimentParam(
+                        experiment_id="exp-bad-series",
+                        skill_version="v0.1.0",
+                    ),
+                )
+
+            # 2. 不存在的驱动 Skill 骨架目录立即拦截
+            with self.assertRaises(LookupError):
+                await control.init_experiment(
+                    avatar,
+                    dataset,
+                    InitExperimentParam(
+                        experiment_id="exp-missing-skill",
+                        skill_version="v0.0.99",
+                    ),
+                )
+
+            # 3. v0.0.2 动态加载无 companies/ 的纯抽象骨架
+            st_v2 = await control.init_experiment(
+                avatar,
+                dataset,
+                InitExperimentParam(
+                    experiment_id="exp-v0_0_2-check",
+                    skill_version="v0.0.2",
+                    warmup_end_step=1,
+                    max_step=2,
+                ),
+            )
+            st_prep = await control.prepare_step(
+                avatar,
+                _ExpRef("exp-v0_0_2-check"),
+                PrepareStepParam(expected_revision=st_v2.revision),
+            )
+            assert st_prep.step_progress is not None
+            ws_dir = Path(st_prep.step_progress.workspace_dir)
+            self.assertTrue((ws_dir / "references" / "business-and-valuation.md").exists())
+            self.assertFalse((ws_dir / "references" / "companies").exists())
+
+            # 4. 模拟旧版 v0.0.1 落盘的 experiment.json（无 state_machine_version/skill_version）可无缝读回
+            exp_file = ws / "training" / "test_blogger" / "exp-v0_0_2-check" / "experiment.json"
+            raw = json.loads(exp_file.read_text(encoding="utf-8"))
+            raw.pop("state_machine_version", None)
+            raw.pop("skill_version", None)
+            exp_file.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+            legacy = await control.get_experiment_status(avatar, _ExpRef("exp-v0_0_2-check"))
+            assert legacy is not None
+            self.assertEqual(legacy.state_machine_version, "0.0.x")
+            self.assertEqual(legacy.skill_version, "v0.0.1")
 
 
 if __name__ == "__main__":

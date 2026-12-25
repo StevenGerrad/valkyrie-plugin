@@ -26,6 +26,9 @@ from agent.training.entity.experiment_entity import (
 )
 
 type SlugIdentifier = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$")]
+type SkillVersionText = Annotated[
+    str, Field(pattern=r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$"),
+]
 type PositiveInt = Annotated[int, Field(strict=True, ge=1)]
 type NonNegativeInt = Annotated[int, Field(strict=True, ge=0)]
 type UnitIntervalFloat = Annotated[float, Field(ge=0.0, le=1.0)]
@@ -103,6 +106,8 @@ class InitExperimentParam(BaseModel, frozen=True):
 
     #: 新实验唯一标识。
     experiment_id: SlugIdentifier
+    #: 显式绑定的实验驱动 Skill 三段式版本号（如 `v0.0.2`）。
+    skill_version: SkillVersionText
     #: 冷启动热身截止步号（0 表示不设热身步）。
     warmup_end_step: NonNegativeInt = 1
     #: 本次实验规划推进的最大步号（为空时默认推进至冻结数据集总步数）。
@@ -253,6 +258,10 @@ class ExperimentStatusDetail(BaseModel, frozen=True):
     avatar_id: int
     #: 绑定的冻结数据集标识。
     dataset_id: str
+    #: 绑定的实验状态机系列版本号（如 `0.0.x`）。
+    state_machine_version: str
+    #: 绑定的实验驱动 Skill 三段式版本号（如 `v0.0.2`）。
+    skill_version: str
     #: 当前实验生命周期状态。
     status: ExperimentStatus
     #: 冷启动热身截止步号。
@@ -308,6 +317,8 @@ class ExperimentStatusDetail(BaseModel, frozen=True):
             experiment_id=entity.experiment_id,
             avatar_id=entity.avatar_id,
             dataset_id=entity.dataset_id,
+            state_machine_version=entity.state_machine_version,
+            skill_version=entity.skill_version,
             status=entity.status,
             warmup_end_step=entity.warmup_end_step,
             max_step=entity.max_step,

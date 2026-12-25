@@ -13,9 +13,10 @@ from agent.training.entity.generation_entity import GenerationVersionEntity
 class GenerationSnapshotRepository(Protocol):
     """管理数字人 Skill 本体目录从单步草稿沙箱到只读候选快照再到正式代际库的版本化存储。"""
 
-    def skeleton_skill_dir(self) -> str:
-        """返回无父代基线（冷启动首步）所用的标准空白数字人骨架目录标识路径。
+    def skeleton_skill_dir(self, skill_version: str) -> str:
+        """返回指定实验驱动版本（如 `v0.0.2`）对应的冷启动空白数字人骨架目录路径。
 
+        :param skill_version: 三段式驱动 Skill 版本号。
         :returns: 规范化的空白骨架目录路径字符串。
         """
         ...
@@ -73,17 +74,20 @@ class GenerationSnapshotRepository(Protocol):
         experiment: ExperimentIndex,
         step: int,
         parent_generation: GenerationIndex | None,
+        *,
+        skill_version: str,
     ) -> str:
         """初始化或重置指定训练步的 `workspace/` 草稿沙箱并清理残留候选。
 
-        `parent_generation` 为空时复制初始空白骨架；非空时复制父代正式快照。
+        `parent_generation` 为空时按 `skill_version` 复制对应版本的初始空白骨架；非空时复制父代正式快照。
 
         :param avatar: 已核验携带 `slug` 的数字人身份索引。
         :param experiment: 实验身份索引。
         :param step: 1 基训练步号。
         :param parent_generation: 父代正式版本索引，首步为空。
+        :param skill_version: 实验绑定的三段式驱动 Skill 版本号。
         :returns: 初始化完成的 `workspace` 规范路径字符串。
-        :raises OSError: 父代快照或初始骨架目录不存在。
+        :raises OSError: 父代快照或对应版本的初始骨架目录不存在。
         """
         ...
 

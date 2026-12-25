@@ -43,7 +43,7 @@ from agent.training.entity.regression_pool_entity import (
     RegressionSampleEntity,
 )
 from agent.training.service.sandbox_policy import resolve_token_sandbox
-from agent.training.service.training_worker.dto.training_worker_service_dto import (
+from agent.training.service.state_machine.dto.training_worker_service_dto import (
     CandidateCommitResult,
     CommitCandidateParam,
     ExamQuestionInfo,
@@ -73,7 +73,10 @@ _MAX_OPTIMISTIC_RETRIES = 16
 
 
 class TrainingWorkerServiceImpl:
-    """基于乐观锁并发提交与高内聚仓储实现五角色子代理工作者服务（零文件锁泄漏）。"""
+    """基于乐观锁并发提交与高内聚仓储实现 `0.0.x` 五角色子代理工作者状态机（零文件锁泄漏）。"""
+
+    #: 当前实现归属的实验状态机系列版本。
+    STATE_MACHINE_VERSION = "0.0.x"
 
     def __init__(
         self,

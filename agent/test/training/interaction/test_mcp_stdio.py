@@ -62,13 +62,14 @@ class TrainingMcpStdioTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(missing_exp.is_error)
                 self.assertEqual(missing_exp.structured_content, {"result": None})
 
-                # 1. 初始化 2 步实验（dataset_id 必填，不再隐含默认值）
+                # 1. 初始化 2 步实验（dataset_id 与 skill_version 必填）
                 init_res = await client.call_tool(
                     "init_experiment",
                     {
                         "avatar_id": 1,
                         "dataset_id": "common_dataset",
                         "experiment_id": "exp-stdio",
+                        "skill_version": "v0.0.2",
                         "warmup_end_step": 1,
                         "max_step": 2,
                         "actor_shard_size": 5,
@@ -77,6 +78,8 @@ class TrainingMcpStdioTest(unittest.IsolatedAsyncioTestCase):
                     },
                 )
                 self.assertFalse(init_res.is_error)
+                self.assertEqual(init_res.structured_content["state_machine_version"], "0.0.x")
+                self.assertEqual(init_res.structured_content["skill_version"], "v0.0.2")
                 policy = init_res.structured_content["gate_policy"]
                 self.assertAlmostEqual(policy["forward_pass_score"], 0.10)
                 self.assertAlmostEqual(policy["regression_min_score"], 0.20)

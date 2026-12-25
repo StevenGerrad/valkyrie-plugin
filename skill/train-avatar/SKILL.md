@@ -7,21 +7,23 @@ description: 按冻结数据集的 step 顺序驱动数字人滚动训练与盲�
 
 本 Skill 定义**主代理（Orchestrator）**如何驱动一次完整的数字人滚动训练实验。所有业务内容（考题、标准答案、训练正文）一律封装在训练 MCP（`valkyrie-training`）内凭一次性 `dispatch_token` 交付给对应子代理；**主代理全程绝不读取任何业务数据文件，也绝不向子代理传递任何业务正文**。
 
-并发与宿主工具规范遵循 [Vibe Coding 执行规范](../vibe-coding-execution/SKILL.md)，训练子代理（`B1`）的知识提炼方法论遵循 [数字人构建与增量迭代](../distill-avatar/SKILL.md)。
+并发与宿主工具规范遵循 [Vibe Coding 执行规范](../vibe-coding-execution/SKILL.md)。驱动各业务子代理的提示词与空白骨架按三段式版本 `vX.Y.Z` 独立快照存放在 `agent/skill/v<X>/v<X>_<Y>/v<X>_<Y>_<Z>/`（物理目录一律用下划线 `_` 分隔，不含点号）：
+- `distill-avatar/`：训练子代理（`B1`）的知识提炼方法论与该版本专属空白骨架 `assets/avatar-skeleton/`；
+- `eval-contracts/`：盲测作答契约（`actor-contract.md`）与独立判分契约（`judge-contract.md`）。
 
 ## 1. 五类子代理隔离角色与开批定义
 
-实验开始前，主代理调用宿主 `define_subagent` 一次性定义三类受限执行角色（使用当前宿主默认生产档模型，如 Antigravity 下的 `Gemini Helium (Medium)`，`Workspace="inherit"`）：
+实验开始前，主代理按阶段 0 审定的 `skill_version`（如 `v0.0.2`，对应目录 `agent/skill/v0/v0_0/v0_0_2/`），调用宿主 `define_subagent` 一次性定义三类受限执行角色（使用当前宿主默认生产档模型，如 Antigravity 下的 `Gemini Helium (Medium)`，`Workspace="inherit"`）：
 
 | 子代理类型名 | 对应轨道槽位 | 工具权限配置 | 唯一允许的本地路径白名单 | 允许的训练 MCP 工具 |
 | --- | --- | --- | --- | --- |
-| `avatar_trainer` | **`B1_TRAINER`** | `EnableWriteTools=True`<br>`EnableMCPTools=True`<br>`EnableSubagentTools=False` | **读写**：当步 `steps/step_XXXX/workspace/`<br>**只读**：`skill/distill-avatar/` + 自身会话 `steps/` 转存文件 | `get_training_info`<br>`commit_candidate_generation` |
+| `avatar_trainer` | **`B1_TRAINER`** | `EnableWriteTools=True`<br>`EnableMCPTools=True`<br>`EnableSubagentTools=False` | **读写**：当步 `steps/step_XXXX/workspace/`<br>**只读**：当次实验锁定的 `agent/skill/v<X>/v<X>_<Y>/v<X>_<Y>_<Z>/distill-avatar/` + 自身会话 `steps/` 转存文件 | `get_training_info`<br>`commit_candidate_generation` |
 | `avatar_actor` | **`A1_FORWARD_ACTOR`**<br>**`B2_REGRESSION_ACTOR`** | `EnableWriteTools=False`<br>`EnableMCPTools=True`<br>`EnableSubagentTools=False` | **只读**：`A1` 仅限旧版 `generations/v_{t-1}/skill/`；`B2` **仅限全新候选** `steps/step_XXXX/candidate/v_t/skill/`（严禁读旧版！）+ 自身 `steps/` 转存 | `get_exam_questions`<br>`submit_exam_predictions` |
 | `avatar_judge` | **`A2_FORWARD_JUDGE`**<br>**`B3_REGRESSION_JUDGE`** | `EnableWriteTools=False`<br>`EnableMCPTools=True`<br>`EnableSubagentTools=False` | **0 工作区文件权限**（仅允许读取自身会话 `.system_generated/steps/` 下的 MCP 返回转存文件） | `get_scoring_packet`<br>`submit_exam_scores` |
 
-- `avatar_trainer` 的 `SystemPrompt` 嵌入 [distill-avatar/SKILL.md](../distill-avatar/SKILL.md) 核心准则；
-- `avatar_actor` 的 `SystemPrompt` 按 [盲测作答子代理契约](references/actor-contract.md) 配置；
-- `avatar_judge` 的 `SystemPrompt` 按 [独立判分子代理契约](references/judge-contract.md) 配置。
+- `avatar_trainer` 的 `SystemPrompt` 嵌入当次实验版本目录下 `distill-avatar/SKILL.md` 核心准则；
+- `avatar_actor` 的 `SystemPrompt` 按当次实验版本目录下 `eval-contracts/actor-contract.md` 配置；
+- `avatar_judge` 的 `SystemPrompt` 按当次实验版本目录下 `eval-contracts/judge-contract.md` 配置。
 
 ## 2. 单实验滚动推进标准流程
 
@@ -30,17 +32,18 @@ description: 按冻结数据集的 step 顺序驱动数字人滚动训练与盲�
 ### 阶段 0：实验前规划、自动命名与超参审核门（强制）
 每次启动全新实验前，主代理**禁止未经审核直接调用 `init_experiment`**，必须先完成以下动作并等待用户放行：
 
-1. **自动生成 `experiment_id`（无需用户手工指定，防重名且可追溯）**：
-   - 格式：`exp-<release_tag>-s<max_step>-<YYMMDD-HHMMSS>`（如 `exp-v01-s20-261224-003500`；若全量训练可写为 `exp-<release_tag>-full-<YYMMDD-HHMMSS>`）。
+1. **三段式版本号与自动生成 `experiment_id`（无需用户手工指定，防重名且可追溯）**：
+   - 版本号遵循 `vX.Y.Z`（`X` 大范式更新、`Y` 状态机/流程小改并对应代码 `impl/v<X>_<Y>_x/`、`Z` 仅更新驱动提示词/Skill）。
+   - `experiment_id` 格式：`exp-v<X>_<Y>_<Z>-s<max_step>-<YYMMDD-HHMMSS>`（如 `exp-v0_0_2-s20-261226-013000`；全量训练写 `exp-v<X>_<Y>_<Z>-full-<YYMMDD-HHMMSS>`）。
    - 若用户显式指定自定义 `experiment_id`，则按用户指定值执行。
 2. **输出完整《实验执行计划》与双表全量超参**：
-   - **A 类（MCP 冻结实验超参表）**：完整列出全部 16 项（`avatar_id`、`dataset_id`、`experiment_id`、`warmup_end_step`、`max_step`、`actor_shard_size`、`judge_shard_size`、`regression_sample_size`、`min_effective_questions`、`min_regression_questions`、`regression_drop_warmup_steps`、`forward_pass_score`、`max_forward_fail_streak`、`regression_min_score`、`regression_max_drop`、`general_window_cap`），即使沿用默认值也必须写出具体数值并标注`（默认）`或`（本次指定）`。
-   - **B 类（Vibe Coding 编排超参表）**：完整列出主代理调度模型与档位、`avatar_trainer (B1)` / `avatar_actor (A1&B2)` / `avatar_judge (A2&B3)` 模型与档位、子代理并发软上限（默认 `14`）、数字人 `SKILL.md` 行数硬预算（`<= 350`），以及上下文治理顺序（若当前会话较长，应**先独立执行 `/compact` → 再制定计划 → 最后单纯放行执行**）。
+   - **A 类（MCP 冻结实验超参表）**：完整列出全部 17 项（`avatar_id`、`dataset_id`、`experiment_id`、`skill_version`、`warmup_end_step`、`max_step`、`actor_shard_size`、`judge_shard_size`、`regression_sample_size`、`min_effective_questions`、`min_regression_questions`、`regression_drop_warmup_steps`、`forward_pass_score`、`max_forward_fail_streak`、`regression_min_score`、`regression_max_drop`、`general_window_cap`），即使沿用默认值也必须写出具体数值并标注`（默认）`或`（本次指定）`。
+   - **B 类（Vibe Coding 编排超参表）**：完整列出主代理调度模型与档位、`avatar_trainer (B1)` / `avatar_actor (A1&B2)` / `avatar_judge (A2&B3)` 模型与档位、子代理并发软上限（默认 `14`）、所选 `skill_version` 的容量硬预算，以及上下文治理顺序（若当前会话较长，应**先独立执行 `/compact` → 再制定计划 → 最后单纯放行执行**）。
    - **规模预估**：列出本次 `max_step` 覆盖的视频数、总题数、时间跨度与预计子代理调用次数，提示用户按需切换主代理至轻量模型。
 3. **等待放行**：收到用户明确确认指令（如单纯发送“开始执行”，**不要与 `/compact` 合并发送**；如需压缩上下文，应在制定计划前独立完成，避免压缩洗掉刚确认的计划细节或打断执行触发）后，再调用 `init_experiment` 冻结全部超参并进入阶段 A。
 
 ### 阶段 A：实验初始化与热身步（`WARMUP`）
-1. 调用 `init_experiment(avatar_id, dataset_id, experiment_id, ...)` **显式传入阶段 0 审定后的全部超参**，创建持久化实验目录（显式指定目标冻结数据集 `dataset_id`）。返回后**立即核对返回体中的 `gate_policy`**（如 `forward_pass_score`、`regression_min_score`、`general_window_cap` 等）是否与阶段 0 超参表完全一致；若 MCP 报错不识别新参数或返回旧默认值，**立即停批并提示用户重启 `valkyrie-training` MCP**，严禁带着漂移参数继续执行。
+1. 调用 `init_experiment(avatar_id, dataset_id, experiment_id, skill_version, ...)` **显式传入阶段 0 审定后的全部 17 项超参**，创建持久化实验目录（显式绑定冻结数据集 `dataset_id` 与驱动版本 `skill_version`）。返回后**立即核对返回体中的 `state_machine_version`、`skill_version` 与 `gate_policy`** 是否与阶段 0 超参表完全一致；若 MCP 报错不识别新参数或返回旧默认值，**立即停批并提示用户重启 `valkyrie-training` MCP**，严禁带着漂移参数继续执行。
 2. 当 `status == "WARMUP"` 时：
    - 调用 `prepare_step(avatar_id, experiment_id, expected_revision)`（自动将初始骨架或上一热身版拷入 `steps/step_XXXX/workspace/` 并签发 `B1_TRAINER` 令牌）；
    - 拉起 `B1` 子代理（仅传入 `avatar_id`、`dispatch_token`、`workspace_dir`）；
@@ -70,7 +73,7 @@ description: 按冻结数据集的 step 顺序驱动数字人滚动训练与盲�
   --parent-id "<当前主代理 conversationId>" `
   [--allowed-read-dir "<该 token 允许读取的唯一目录>"] `
   [--allowed-write-dir "<仅 B1 传入 workspace 目录>"] `
-  [--extra-read-dir "f:/research/project/valkyrie-plugin/skill/distill-avatar"]
+  [--extra-read-dir "f:/research/project/valkyrie-plugin/agent/skill/v0/v0_0/v0_0_2/distill-avatar"]
 ```
 
 - **退出码 `0`（`passed: true`）**：立即 `kill` 回收该子代理，继续推进下游流程。

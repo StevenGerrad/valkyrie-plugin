@@ -18,7 +18,7 @@ from agent.common.errors import AgentError
 from agent.dataset.storage.impl.local_file.frozen_dataset_repository_impl import (
     LocalFrozenDatasetRepository,
 )
-from agent.training.service.training_control.dto.training_control_service_dto import (
+from agent.training.service.state_machine.dto.training_control_service_dto import (
     EvaluateStepGateParam,
     ExperimentStatusDetail,
     GatePolicySpec,
@@ -27,18 +27,13 @@ from agent.training.service.training_control.dto.training_control_service_dto im
     PositiveInt,
     PrepareStepParam,
     ReportViolationParam,
+    SkillVersionText,
     SlugIdentifier,
     StepGateDecisionDetail,
     UnitIntervalFloat,
     ViolationResolutionDetail,
 )
-from agent.training.service.training_control.impl.training_control_service_impl import (
-    TrainingControlServiceImpl,
-)
-from agent.training.service.training_control.training_control_service import (
-    TrainingControlService,
-)
-from agent.training.service.training_worker.dto.training_worker_service_dto import (
+from agent.training.service.state_machine.dto.training_worker_service_dto import (
     CandidateCommitResult,
     CommitCandidateParam,
     ExamShardDetail,
@@ -52,10 +47,15 @@ from agent.training.service.training_worker.dto.training_worker_service_dto impo
     SubmitScoresParam,
     TrainingInfoDetail,
 )
-from agent.training.service.training_worker.impl.training_worker_service_impl import (
+from agent.training.service.state_machine.impl.v0_0_x import (
+    STATE_MACHINE_VERSION,
+    TrainingControlServiceImpl,
     TrainingWorkerServiceImpl,
 )
-from agent.training.service.training_worker.training_worker_service import (
+from agent.training.service.state_machine.training_control_service import (
+    TrainingControlService,
+)
+from agent.training.service.state_machine.training_worker_service import (
     TrainingWorkerService,
 )
 from agent.training.storage.impl.local_file.evaluation_shard_repository_impl import (
@@ -178,14 +178,15 @@ def create_server(
 
     @server.tool(
         description=(
-            "【主代理专用】在显式指定的冻结数据集上创建新的持久化滚动训练实验与空回归题池。"
-            "dataset_id 必填；返回初始实验状态与乐观锁 revision，不含任何业务题面或资料正文。"
+            "【主代理专用】在显式指定的冻结数据集与驱动 Skill 版本上创建新的持久化滚动训练实验与空回归题池。"
+            "dataset_id 与 skill_version（如 v0.0.2）必填；返回初始实验状态与乐观锁 revision，不含任何业务题面或资料正文。"
         ),
     )
     async def init_experiment(
         avatar_id: LocalId,
         dataset_id: SlugIdentifier,
         experiment_id: SlugIdentifier,
+        skill_version: SkillVersionText,
         warmup_end_step: NonNegativeInt = 1,
         max_step: PositiveInt | None = None,
         actor_shard_size: Annotated[int, Field(strict=True, ge=1, le=30)] = 8,
@@ -205,6 +206,7 @@ def create_server(
         :param avatar_id: 数字人整数 ID。
         :param dataset_id: 显式绑定的冻结数据集标识（必填，不设默认值）。
         :param experiment_id: 新实验唯一标识。
+        :param skill_version: 显式绑定的实验驱动 Skill 三段式版本号（如 `v0.0.2`）。
         :param warmup_end_step: 冷启动热身截止步号。
         :param max_step: 规划推进的最大步号，为空时默认取数据集总步数。
         :param actor_shard_size: 作答子代理单分片最大题数。
@@ -223,6 +225,7 @@ def create_server(
         with log_run(), _training_tool_errors():
             param = InitExperimentParam(
                 experiment_id=experiment_id,
+                skill_version=skill_version,
                 warmup_end_step=warmup_end_step,
                 max_step=max_step,
                 gate_policy=GatePolicySpec(
@@ -240,8 +243,8 @@ def create_server(
                 ),
             )
             logger.info(
-                "MCP init_experiment avatar_id=%d dataset=%s exp=%s warmup=%d max_step=%s",
-                avatar_id, dataset_id, experiment_id, warmup_end_step, max_step,
+                "MCP init_experiment avatar_id=%d dataset=%s exp=%s skill=%s warmup=%d max_step=%s",
+                avatar_id, dataset_id, experiment_id, skill_version, warmup_end_step, max_step,
             )
             return await control_service.init_experiment(
                 require_avatar(avatar_id), _DatasetId(dataset_id), param,
@@ -518,25 +521,24 @@ def main() -> None:
         "--skeleton-dir",
         type=Path,
         default=None,
-        help="可选：冷启动首步复制的空白数字人骨架目录（默认取工作区 skill/distill-avatar/assets/avatar-skeleton）",
+        help="可选：显式覆盖冷启动首步复制的空白数字人骨架目录（默认按实验 skill_version 从 agent/skill/ 动态寻址）",
     )
     args = parser.parse_args()
     if args.avatar_id is not None and args.avatar_id <= 0:
         parser.error("--avatar-id 必须是正整数")
 
     workspace = args.workspace.resolve()
-    skeleton_dir = (
-        args.skeleton_dir.resolve()
-        if args.skeleton_dir is not None
-        else (workspace / "skill" / "distill-avatar" / "assets" / "avatar-skeleton").resolve()
-    )
+    skill_root = (workspace / "agent" / "skill").resolve()
+    skeleton_override = args.skeleton_dir.resolve() if args.skeleton_dir is not None else None
     training_root = workspace / "training"
     avatar_repo = LocalAvatarRepository(workspace / "data")
     avatar_service = AvatarReadServiceImpl(avatar_repo)
     dataset_repo = LocalFrozenDatasetRepository(workspace / "dataset")
     state_repo = LocalExperimentStateRepository(training_root)
     eval_repo = LocalEvaluationShardRepository(training_root)
-    snapshot_repo = LocalGenerationSnapshotRepository(training_root, skeleton_dir)
+    snapshot_repo = LocalGenerationSnapshotRepository(
+        training_root, skill_root, skeleton_dir_override=skeleton_override,
+    )
     control_service = TrainingControlServiceImpl(
         avatar_service, dataset_repo, state_repo, eval_repo, snapshot_repo,
     )
@@ -545,7 +547,11 @@ def main() -> None:
     )
 
     with configure_logging(workspace / "logs" / "training", logger_name="agent"):
-        logger.info("启动 valkyrie-training stdio MCP 服务 workspace=%s", workspace)
+        logger.info(
+            "启动 valkyrie-training stdio MCP 服务 state_machine=%s workspace=%s",
+            STATE_MACHINE_VERSION,
+            workspace,
+        )
         create_server(control_service, worker_service, args.avatar_id).run(transport="stdio")
 
 
