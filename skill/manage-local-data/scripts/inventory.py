@@ -74,8 +74,10 @@ def _inspect_dataset(path: Path, expected_sc_sha: str | None) -> tuple[bool, int
         return False, 0
 
 
-def scan_inventory(root: Path, avatar_id: int) -> list[dict[str, Any]]:
-    """按投稿时间正序、分 P 升序扫描指定博主的 B 站视频字幕四层状态。"""
+def scan_inventory(
+    root: Path, avatar_id: int, *, dataset_id: str | None = None
+) -> list[dict[str, Any]]:
+    """按投稿时间正序、分 P 升序扫描指定博主的 B 站视频字幕四层状态（可选附带 `dataset/<slug>/<dataset_id>/` 状态）。"""
     avatar_data = read_json(root / "data/avatar.json")
     rec = avatar_data["records"].get(str(avatar_id))
     if not rec:
@@ -113,6 +115,11 @@ def scan_inventory(root: Path, avatar_id: int) -> list[dict[str, Any]]:
             pf_path = mdir / "processed.json"
             sc_path = mdir / "chunk_by_scenario.json"
             ds_path = mdir / "dataset.json"
+            ds_v2_path = (
+                root / f"dataset/{slug}/{dataset_id}/{bvid}/{cid}/dataset.json"
+                if dataset_id
+                else None
+            )
 
             if is_skipped:
                 rows.append({
@@ -130,12 +137,15 @@ def scan_inventory(root: Path, avatar_id: int) -> list[dict[str, Any]]:
                     "has_scenario": False,
                     "has_dataset": False,
                     "samples": 0,
+                    "has_dataset_v2": False,
+                    "samples_v2": 0,
                     "chunks": 0,
                     "chars": 0,
                     "sc_sha256": None,
                     "pf_path": pf_path,
                     "sc_path": sc_path,
                     "ds_path": ds_path,
+                    "ds_v2_path": ds_v2_path,
                 })
                 continue
 
@@ -144,6 +154,9 @@ def scan_inventory(root: Path, avatar_id: int) -> list[dict[str, Any]]:
             has_scenario, chunks, chars, sc_dur, sc_sha = _inspect_scenario(sc_path)
             dur = sc_dur if sc_dur > 0 else int(p.get("duration_seconds") or 0)
             has_dataset, sample_cnt = _inspect_dataset(ds_path, sc_sha)
+            has_dataset_v2, sample_cnt_v2 = (
+                _inspect_dataset(ds_v2_path, sc_sha) if ds_v2_path is not None else (False, 0)
+            )
 
             rows.append({
                 "ep": ep,
@@ -160,18 +173,25 @@ def scan_inventory(root: Path, avatar_id: int) -> list[dict[str, Any]]:
                 "has_scenario": has_scenario,
                 "has_dataset": has_dataset,
                 "samples": sample_cnt,
+                "has_dataset_v2": has_dataset_v2,
+                "samples_v2": sample_cnt_v2,
                 "chunks": chunks,
                 "chars": chars,
                 "sc_sha256": sc_sha,
                 "pf_path": pf_path,
                 "sc_path": sc_path,
                 "ds_path": ds_path,
+                "ds_v2_path": ds_v2_path,
             })
     return rows
 
 
 def print_inventory_report(
-    rows: list[dict[str, Any]], bucket_size: int, ep_range: tuple[int, int] | None
+    rows: list[dict[str, Any]],
+    bucket_size: int,
+    ep_range: tuple[int, int] | None,
+    *,
+    dataset_id: str | None = None,
 ) -> None:
     """按区间打印盘点汇总与 Markdown 覆盖率表格。"""
     filtered = [
@@ -189,21 +209,33 @@ def print_inventory_report(
     sc_cnt = sum(1 for r in active if r["has_scenario"])
     ds_cnt = sum(1 for r in active if r["has_dataset"])
     tot_samples = sum(r["samples"] for r in active)
+    ds_v2_cnt = sum(1 for r in active if r["has_dataset_v2"])
+    tot_samples_v2 = sum(r["samples_v2"] for r in active)
     skip_reasons = Counter(r["skip_reason"] for r in filtered if r["skipped"])
 
     print(
         f"总分P: {len(filtered)} | 已跳过: {skipped_cnt} {dict(skip_reasons)} | 有效分P: {n_act}"
     )
     if n_act:
-        print(
+        summary_line = (
             f"原稿: {raw_cnt}/{n_act} ({raw_cnt/n_act*100:.1f}%) | "
             f"最新加工稿: {pf_cnt}/{n_act} ({pf_cnt/n_act*100:.1f}%) | "
             f"最新场景稿: {sc_cnt}/{n_act} ({sc_cnt/n_act*100:.1f}%) | "
-            f"正式数据集: {ds_cnt}/{n_act} ({ds_cnt/n_act*100:.1f}%) | 总题数: {tot_samples}"
+            f"正式数据集(v1): {ds_cnt}/{n_act} ({ds_cnt/n_act*100:.1f}%) | v1题数: {tot_samples}"
         )
+        if dataset_id:
+            summary_line += (
+                f" | {dataset_id}: {ds_v2_cnt}/{n_act} ({ds_v2_cnt/n_act*100:.1f}%) | "
+                f"v2题数: {tot_samples_v2}"
+            )
+        print(summary_line)
 
-    print("\n| 期数区间 | 有效数 | 跳过 | 原稿 | 最新加工稿 | 最新场景稿 | 正式数据集 | 题数 |")
-    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    if dataset_id:
+        print(f"\n| 期数区间 | 有效数 | 跳过 | 原稿 | 最新加工稿 | 最新场景稿 | v1数据集 | {dataset_id} | v2题数 |")
+        print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    else:
+        print("\n| 期数区间 | 有效数 | 跳过 | 原稿 | 最新加工稿 | 最新场景稿 | 正式数据集 | 题数 |")
+        print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     min_ep = filtered[0]["ep"]
     max_ep = filtered[-1]["ep"]
     start_bucket = ((min_ep - 1) // bucket_size) * bucket_size + 1
@@ -220,9 +252,16 @@ def print_inventory_report(
         c_c = sum(1 for r in s_act if r["has_scenario"])
         d_c = sum(1 for r in s_act if r["has_dataset"])
         q_c = sum(r["samples"] for r in s_act)
-        print(
-            f"| {b_start}-{b_end} | {na} | {s_skip} | {r_c} | {p_c} | {c_c} | {d_c} | {q_c} |"
-        )
+        if dataset_id:
+            d2_c = sum(1 for r in s_act if r["has_dataset_v2"])
+            q2_c = sum(r["samples_v2"] for r in s_act)
+            print(
+                f"| {b_start}-{b_end} | {na} | {s_skip} | {r_c} | {p_c} | {c_c} | {d_c} | {d2_c} | {q2_c} |"
+            )
+        else:
+            print(
+                f"| {b_start}-{b_end} | {na} | {s_skip} | {r_c} | {p_c} | {c_c} | {d_c} | {q_c} |"
+            )
 
 
 def export_manifest(
@@ -233,6 +272,8 @@ def export_manifest(
     batch_id: str,
     limit: int,
     ep_range: tuple[int, int] | None,
+    *,
+    dataset_id: str | None = None,
 ) -> None:
     """筛选靠前的就绪待做分 P，按时长降序冻结导出单阶段批次 manifest.json。"""
     candidates = []
@@ -250,12 +291,15 @@ def export_manifest(
         elif stage == "dataset":
             ready = r["has_scenario"] and not r["has_dataset"]
             target_name = "dataset.json"
+        elif stage == "dataset_v2":
+            ready = r["has_scenario"] and not r["has_dataset_v2"]
+            target_name = "dataset.json"
         else:
             raise ValueError(f"不支持的 stage：{stage}")
 
         if ready:
             cand_path = root / f".tmp/{batch_id}/{r['bv']}-{r['cid']}/{target_name}"
-            candidates.append({
+            task = {
                 "ep": r["ep"],
                 "bv": r["bv"],
                 "cid": r["cid"],
@@ -271,18 +315,24 @@ def export_manifest(
                 "sc_sha256": r["sc_sha256"],
                 "cand_path": str(cand_path).replace("\\", "/"),
                 "status": "pending",
-            })
+            }
+            if stage == "dataset_v2" and r["ds_v2_path"] is not None:
+                task["dataset_id"] = dataset_id or "dataset_v2"
+                task["ds_v2_path"] = str(r["ds_v2_path"]).replace("\\", "/")
+            candidates.append(task)
         if len(candidates) >= limit:
             break
 
     # 混长批次按时长降序入队，避免长稿最后触发拖长尾延迟
     candidates.sort(key=lambda t: (-t["dur"], t["ep"]))
-    manifest = {
+    manifest: dict[str, Any] = {
         "batch_id": batch_id,
         "stage": stage,
         "total_tasks": len(candidates),
         "tasks": candidates,
     }
+    if stage == "dataset_v2":
+        manifest["dataset_id"] = dataset_id or "dataset_v2"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     atomic(out_path, json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
     print(f"已冻结导出 {len(candidates)} 项（stage={stage}，按时长降序）-> {out_path}")
@@ -303,25 +353,37 @@ def main() -> None:
     parser.add_argument("--export-manifest", type=Path, help="导出单阶段冻结 manifest.json 路径")
     parser.add_argument(
         "--stage",
-        choices=("processed", "scenario", "dataset"),
+        choices=("processed", "scenario", "dataset", "dataset_v2"),
         default="dataset",
-        help="导出清单的目标阶段",
+        help="盘点或导出清单的目标阶段",
+    )
+    parser.add_argument(
+        "--dataset-id",
+        help="配合 --stage dataset_v2 使用的目标数据集 ID（默认 dataset_v2）",
     )
     parser.add_argument("--batch-id", help="导出清单时的批次 ID")
     parser.add_argument("--limit", type=int, default=30, help="导出任务数量上限，默认 30")
     args = parser.parse_args()
 
+    dataset_id = args.dataset_id or ("dataset_v2" if args.stage == "dataset_v2" else None)
     root = Path.cwd()
     ep_range = _parse_range(args.ep_range)
-    rows = scan_inventory(root, args.avatar_id)
+    rows = scan_inventory(root, args.avatar_id, dataset_id=dataset_id)
     if args.export_manifest:
         if not args.batch_id:
             parser.error("使用 --export-manifest 时必须指定 --batch-id")
         export_manifest(
-            root, rows, args.export_manifest, args.stage, args.batch_id, args.limit, ep_range
+            root,
+            rows,
+            args.export_manifest,
+            args.stage,
+            args.batch_id,
+            args.limit,
+            ep_range,
+            dataset_id=dataset_id,
         )
     else:
-        print_inventory_report(rows, args.bucket_size, ep_range)
+        print_inventory_report(rows, args.bucket_size, ep_range, dataset_id=dataset_id)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,10 @@
-# 从场景稿制作判断数据集
+# 从场景稿制作判断数据集 v2（`dataset_v2` · 当前推荐）
 
-制作判断数据集须贯彻[数字人判断评测数据集设计规范](../../../docs/spec/数字人判断评测数据集设计规范.md)确立的顶层准则，兼顾**持续对齐真实博主认知演进**与**辅助未来真实投资者实战决策（且每项判断均可精确回溯至博主客观原话与视频时间戳）**两大根本目标，并与一级模块 `scenario` 及未来并行历史市场仿真回测链路保持输入输出语义一致。
+本流程独立于已弃用的 [dataset_v1](dataset_v1.md)，严格贯彻[数字人判断评测数据集设计规范](../../../docs/spec/数字人判断评测数据集设计规范.md)确立的顶层准则，兼顾**持续对齐真实博主认知演进**与**辅助未来真实投资者实战决策（且每项判断均可精确回溯至博主客观原话与视频时间戳）**两大根本目标。
+
+**核心存储解耦**：v2 仍以 `data/<slug>/bilibili/video_subtitle/materials/<BV>/<CID>/chunk_by_scenario.json` 为上游输入（复用已按公司/话题切分的四字段场景稿），但**不再向 `data/` 写入 `dataset.json`**，而是直接落盘至数据集模块目录 **`dataset/<slug>/dataset_v2/<BV>/<CID>/`**，并由索引脚本装配全局冻结索引 **`dataset/<slug>/dataset_v2.json`**（结构与 `common_dataset` 100% 同构，零代码改动直通 `agent/dataset`）。
+
+---
 
 ## 核心制题宪法（三层边界、实战转化与防泄露防过拟合）
 
@@ -31,26 +35,30 @@
 
 ## 读取用户指定的场景稿
 
-1. 按用户指定的范围处理。用 `data/avatar.json` 与对应渠道的 `material.json` 定位博主和资料。用户给投稿序号时，先用 `video_subtitle/submissions.json` 映射到 BV 与分 P；遇到 `processing.status == "skipped"` 的分 P（见[本地资料规范与管理](../../manage-local-data/SKILL.md)）直接跳过并按 `reason` 汇报，不视为缺失异常。每份分 P 独立制作，输入对应目录当前的 `chunk_by_scenario.json`。
-2. 检查场景稿每块都有 `key`、`start_time`、`end_time`、`text`，并以当前正式加工稿运行 `PY -B skill/organize-dataset/scripts/scenario_chunks.py PROCESSED SCENARIO`。`PY` 为项目解释器，命令从工作区根目录运行。若选中的是两字段旧稿、文件缺失或校验失败，报告该份及原因，继续处理范围内其余合格的分 P。用户另有迁移要求时，按[场景稿迁移流程](scenario.md#迁移旧稿和同步修订)办理。
-3. 批量建批时直接通过 `PY -B skill/manage-local-data/scripts/inventory.py --export-manifest ... --stage dataset` 冻结清单；主代理派工时直接传入 `published_at`（视频发布日期）、`scenario_sha256`（来源场景稿完整字节的小写 SHA-256）、`sc_path` 与 `cand_path`，避免子代理重复计算哈希或缺失时间锚点。场景稿有修订时，读取修订后的正式稿，复核受影响的题目。
+1. 按用户指定的范围处理。用 `data/avatar.json` 与对应渠道的 `material.json` 定位博主和资料。用户给投稿序号时，先用 `video_subtitle/submissions.json` 映射到 BV 与分 P；遇到 `processing.status == "skipped"` 的分 P（见[本地资料规范与管理](../../manage-local-data/SKILL.md)）直接跳过并按 `reason` 汇报，不视为缺失异常。每份分 P 独立制作，输入 `data/<slug>/bilibili/video_subtitle/materials/<BV>/<CID>/chunk_by_scenario.json`。
+2. 检查场景稿每块都有 `key`、`start_time`、`end_time`、`text`，并以当前正式加工稿运行 `PY -B skill/organize-dataset/scripts/scenario_chunks.py PROCESSED SCENARIO`。`PY` 为项目解释器，命令从工作区根目录运行。若选中的是两字段旧稿、文件缺失或校验失败，报告该份及原因，继续处理范围内其余合格的分 P。
+3. 批量建批或试点盘点时，通过 `PY -B skill/manage-local-data/scripts/inventory.py --stage dataset_v2 --dataset-id dataset_v2` 盘点 `dataset/<slug>/dataset_v2/` 覆盖率或配合 `--export-manifest ... --batch-id ...` 冻结派工清单；主代理派工时直接传入 `published_at`、`scenario_sha256`、`sc_path`、`cand_path` 与目标 `dataset_id`（默认 `dataset_v2`）。
 
 ## 提取和出题
 
 1. 通读同一分 P 的场景稿（包括具名公司块与 `key == "其他内容"` 的宏观政策、市场复盘及方法论干货块），找出博主明确表达的投资判断、仓位风控原则与排雷逻辑。先标出支持判断和理由的原句及场景块，区分不可观测的私人流水、可参数化的仓位纪律与当时的投研看法。纯私人成交汇报、仅介绍公开事实或判断归属不清的片段直接跳过。
 2. 每题聚焦单一内聚的投资决策场景（单题不超过 2 个紧密关联的问号，跨无关话题须拆分为独立题目）。需要比较多只股票时，在题面点明规范比较对象与投资者配置目标，把相对业务纯度、估值性价比和治理优劣推演留在答案与评分点里。多个不连续的场景块若在讲同一判断，可以共同支持一道题；跟同一公司有关的片段只有确实支持该判断时才引用。
-3. 结合派工传入的 `published_at` 为题面补全明确年月锚点（`YYYY年M月`，纯抽象无时间依赖的通用方法定义题除外），保留规范主体名称与必要的投资者持仓/资金处境前提；博主的结论选择、特征筛选、估值与风险判断及推理依据全部留在 `judgment` 与 `scoring_points` 中。题目各自独立，正式格式暂不单设处境字段。
-4. `judgment.conclusion` 简明写出核心决策主张与关键条件限定（严禁空洞复述题干现象），`judgment.text` 忠实概括作者怎么判断、为什么及如何安排仓位/后手，`judgment.original_text` 摘录支持结论和评分理由的关键原话。`scoring_points` 按答卷中可独立核对的语义拆分（`1` 个 `conclusion` 点 + 支持该判断的 `reason` 点），严格对齐题面所问（严禁偷塞题面未问及的场外细节或个人账户权限花絮），保留否定极性、仓位比例/分档梯度、时间尺度、适用条件和主体。复核时接受同义表达，作者观点与客观事实分别表述。
+3. 结合派工传入的 `published_at` 为题面补全明确年月锚点（`YYYY年M月`，纯抽象无时间依赖的通用方法定义题除外），保留规范主体名称与必要的投资者持仓/资金处境前提；博主的结论选择、特征筛选、估值与风险判断及推理依据全部留在 `judgment` 与 `scoring_points` 中。
+4. `judgment.conclusion` 简明写出核心决策主张与关键条件限定（严禁空洞复述题干现象），`judgment.text` 忠实概括作者怎么判断、为什么及如何安排仓位/后手，`judgment.original_text` 摘录支持结论和评分理由的关键原话。`scoring_points` 按答卷中可独立核对的语义拆分（`1` 个 `conclusion` 点 + 支持该判断的 `reason` 点），严格对齐题面所问（严禁偷塞题面未问及的场外细节或个人账户权限花絮），保留否定极性、仓位比例/分档梯度、时间尺度、适用条件和主体。
 
-## 文件和证据格式
+## 文件、目录与证据格式
 
-正式文件是和 `raw.srt`、`processed.json`、`chunk_by_scenario.json` 同目录的 UTF-8 `dataset.json`。所在目录确定 BV 和 CID。顶层字段如下。
+v2 **不向 `data/` 目录写入任何数据集文件**；每期校验发布后，直接落盘至 `dataset/<slug>/<dataset_id>/<BV>/<CID>/`（默认 `<dataset_id>` 为 `dataset_v2`），目录内保存两份文件：
+- `chunk_by_scenario.json`：从 `data/` 对应分 P 原子冻结拷贝的同版本四字段场景稿；
+- `dataset.json`：UTF-8 编码的单期 v2 判断题，与 `agent/dataset` Schema v1 100% 兼容。
+
+顶层与样本字段定义如下：
 
 | 字段 | 内容 |
 | --- | --- |
 | `schema_version` | 整数 `1`。 |
 | `scenario_sha256` | 当前来源场景稿完整文件的 SHA-256，使用小写十六进制。 |
-| `samples` | 按各题第一个证据块的播放顺序排列。空数组表示整份已完整审核且确无合格投资/宏观/方法论判断（严禁将含实质宏观经济解读或交易/估值体系干货的长视频误判为空数组；纯无实质娱乐内容视频按 `manage-local-data` 规范打 `skipped / non_substantive_content` 并归入 `custom-entertainment`）。没有正式文件表示尚未完成制作。 |
+| `samples` | 按各题第一个证据块的播放顺序排列。空数组表示整份已完整审核且确无合格投资/宏观/方法论判断（长场景稿 `>= 3,500` 字误交空卷会被校验器默认拦截）。 |
 
 | 样本字段 | 内容 |
 | --- | --- |
@@ -60,13 +68,24 @@
 | `judgment.original_text` | 一条或多条原话摘录，每条为 `{text, start_time, end_time}`，保存场景块里的连续原文和该块的起止时间。 |
 | `scoring_points` | 一个结论点和支持该结论的理由点。每项为 `{type, text, evidence}`，`type` 取 `conclusion` 或 `reason`。`text` 写与题面所问严对齐的可判分语义，`evidence` 为非空区间数组。 |
 
-区间对象是 `{start_time, end_time}`。两个字段都是同一分 P 的视频秒数，沿用场景稿的毫秒精度，整对端点须精确匹配一个场景块。一个评分点用到多个块时逐块记录。不同评分点可以引用同一块。题面同时涉及两家公司时，可以引用不同公司标签的场景块。例如比较福寿园和福成股份时，若相应块分别包含两家公司的评价和比较理由，评分点可按实际支撑关系引用各自精确匹配的场景块端点。
+区间对象 `{start_time, end_time}` 为同一分 P 的视频秒数（沿用场景稿毫秒精度），整对端点须精确匹配一个场景块。
 
-## 校验和保存
+## 校验、直写发布与全局索引装配
 
-1. 子代理读取长场景稿优先使用 `read_file` 大块读取，减少碎片化多轮翻阅；可将候选稿直接用 `write_file` 落盘，或用脚本按起止短锚点从场景块 `text` 切片提取 `original_text`。若校验仅提示个别原话标点不匹配，直接用 `edit_file` 局部修改，禁止为几处标点重写整份生成脚本。
-2. 将候选稿写到 `.tmp/<批次ID>/<BV>-<CID>/`，运行 `PY -B skill/organize-dataset/scripts/validate_dataset.py SCENARIO CANDIDATE`。脚本逐题验证格式、重复题面、无关多问拼盘、私账回忆/立场剧透、相对时间缺日期锚点、场景稿摘要、端点和原文摘录（如确属纯抽象无特定年份语境的方法定义题可传相应豁免开关）。
-3. 批量执行时，主代理验收以 `PY -B skill/organize-dataset/scripts/validate_dataset.py SCENARIO CANDIDATE --publish` 退出码为准，并抽查题面是否存在特征预筛选喂饭或误删仓位/后手逻辑，避免主代理成为并发卡点。脚本在工作区写锁内重新核对来源，原子写入来源目录的 `dataset.json` 并读回验证。正式文件已是同一份内容时直接复用。替换既有数据集时先读回其内容和摘要，保留旧稿供复核，再给发布命令传入 `--replace-sha256 OLD_SHA256`。若来源或待替换文件已变更，读取新版并复核后续写。
-4. 中断后先对当前 `SCENARIO` 和正式 `dataset.json` 运行校验。通过且与已审核候选一致时复用，其他情况从当前稿件继续对应步骤。批次按[现有协议](../../vibe-coding-execution/references/batches.md)记录逐份范围、版本摘要、候选与正式路径、样本数、跳过原因、耗时和可取得的用量。交付以正式读回结果为准。
-
-用于评测时，作答会话只读取 `question`（及挂载的截至当期 `published_at` 的 `scenario` 公开客观环境），逐题判分时再读取 `judgment`、`scoring_points` 和相应原话证据。用于训练时，按本轮已开放的材料范围读取对应的判断、理由和原话出处。
+1. **生成候选稿**：将候选稿写入 `.tmp/<批次ID>/<BV>-<CID>/dataset.json`，优先用 `read_file` 大块读取场景稿；若校验仅提示个别原话标点不匹配，直接用 `edit_file` 局部修改。
+2. **本地校验**：运行 `PY -B skill/organize-dataset/scripts/validate_dataset_v2.py SCENARIO CANDIDATE`。脚本校验 Schema、哈希、原文与毫秒区间匹配、跨话题多问拼盘（`>2` 问号）、相对时间缺年份锚点、同题人称混用、私账盲猜与开户权限花絮、题干立场剧透、空洞复述结论、极端字面喂饭及长场景稿空卷守卫。
+3. **直写发布至 `dataset/<slug>/dataset_v2/`**：主代理验收通过后执行：
+   ```powershell
+   PY -B skill/organize-dataset/scripts/validate_dataset_v2.py SCENARIO CANDIDATE --publish --dataset-id dataset_v2
+   ```
+   脚本自动解析 `<slug>/<BV>/<CID>`，在写锁内复核 `data/` 下 `processed.json` 与 `chunk_by_scenario.json` 一致后，将 `chunk_by_scenario.json` 与 `dataset.json` 原子写入 `dataset/<slug>/dataset_v2/<BV>/<CID>/` 并从目标路径读回二次校验（替换既有 v2 文件须传 `--replace-sha256 OLD_SHA256`），全程零写入 `data/`。
+4. **装配全局索引 `dataset/<slug>/dataset_v2.json`**：
+   - **试点/增量装配**（仅纳入 `dataset_v2/` 下当前已完成生成的分 P）：
+     ```powershell
+     PY -B skill/organize-dataset/scripts/build_dataset_v2_index.py --avatar-id 1 --series-id custom-training --dataset-id dataset_v2 --allow-partial --force
+     ```
+   - **全量冻结装配**（校验系列内全部有效分 P 100% 齐备且哈希一致，并输出极性与步分布审计摘要）：
+     ```powershell
+     PY -B skill/organize-dataset/scripts/build_dataset_v2_index.py --avatar-id 1 --series-id custom-training --dataset-id dataset_v2 --title "判断评测数据集 v2"
+     ```
+5. **中断恢复与批次留痕**：中断后对已落盘的 `dataset/<slug>/dataset_v2/<BV>/<CID>/dataset.json` 复用校验通过的分 P，其余按 [批次状态协议](../../vibe-coding-execution/references/batches.md) 续做并交付正式读回结果。
