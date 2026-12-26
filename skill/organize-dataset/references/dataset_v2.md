@@ -66,9 +66,9 @@ v2 **不向 `data/` 目录写入任何数据集文件**；每期校验发布后�
 | `judgment.conclusion` | 简短明确的作者决策结论（含必要的条件分支或仓位动作方向，不得原样复述题干前提）。 |
 | `judgment.text` | 供人阅读的完整判断、仓位/风控应对和理由概括。 |
 | `judgment.original_text` | 一条或多条原话摘录，每条为 `{text, start_time, end_time}`，保存场景块里的连续原文和该块的起止时间。 |
-| `scoring_points` | 一个结论点和支持该结论的理由点。每项为 `{type, text, evidence}`，`type` 取 `conclusion` 或 `reason`。`text` 写与题面所问严对齐的可判分语义，`evidence` 为非空区间数组。 |
+| `scoring_points` | 一个结论点和支持该结论的理由点（原则上每题均应提炼 `>= 1` 条独立 `reason`，仅当原文确为简明一票否决或单句立场无展开时才允许 0 条）。每项为 `{type, text, evidence}`，`type` 取 `conclusion` 或 `reason`。`text` 写与题面所问严对齐的可判分语义，`evidence` 为非空区间数组。 |
 
-区间对象 `{start_time, end_time}` 为同一分 P 的视频秒数（沿用场景稿毫秒精度），整对端点须精确匹配一个场景块。
+区间对象**严禁包含 `text` 等任何额外字段**（校验器开启 `extra="forbid"`），每项仅允许精确两字段 `{"start_time": float, "end_time": float}`，沿用场景稿毫秒精度，整对端点须精确匹配一个场景块；同一评分点的 `evidence` 数组内须对相同区间去重，原话摘录统一写入 `judgment.original_text`。
 
 ## 校验、直写发布与全局索引装配
 
