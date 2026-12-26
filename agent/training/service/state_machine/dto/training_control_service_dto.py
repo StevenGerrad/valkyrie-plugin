@@ -17,12 +17,16 @@ from agent.training.entity.experiment_entity import (
     ExperimentEntity,
     ExperimentStatus,
     GatePolicyEntity,
+    RegressionGateStrategyCode,
     ShardTokenEntity,
     StepStateEntity,
     TrackAStatus,
     TrackBStatus,
     ViolationAction,
     WorkerRole,
+)
+from agent.training.service.gate_strategy.dto.regression_gate_strategy_dto import (
+    RegressionGateVerdictResult,
 )
 
 type SlugIdentifier = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$")]
@@ -47,18 +51,30 @@ class GatePolicySpec(BaseModel, frozen=True):
     min_effective_questions: Annotated[int, Field(strict=True, ge=1, le=50)] = 3
     #: 启动历史回归底线判定所需的最少有效回归题数。
     min_regression_questions: Annotated[int, Field(strict=True, ge=1, le=50)] = 3
-    #: 启用历史回归最大回撤红线前需累积的已通过回归步数。
-    regression_drop_warmup_steps: Annotated[int, Field(strict=True, ge=0, le=50)] = 2
+    #: 启用历史回归相对退化控制界判定前需累积的已通过回归步数。
+    regression_drop_warmup_steps: Annotated[int, Field(strict=True, ge=0, le=50)] = 3
     #: 单步前向盲测合格分数线。
     forward_pass_score: UnitIntervalFloat = 0.10
     #: 允许连续低于前向合格线的最大步数。
     max_forward_fail_streak: Annotated[int, Field(strict=True, ge=1, le=50)] = 3
     #: 训后历史回归测试的绝对最低合格分数线。
     regression_min_score: UnitIntervalFloat = 0.20
-    #: 训后历史回归相对历史最佳基准允许的最大回撤幅度。
+    #: 训后历史回归相对基线允许的最大回撤幅度（供 ema_frozen_patience 与旧策略使用）。
     regression_max_drop: UnitIntervalFloat = 0.15
     #: 回归题池非特定公司通用题的滑动窗口容量上限。
     general_window_cap: Annotated[int, Field(strict=True, ge=1, le=500)] = 60
+    #: 生效的训后历史回归退化门禁策略唯一编码。
+    regression_gate_strategy: RegressionGateStrategyCode = (
+        RegressionGateStrategyCode.GAUSSIAN_LCB_PATIENCE
+    )
+    #: 允许连续跌破动态回归控制下界的最大步数（达到即触发 FAILED_REGRESSION）。
+    regression_patience: Annotated[int, Field(strict=True, ge=1, le=20)] = 3
+    #: EWMA 稳态均值与方差更新的指数平滑系数。
+    regression_ema_alpha: Annotated[float, Field(gt=0.0, le=1.0)] = 0.30
+    #: 动态正态下控制界（mu - z * sigma）的标准差倍数 z。
+    regression_z_multiplier: Annotated[float, Field(gt=0.0, le=5.0)] = 1.80
+    #: 动态正态标准差的保底下限 sigma_floor。
+    regression_sigma_floor: Annotated[float, Field(ge=0.005, le=0.50)] = 0.05
 
     def to_entity(self) -> GatePolicyEntity:
         """转换为领域层不可变门禁策略值对象。
@@ -77,6 +93,11 @@ class GatePolicySpec(BaseModel, frozen=True):
             regression_min_score=self.regression_min_score,
             regression_max_drop=self.regression_max_drop,
             general_window_cap=self.general_window_cap,
+            regression_gate_strategy=self.regression_gate_strategy,
+            regression_patience=self.regression_patience,
+            regression_ema_alpha=self.regression_ema_alpha,
+            regression_z_multiplier=self.regression_z_multiplier,
+            regression_sigma_floor=self.regression_sigma_floor,
         )
 
     @classmethod
@@ -98,6 +119,11 @@ class GatePolicySpec(BaseModel, frozen=True):
             regression_min_score=entity.regression_min_score,
             regression_max_drop=entity.regression_max_drop,
             general_window_cap=entity.general_window_cap,
+            regression_gate_strategy=entity.regression_gate_strategy,
+            regression_patience=entity.regression_patience,
+            regression_ema_alpha=entity.regression_ema_alpha,
+            regression_z_multiplier=entity.regression_z_multiplier,
+            regression_sigma_floor=entity.regression_sigma_floor,
         )
 
 
@@ -276,6 +302,10 @@ class ExperimentStatusDetail(BaseModel, frozen=True):
     consecutive_forward_failures: int
     #: 由实验账本实时计算出的历史最佳有效回归均分。
     best_regression_score: float | None
+    #: 由当前回归门禁策略实时重放账本计算的连续破界步数。
+    regression_breach_streak: int = 0
+    #: 由当前回归门禁策略实时重放账本计算的当前动态回归下界阈值。
+    regression_dynamic_threshold: float | None = None
     #: 触发熔断停批时的原因说明。
     failure_reason: str | None
     #: 冻结的门禁与分片超参。
@@ -296,6 +326,7 @@ class ExperimentStatusDetail(BaseModel, frozen=True):
         *,
         workspace_dir: str | None = None,
         sandbox_resolver: Callable[[ShardTokenEntity], tuple[str | None, str | None]] | None = None,
+        regression_verdict: RegressionGateVerdictResult | None = None,
     ) -> Self:
         """从实验主实体、历史账本实体及可选的当前步状态实体构造状态详情 DTO。
 
@@ -304,6 +335,7 @@ class ExperimentStatusDetail(BaseModel, frozen=True):
         :param step_state: 当前步状态实体；未初始化时为空。
         :param workspace_dir: 当前步草稿沙箱路径；`step_state` 非空时提供。
         :param sandbox_resolver: 令牌沙箱路径解析函数；`step_state` 非空时提供。
+        :param regression_verdict: 由回归门禁策略实时计算的统计快照结果。
         :returns: 实验状态详情 DTO。
         """
         progress: CurrentStepProgressInfo | None = None
@@ -326,6 +358,16 @@ class ExperimentStatusDetail(BaseModel, frozen=True):
             active_generation_id=entity.active_generation_id,
             consecutive_forward_failures=ledger.consecutive_forward_failures(entity.gate_policy),
             best_regression_score=ledger.best_regression_score(entity.gate_policy),
+            regression_breach_streak=(
+                regression_verdict.regression_breach_streak
+                if regression_verdict is not None
+                else 0
+            ),
+            regression_dynamic_threshold=(
+                regression_verdict.dynamic_threshold
+                if regression_verdict is not None
+                else None
+            ),
             failure_reason=entity.failure_reason,
             gate_policy=GatePolicySpec.from_entity(entity.gate_policy),
             step_progress=progress,
@@ -374,6 +416,10 @@ class StepGateDecisionDetail(BaseModel, frozen=True):
     regression_effective_questions: int
     #: 裁决后由账本实时计算的连续前向失利步数。
     consecutive_forward_failures: int
+    #: 裁决后由回归门禁策略实时计算的连续跌破动态回归下界步数。
+    regression_breach_streak: int = 0
+    #: 本次裁决时回归门禁策略实时计算出的动态回归下界阈值。
+    regression_dynamic_threshold: float | None = None
     #: 触发熔断或等待时的说明。
     reason: str | None
     #: 裁决后的实验乐观锁版本号。
@@ -387,6 +433,7 @@ class StepGateDecisionDetail(BaseModel, frozen=True):
         ledger: ExperimentLedgerEntity,
         *,
         promoted_skill_dir: str | None = None,
+        regression_verdict: RegressionGateVerdictResult | None = None,
     ) -> Self:
         """从单步门禁裁决实体、更新后的实验主实体与历史账本构造裁决详情 DTO。
 
@@ -394,6 +441,7 @@ class StepGateDecisionDetail(BaseModel, frozen=True):
         :param experiment: 门禁执行后的实验主实体。
         :param ledger: 最新门禁历史账本实体。
         :param promoted_skill_dir: 本次晋升的正式 skill 目录路径，未晋升时为空。
+        :param regression_verdict: 回归门禁策略实时计算出的裁决与统计快照。
         :returns: 门禁裁决详情 DTO。
         """
         return cls(
@@ -409,6 +457,16 @@ class StepGateDecisionDetail(BaseModel, frozen=True):
             regression_effective_questions=gate.regression_effective_questions,
             consecutive_forward_failures=ledger.consecutive_forward_failures(
                 experiment.gate_policy,
+            ),
+            regression_breach_streak=(
+                regression_verdict.regression_breach_streak
+                if regression_verdict is not None
+                else 0
+            ),
+            regression_dynamic_threshold=(
+                regression_verdict.dynamic_threshold
+                if regression_verdict is not None
+                else None
             ),
             reason=gate.reason,
             revision=experiment.revision,

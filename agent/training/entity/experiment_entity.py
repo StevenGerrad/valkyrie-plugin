@@ -149,6 +149,17 @@ class ViolationAction(StrEnum):
     ABORTED_EXPERIMENT = "ABORTED_EXPERIMENT"
 
 
+class RegressionGateStrategyCode(StrEnum):
+    """训后历史回归退化门禁策略唯一编码枚举。"""
+
+    #: 【已弃用】单向历史最高分峰值棘轮单步熔断策略（仅保留用于 v0.0.1/v0.0.2 历史复现）。
+    LEGACY_MAX_DROP = "legacy_max_drop"
+    #: 指数滑动均值 + 告警期基线冻结 + 连续耐心轮数熔断策略。
+    EMA_FROZEN_PATIENCE = "ema_frozen_patience"
+    #: 动态正态分布下控制界（EWMA 均值与标准差）+ 告警期基线冻结 + 连续耐心轮数熔断策略。
+    GAUSSIAN_LCB_PATIENCE = "gaussian_lcb_patience"
+
+
 @dataclass(frozen=True)
 class GatePolicyEntity:
     """实验创建时冻结的分片粒度与确定性熔断门禁超参。"""
@@ -163,18 +174,30 @@ class GatePolicyEntity:
     min_effective_questions: int
     #: 启动历史回归底线判定所需的最少有效回归题数。
     min_regression_questions: int
-    #: 启用历史回归最大回撤红线前需累积的已通过回归步数（防止首步小样本极值误杀）。
+    #: 启用历史回归相对退化控制界判定前需累积的已通过回归步数。
     regression_drop_warmup_steps: int
     #: 单步前向新题盲测合格分数线（0~1）。
     forward_pass_score: float = 0.10
     #: 允许连续低于前向合格线的最大步数（达到即触发 FAILED_FORWARD_STREAK）。
     max_forward_fail_streak: int = 3
-    #: 训后历史回归测试的绝对最低合格分数线（低于即触发 FAILED_REGRESSION）。
+    #: 训后历史回归测试的绝对最低合格分数线（单步跌穿即触发 FAILED_REGRESSION）。
     regression_min_score: float = 0.20
-    #: 训后历史回归相对历史最佳基准允许的最大回撤幅度（超出即触发 FAILED_REGRESSION）。
+    #: 训后历史回归相对基线允许的最大回撤幅度（供 ema_frozen_patience 与旧策略使用）。
     regression_max_drop: float = 0.15
     #: 回归题池非特定公司通用题的滑动窗口容量上限。
     general_window_cap: int = 60
+    #: 生效的训后历史回归退化门禁策略唯一编码。
+    regression_gate_strategy: RegressionGateStrategyCode = (
+        RegressionGateStrategyCode.GAUSSIAN_LCB_PATIENCE
+    )
+    #: 允许连续跌破动态回归控制下界的最大步数（达到即触发 FAILED_REGRESSION）。
+    regression_patience: int = 3
+    #: EWMA 稳态均值与方差更新的指数平滑系数（0 < alpha <= 1）。
+    regression_ema_alpha: float = 0.30
+    #: 动态正态下控制界（mu - z * sigma）的标准差倍数 z。
+    regression_z_multiplier: float = 1.80
+    #: 动态正态标准差的保底下限 sigma_floor，防止初期连续同分锁死容差带。
+    regression_sigma_floor: float = 0.05
 
 
 @dataclass

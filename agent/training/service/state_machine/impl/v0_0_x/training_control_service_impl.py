@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,6 +43,18 @@ from agent.training.entity.experiment_entity import (
 from agent.training.entity.regression_pool_entity import (
     PoolQuestionRefEntity,
     RegressionPoolEntity,
+)
+from agent.training.service.gate_strategy.dto.regression_gate_strategy_dto import (
+    EvaluateRegressionGateParam,
+    RegressionGateVerdictResult,
+)
+from agent.training.service.gate_strategy.impl.strategy_registry import (
+    build_default_regression_gate_strategies,
+    index_regression_gate_strategies,
+    resolve_regression_gate_strategy,
+)
+from agent.training.service.gate_strategy.regression_gate_strategy import (
+    RegressionGateStrategy,
 )
 from agent.training.service.sandbox_policy import (
     COLD_START_GENERATION_ID,
@@ -99,14 +112,17 @@ class TrainingControlServiceImpl:
         state_repo: ExperimentStateRepository,
         eval_repo: EvaluationShardRepository,
         snapshot_repo: GenerationSnapshotRepository,
+        *,
+        regression_gate_strategies: Iterable[RegressionGateStrategy] | None = None,
     ) -> None:
-        """注入跨模块数字人只读服务与四类高内聚领域仓储。
+        """注入跨模块数字人只读服务、四类高内聚领域仓储与可插拔回归门禁策略表。
 
         :param avatar_service: 采集模块提供的数字人登记只读服务。
         :param dataset_repo: 冻结数据集只读仓储。
         :param state_repo: 实验主状态、单步令牌与门禁账本仓储。
         :param eval_repo: 盲测答卷、判分分片与回归题池仓储。
         :param snapshot_repo: 数字人代际版本快照仓储。
+        :param regression_gate_strategies: 可选的自定义回归门禁策略集合；为空时加载全部内置策略。
         """
         #: 采集模块数字人只读查询服务。
         self._avatar_service = avatar_service
@@ -118,6 +134,12 @@ class TrainingControlServiceImpl:
         self._eval_repo = eval_repo
         #: 数字人代际版本快照仓储。
         self._snapshot_repo = snapshot_repo
+        #: 按策略唯一编码索引的训后历史回归门禁策略表。
+        self._regression_gate_strategies = (
+            index_regression_gate_strategies(regression_gate_strategies)
+            if regression_gate_strategies is not None
+            else build_default_regression_gate_strategies()
+        )
 
     async def init_experiment(
         self,
@@ -207,6 +229,38 @@ class TrainingControlServiceImpl:
             self._evaluate_step_gate_sync, resolved_avatar, experiment, param,
         )
 
+    def _evaluate_regression_verdict(
+        self,
+        exp: ExperimentEntity,
+        ledger: ExperimentLedgerEntity,
+        *,
+        step: int,
+        reg_score: float | None,
+        reg_n: int,
+    ) -> RegressionGateVerdictResult:
+        """委派实验绑定的可插拔回归门禁策略，对历史账本与当步回归得分执行实时裁决。
+
+        :param exp: 实验主实体。
+        :param ledger: 历史门禁账本实体。
+        :param step: 待裁决或查询的 1 基训练步号。
+        :param reg_score: 当步有效回归均分；仅查询快照或尚未完结时为空。
+        :param reg_n: 当步有效回归题数。
+        :returns: 门禁策略裁决与实时统计快照。
+        """
+        strategy = resolve_regression_gate_strategy(
+            exp.gate_policy.regression_gate_strategy,
+            self._regression_gate_strategies,
+        )
+        return strategy.evaluate(
+            EvaluateRegressionGateParam(
+                step=step,
+                current_regression_score=reg_score,
+                current_effective_questions=reg_n,
+                gate_policy=exp.gate_policy,
+                ledger=ledger,
+            ),
+        )
+
     def _build_status_detail(
         self,
         avatar: ResolvedAvatarIndex,
@@ -222,8 +276,17 @@ class TrainingControlServiceImpl:
         :param step_state: 当前步状态实体或 None。
         :returns: 实验状态详情 DTO。
         """
+        reg_snapshot = self._evaluate_regression_verdict(
+            exp,
+            ledger,
+            step=exp.current_step,
+            reg_score=None,
+            reg_n=0,
+        )
         if step_state is None:
-            return ExperimentStatusDetail.from_entity(exp, ledger)
+            return ExperimentStatusDetail.from_entity(
+                exp, ledger, regression_verdict=reg_snapshot,
+            )
         ws_dir = self._snapshot_repo.step_workspace_dir(avatar, exp, step_state.step)
         return ExperimentStatusDetail.from_entity(
             exp,
@@ -233,6 +296,7 @@ class TrainingControlServiceImpl:
             sandbox_resolver=lambda tok: resolve_token_sandbox(
                 self._snapshot_repo, avatar, exp, step_state.step, tok,
             ),
+            regression_verdict=reg_snapshot,
         )
 
     def _init_experiment_sync(
@@ -773,49 +837,43 @@ class TrainingControlServiceImpl:
                 step_state.active_shard_ids(WorkerRole.B3_REGRESSION_JUDGE),
             )
 
-        # 单轨短路 1：轨道 B 历史回归未达标或超额回撤，立即停批
-        if reg_done and reg_n >= pol.min_regression_questions and reg_score is not None:
-            completed_reg = ledger.completed_regression_steps(pol)
-            best_reg = ledger.best_regression_score(pol)
-            reg_halt_reason: str | None = None
-            if reg_score < pol.regression_min_score:
-                reg_halt_reason = (
-                    f"Step {step_state.step} 训后历史回归均分 {reg_score:.4f} "
-                    f"低于最低合格线 {pol.regression_min_score:.4f}"
-                )
-            elif (
-                completed_reg >= pol.regression_drop_warmup_steps
-                and best_reg is not None
-                and (best_reg - reg_score) > pol.regression_max_drop
-            ):
-                drop = best_reg - reg_score
-                reg_halt_reason = (
-                    f"Step {step_state.step} 训后历史回归均分 {reg_score:.4f} "
-                    f"相对历史最佳 {best_reg:.4f} 回撤 {drop:.4f}，"
-                    f"超过允许上限 {pol.regression_max_drop:.4f}"
-                )
-            if reg_halt_reason is not None:
-                self._revoke_remaining_tokens(step_state, "因回归熔断短路停批作废")
-                exp.status = ExperimentStatus.FAILED_REGRESSION
-                exp.failure_reason = reg_halt_reason
-                gate = StepGateDecisionEntity(
-                    step=step_state.step,
-                    decision=GateDecisionKind.HALT_REGRESSION,
-                    generation_id=step_state.candidate_generation_id,
-                    forward_score=fwd_score,
-                    forward_effective_questions=fwd_n,
-                    regression_score=reg_score,
-                    regression_effective_questions=reg_n,
-                    reason=reg_halt_reason,
-                    decided_at=now,
-                )
-                saved_exp = self._state_repo.commit_step_state(
-                    avatar, exp, step_state, expected_revision=param.expected_revision,
-                )
-                self._state_repo.record_gate_decision(avatar, saved_exp, gate)
-                return StepGateDecisionDetail.from_entity(
-                    gate, saved_exp, ledger.with_appended(gate),
-                )
+        # 单轨短路 1：委派可插拔回归门禁策略裁决轨道 B 历史回归是否触发熔断
+        reg_verdict = self._evaluate_regression_verdict(
+            exp,
+            ledger,
+            step=step_state.step,
+            reg_score=reg_score if reg_done else None,
+            reg_n=reg_n if reg_done else 0,
+        )
+        if reg_done and reg_verdict.should_halt:
+            reg_halt_reason = (
+                reg_verdict.halt_reason
+                or f"Step {step_state.step} 触发回归门禁策略 {reg_verdict.strategy_code.value} 熔断"
+            )
+            self._revoke_remaining_tokens(step_state, "因回归熔断短路停批作废")
+            exp.status = ExperimentStatus.FAILED_REGRESSION
+            exp.failure_reason = reg_halt_reason
+            gate = StepGateDecisionEntity(
+                step=step_state.step,
+                decision=GateDecisionKind.HALT_REGRESSION,
+                generation_id=step_state.candidate_generation_id,
+                forward_score=fwd_score,
+                forward_effective_questions=fwd_n,
+                regression_score=reg_score,
+                regression_effective_questions=reg_n,
+                reason=reg_halt_reason,
+                decided_at=now,
+            )
+            saved_exp = self._state_repo.commit_step_state(
+                avatar, exp, step_state, expected_revision=param.expected_revision,
+            )
+            self._state_repo.record_gate_decision(avatar, saved_exp, gate)
+            return StepGateDecisionDetail.from_entity(
+                gate,
+                saved_exp,
+                ledger.with_appended(gate),
+                regression_verdict=reg_verdict,
+            )
 
         # 单轨短路 2：轨道 A 前向未见新题连续失利达到上限，立即停批
         if fwd_done and projected_failures >= pol.max_forward_fail_streak:
@@ -843,7 +901,10 @@ class TrainingControlServiceImpl:
             )
             self._state_repo.record_gate_decision(avatar, saved_exp, gate)
             return StepGateDecisionDetail.from_entity(
-                gate, saved_exp, ledger.with_appended(gate),
+                gate,
+                saved_exp,
+                ledger.with_appended(gate),
+                regression_verdict=reg_verdict,
             )
 
         if not fwd_done and not reg_done:
@@ -858,7 +919,9 @@ class TrainingControlServiceImpl:
                 reason="轨道 A 与轨道 B 均尚未完成全部判分",
                 decided_at=now,
             )
-            return StepGateDecisionDetail.from_entity(wait_both, exp, ledger)
+            return StepGateDecisionDetail.from_entity(
+                wait_both, exp, ledger, regression_verdict=reg_verdict,
+            )
 
         if not fwd_done or not reg_done:
             pending_name = "轨道 A（前向盲测）" if not fwd_done else "轨道 B（训练与回归）"
@@ -877,6 +940,7 @@ class TrainingControlServiceImpl:
                 wait_other,
                 exp,
                 ledger.with_appended(wait_other) if fwd_done else ledger,
+                regression_verdict=reg_verdict,
             )
 
         # 双轨均完结且通过门禁：正式晋升候选版本并更新回归题池
@@ -911,6 +975,7 @@ class TrainingControlServiceImpl:
             saved_exp,
             ledger.with_appended(gate),
             promoted_skill_dir=promoted_dir,
+            regression_verdict=reg_verdict,
         )
 
     def _compute_track_mean(

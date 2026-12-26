@@ -18,6 +18,7 @@ from agent.common.errors import AgentError
 from agent.dataset.storage.impl.local_file.frozen_dataset_repository_impl import (
     LocalFrozenDatasetRepository,
 )
+from agent.training.entity.experiment_entity import RegressionGateStrategyCode
 from agent.training.service.state_machine.dto.training_control_service_dto import (
     EvaluateStepGateParam,
     ExperimentStatusDetail,
@@ -194,19 +195,26 @@ def create_server(
         regression_sample_size: Annotated[int, Field(strict=True, ge=1, le=50)] = 8,
         min_effective_questions: Annotated[int, Field(strict=True, ge=1, le=50)] = 3,
         min_regression_questions: Annotated[int, Field(strict=True, ge=1, le=50)] = 3,
-        regression_drop_warmup_steps: Annotated[int, Field(strict=True, ge=0, le=50)] = 2,
+        regression_drop_warmup_steps: Annotated[int, Field(strict=True, ge=0, le=50)] = 3,
         forward_pass_score: UnitIntervalFloat = 0.10,
         max_forward_fail_streak: Annotated[int, Field(strict=True, ge=1, le=50)] = 3,
         regression_min_score: UnitIntervalFloat = 0.20,
         regression_max_drop: UnitIntervalFloat = 0.15,
         general_window_cap: Annotated[int, Field(strict=True, ge=1, le=500)] = 60,
+        regression_gate_strategy: RegressionGateStrategyCode = (
+            RegressionGateStrategyCode.GAUSSIAN_LCB_PATIENCE
+        ),
+        regression_patience: Annotated[int, Field(strict=True, ge=1, le=20)] = 3,
+        regression_ema_alpha: Annotated[float, Field(gt=0.0, le=1.0)] = 0.30,
+        regression_z_multiplier: Annotated[float, Field(gt=0.0, le=5.0)] = 1.80,
+        regression_sigma_floor: Annotated[float, Field(ge=0.005, le=0.50)] = 0.05,
     ) -> ExperimentStatusDetail:
         """初始化滚动训练实验。
 
         :param avatar_id: 数字人整数 ID。
         :param dataset_id: 显式绑定的冻结数据集标识（必填，不设默认值）。
         :param experiment_id: 新实验唯一标识。
-        :param skill_version: 显式绑定的实验驱动 Skill 三段式版本号（如 `v0.0.2`）。
+        :param skill_version: 显式绑定的实验驱动 Skill 三段式版本号（如 `v0.0.3`）。
         :param warmup_end_step: 冷启动热身截止步号。
         :param max_step: 规划推进的最大步号，为空时默认取数据集总步数。
         :param actor_shard_size: 作答子代理单分片最大题数。
@@ -214,12 +222,17 @@ def create_server(
         :param regression_sample_size: 每步历史回归抽样上限。
         :param min_effective_questions: 计入前向失利连击的最少有效题数。
         :param min_regression_questions: 启用回归判定的最少有效回归题数。
-        :param regression_drop_warmup_steps: 启用回归最大回撤红线的热身回归步数。
+        :param regression_drop_warmup_steps: 启用回归相对退化控制界的热身回归步数。
         :param forward_pass_score: 前向盲测合格分数线。
         :param max_forward_fail_streak: 允许连续前向未达标的最大步数。
-        :param regression_min_score: 历史回归最低合格分数线。
-        :param regression_max_drop: 历史回归允许的最大回撤幅度。
+        :param regression_min_score: 历史回归绝对最低合格分数线。
+        :param regression_max_drop: 历史回归允许的最大回撤幅度（供 ema_frozen_patience 与旧策略使用）。
         :param general_window_cap: 回归题池非特定公司通用题的滑动窗口容量上限。
+        :param regression_gate_strategy: 训后历史回归门禁策略唯一编码（默认 `gaussian_lcb_patience`）。
+        :param regression_patience: 允许连续跌破动态回归下界的最大耐心步数。
+        :param regression_ema_alpha: EWMA 稳态均值与方差的指数平滑系数。
+        :param regression_z_multiplier: 动态正态下控制界标准差倍数 z。
+        :param regression_sigma_floor: 动态正态标准差保底下限 sigma_floor。
         :returns: 新建实验的初始状态详情。
         """
         with log_run(), _training_tool_errors():
@@ -240,11 +253,22 @@ def create_server(
                     regression_min_score=regression_min_score,
                     regression_max_drop=regression_max_drop,
                     general_window_cap=general_window_cap,
+                    regression_gate_strategy=regression_gate_strategy,
+                    regression_patience=regression_patience,
+                    regression_ema_alpha=regression_ema_alpha,
+                    regression_z_multiplier=regression_z_multiplier,
+                    regression_sigma_floor=regression_sigma_floor,
                 ),
             )
             logger.info(
-                "MCP init_experiment avatar_id=%d dataset=%s exp=%s skill=%s warmup=%d max_step=%s",
-                avatar_id, dataset_id, experiment_id, skill_version, warmup_end_step, max_step,
+                "MCP init_experiment avatar_id=%d dataset=%s exp=%s skill=%s strategy=%s warmup=%d max_step=%s",
+                avatar_id,
+                dataset_id,
+                experiment_id,
+                skill_version,
+                regression_gate_strategy.value,
+                warmup_end_step,
+                max_step,
             )
             return await control_service.init_experiment(
                 require_avatar(avatar_id), _DatasetId(dataset_id), param,
