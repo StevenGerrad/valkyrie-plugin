@@ -17,7 +17,7 @@
 | 从用户指定的带时间场景稿制作判断题与评分点 | [判断数据集制作](organize-dataset/references/dataset.md) | 同一分 P 的 `dataset.json` 正式读回，逐题核对题面、作者判断、评分点与场景稿区间。 |
 | 按冻结数据集的 step 顺序编排数字人双轨并发训练、盲测、越界监控与熔断停批 | [数字人滚动训练与隔离编排](train-avatar/SKILL.md) | 主代理零业务上下文调度子代理、逐个完成 `audit_subagent.py` 越界审计，持久化推进至 `COMPLETED` 或确定性熔断终态。 |
 | 在单步训练沙箱内从当步资料构建或增量迭代数字人本体 Skill 包 | 按三段式实验版本存放在 `agent/skill/v<X>/v<X>_<Y>/v<X>_<Y>_<Z>/distill-avatar/`（当前最新：[v0.0.5](../agent/skill/v0/v0_0/v0_0_5/distill-avatar/SKILL.md)） | 在 `steps/step_XXXX/workspace/` 内完成去实体化抽象提炼或增量更新，并提交候选版本封存。 |
-| 对已完成或熔断的训练实验做全链路复盘分析，或结合业界调研规划下一代版本迭代 | [实验复盘与迭代规划](review-experiment/SKILL.md) | 先运行确定性统计脚本取得全量底表并附端到端真实 Case 归档至 `agent/docs/experiment/`；迭代规划须完成业界调研与版本定级并归档至 `agent/docs/release/` 等待用户审批。 |
+| 对已完成或熔断的训练实验做全链路复盘分析，或结合业界调研规划下一代版本迭代 | [实验复盘与迭代规划](review-experiment/SKILL.md) | 先运行确定性统计脚本取得全量底表并附端到端真实 Case 归档至 `agent/training/docs/v<X>_<Y>_x/experiment/`；迭代规划须完成业界调研与版本定级并归档至 `agent/training/docs/v<X>_<Y>_x/release/` 等待用户审批。 |
 
 ## Skill 脚本的演进
 
