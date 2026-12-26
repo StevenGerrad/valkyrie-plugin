@@ -13,7 +13,7 @@ description: 按冻结数据集的 step 顺序驱动数字人滚动训练与盲�
 
 ## 1. 五类子代理隔离角色与开批定义
 
-实验开始前，主代理按阶段 0 审定的 `skill_version`（如 `v0.0.2`，对应目录 `agent/skill/v0/v0_0/v0_0_2/`），调用宿主 `define_subagent` 一次性定义三类受限执行角色（使用当前宿主默认生产档模型，如 Antigravity 下的 `Gemini Helium (Medium)`，`Workspace="inherit"`）：
+实验开始前，主代理按阶段 0 审定的 `skill_version`（如 `v0.0.5`，对应目录 `agent/skill/v0/v0_0/v0_0_5/`），调用宿主 `define_subagent` 一次性定义三类受限执行角色（支持按状态机节点独立指定模型档位：**`B1_TRAINER` 默认采用高推理档位 `Gemini Helium (High)`**，**`A1/B2` 作答与 `A2/B3` 裁判默认采用常规生产档位 `Gemini Helium (Medium)`**，`Workspace="inherit"`）：
 
 | 子代理类型名 | 对应轨道槽位 | 工具权限配置 | 唯一允许的本地路径白名单 | 允许的训练 MCP 工具 |
 | --- | --- | --- | --- | --- |
@@ -38,7 +38,7 @@ description: 按冻结数据集的 step 顺序驱动数字人滚动训练与盲�
    - 若用户显式指定自定义 `experiment_id`，则按用户指定值执行。
 2. **输出完整《实验执行计划》与双表全量超参**：
    - **A 类（MCP 冻结实验超参表）**：完整列出全部 27 项（`avatar_id`、`dataset_id`、`experiment_id`、`skill_version`、`warmup_end_step`、`max_step`、`actor_shard_size`、`judge_shard_size`、`regression_sample_size`、`min_effective_questions`、`min_regression_questions`、`regression_drop_warmup_steps`、`forward_pass_score`、`max_forward_fail_streak`、`regression_min_score`、`regression_max_drop`、`general_window_cap`、`regression_gate_strategy`、`regression_patience`、`regression_ema_alpha`、`regression_z_multiplier`、`regression_sigma_floor`、`regression_sigma_ceil`、`regression_sample_size_strategy`、`regression_base_sample_size`、`regression_log_growth_factor`、`regression_cochran_target_size`），即使沿用默认值也必须写出具体数值并标注`（默认）`或`（本次指定）`。**对于枚举/多态策略类超参（`regression_gate_strategy` 与 `regression_sample_size_strategy`），除标明本次选用项外，必须把全部可选项（含默认项、可选策略项与 `@deprecated` 弃用保留项）一并列出供审阅**。
-   - **B 类（Vibe Coding 编排超参表）**：完整列出主代理调度模型与档位、`avatar_trainer (B1)` / `avatar_actor (A1&B2)` / `avatar_judge (A2&B3)` 模型与档位、子代理并发软上限（默认 `14`）、所选 `skill_version` 的容量硬预算，以及上下文治理顺序（若当前会话较长，应**先独立执行 `/compact` → 再制定计划 → 最后单纯放行执行**）。
+   - **B 类（Vibe Coding 编排超参表）**：完整列出主代理调度模型与档位、按状态机节点独立绑定的三类子代理模型与档位（**`trainer_model (B1)` 默认 `Gemini Helium (High)`**；**`actor_model (A1&B2)` 默认 `Gemini Helium (Medium)`**；**`judge_model (A2&B3)` 默认 `Gemini Helium (Medium)`**）、子代理并发软上限（默认 `14`）、所选 `skill_version` 的容量软预算，以及上下文治理顺序（若当前会话较长，应**先独立执行 `/compact` → 再制定计划 → 最后单纯放行执行**）。
    - **规模预估**：列出本次 `max_step` 覆盖的视频数、总题数、时间跨度与预计子代理调用次数，提示用户按需切换主代理至轻量模型。
 3. **等待放行**：收到用户明确确认指令（如单纯发送“开始执行”，**不要与 `/compact` 合并发送**；如需压缩上下文，应在制定计划前独立完成，避免压缩洗掉刚确认的计划细节或打断执行触发）后，再调用 `init_experiment` 冻结全部超参并进入阶段 A。
 
@@ -71,9 +71,11 @@ description: 按冻结数据集的 step 顺序驱动数字人滚动训练与盲�
   --log "<子代理 logAbsoluteUri 本地路径>" `
   --role <A1_FORWARD_ACTOR|A2_FORWARD_JUDGE|B1_TRAINER|B2_REGRESSION_ACTOR|B3_REGRESSION_JUDGE> `
   --parent-id "<当前主代理 conversationId>" `
+  [--shard-id "<分片标识如 train / fwd_a_01 / reg_a_01_j01>"] `
+  [--audit-log-out "<当步目录 steps/step_XXXX/subagent_audit.jsonl>"] `
   [--allowed-read-dir "<该 token 允许读取的唯一目录>"] `
   [--allowed-write-dir "<仅 B1 传入 workspace 目录>"] `
-  [--extra-read-dir "f:/research/project/valkyrie-plugin/agent/skill/v0/v0_0/v0_0_2/distill-avatar"]
+  [--extra-read-dir "f:/research/project/valkyrie-plugin/agent/skill/v0/v0_0/v0_0_5/distill-avatar"]
 ```
 
 - **退出码 `0`（`passed: true`）**：立即 `kill` 回收该子代理，继续推进下游流程。

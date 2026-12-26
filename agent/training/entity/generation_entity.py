@@ -63,6 +63,16 @@ class ProvenanceNodeUpsertEntity:
 
 
 @dataclass(frozen=True)
+class ProvenanceSplitEntity:
+    """训练子代理在全局重构中将单条臃肿规则拆分为多条原子规则的血缘流转指令。"""
+
+    #: 被拆分重构的既有源知识节点 ID。
+    source_id: str
+    #: 拆分后产出的两个或多个目标知识节点 ID 元组（允许包含原 `source_id` 继续沿用）。
+    into_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class ProvenanceMergeEntity:
     """训练子代理在全局重构中将多个旧节点合并归入目标节点的血缘继承指令。"""
 
@@ -78,6 +88,8 @@ class ProvenancePatchEntity:
 
     #: 本步新增或更新的知识节点溯源条目元组。
     upserts: tuple[ProvenanceNodeUpsertEntity, ...] = ()
+    #: 本步全局重构中将单条复合规则拆解为多条原子规则的指令元组。
+    splits: tuple[ProvenanceSplitEntity, ...] = ()
     #: 本步全局整合中执行的节点合并与证据过户指令元组。
     merges: tuple[ProvenanceMergeEntity, ...] = ()
     #: 本步经内生全局自我回归确认淘汰删除的废弃节点 ID 元组。

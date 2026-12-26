@@ -524,8 +524,9 @@ def create_server(
 
     @server.tool(
         description=(
-            "【训练子代理 B1 专用】将可选的本步溯源增量变更包（provenance_patch）自动合入 references/provenance.json "
-            "并校验多层知识血缘零断链，原子封存 workspace 草稿沙箱至只读 candidate 目录并核销训练令牌。"
+            "【训练子代理 B1 专用】将可选的本步溯源增量变更包（provenance_patch，支持 upserts / splits / merges / deleted_node_ids）"
+            "自动合入 references/provenance.json（近期活跃热引用）与 references/provenance_archive.json（历史冷归档），"
+            "自动同步 Markdown 最新节点标题并校验多层知识血缘零断链，原子封存 workspace 草稿沙箱至只读 candidate 目录并核销训练令牌。"
         ),
     )
     async def commit_candidate_generation(

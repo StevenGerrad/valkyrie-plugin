@@ -24,6 +24,7 @@ from agent.training.entity.generation_entity import (
     ProvenanceNodeUpsertEntity,
     ProvenancePatchEntity,
     ProvenanceSourceAnchor,
+    ProvenanceSplitEntity,
 )
 
 type PositiveInt = Annotated[int, Field(strict=True, ge=1)]
@@ -163,6 +164,25 @@ class ProvenanceNodeUpsertInput(BaseModel, frozen=True):
         )
 
 
+class ProvenanceSplitInput(BaseModel, frozen=True):
+    """全局重构时将单条臃肿大杂烩知识节点拆分为多条职责单一原子节点的血缘指令输入。"""
+
+    #: 被拆分重构的既有知识节点 ID（如 `R-TRD-02`）。
+    source_id: NonBlankText
+    #: 拆分后产出的目标知识节点 ID 列表（至少 2 项，允许保留原 `source_id` 作为其中之一，如 `["R-TRD-02", "R-TRD-26"]`）。
+    into_ids: Annotated[list[NonBlankText], Field(min_length=2)]
+
+    def to_entity(self) -> ProvenanceSplitEntity:
+        """转换为领域层节点拆分指令实体。
+
+        :returns: 节点拆分指令实体。
+        """
+        return ProvenanceSplitEntity(
+            source_id=self.source_id,
+            into_ids=tuple(self.into_ids),
+        )
+
+
 class ProvenanceMergeInput(BaseModel, frozen=True):
     """全局重构时将旧知识节点合并归入目标节点的血缘继承指令输入。"""
 
@@ -187,6 +207,8 @@ class ProvenancePatchInput(BaseModel, frozen=True):
 
     #: 本步新增或更新的知识节点溯源列表。
     upserts: list[ProvenanceNodeUpsertInput] = Field(default_factory=list)
+    #: 本步执行的复合节点一拆多原子化拆分列表（原节点快照自动归档入冷文件，上层派生引用自动展开）。
+    splits: list[ProvenanceSplitInput] = Field(default_factory=list)
     #: 本步执行的节点合并继承列表。
     merges: list[ProvenanceMergeInput] = Field(default_factory=list)
     #: 本步经全局自我回归确认淘汰移除的节点 ID 列表。
@@ -199,6 +221,7 @@ class ProvenancePatchInput(BaseModel, frozen=True):
         """
         return ProvenancePatchEntity(
             upserts=tuple(u.to_entity() for u in self.upserts),
+            splits=tuple(s.to_entity() for s in self.splits),
             merges=tuple(m.to_entity() for m in self.merges),
             deleted_node_ids=tuple(self.deleted_node_ids),
         )

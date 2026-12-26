@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import sys
 from pathlib import Path
@@ -289,6 +290,13 @@ def main() -> None:
     )
     parser.add_argument("--allowed-write-dir", type=Path, default=None, help="唯一授权写入目录")
     parser.add_argument("--parent-id", type=str, default=None, help="主代理会话 ID")
+    parser.add_argument("--shard-id", type=str, default=None, help="可选的分片标识（如 train / fwd_a_01），用于审计归档索引")
+    parser.add_argument(
+        "--audit-log-out",
+        type=Path,
+        default=None,
+        help="可选的当步审计索引 JSONL 输出路径（如 steps/step_0001/subagent_audit.jsonl），便于复盘直查子代理 thinking 日志",
+    )
     args = parser.parse_args()
 
     read_dirs: list[Path] = []
@@ -304,6 +312,25 @@ def main() -> None:
         allowed_write_dir=args.allowed_write_dir,
         parent_id=args.parent_id,
     )
+    if args.audit_log_out is not None:
+        resolved_log = args.log.resolve()
+        subagent_id = (
+            resolved_log.parents[2].name if len(resolved_log.parents) >= 3 else ""
+        )
+        record = {
+            "audited_at": datetime.now(timezone.utc).isoformat(),
+            "role": args.role,
+            "shard_id": args.shard_id,
+            "subagent_id": subagent_id,
+            "log_path": resolved_log.as_posix(),
+            "passed": result["passed"],
+            "tool_counts": result["tool_counts"],
+            "violations": result["violations"],
+        }
+        args.audit_log_out.parent.mkdir(parents=True, exist_ok=True)
+        with args.audit_log_out.open("a", encoding="utf-8") as fp:
+            fp.write(json.dumps(record, ensure_ascii=False) + "\n")
+
     print(json.dumps(result, ensure_ascii=False, indent=2))
     sys.exit(0 if result["passed"] else 2)
 

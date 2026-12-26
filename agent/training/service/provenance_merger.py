@@ -1,7 +1,8 @@
-"""实现数字人 Skill 内 `references/provenance.json` 多层知识血缘图的免加载增量合并与确定性校验。"""
+"""实现数字人 Skill 内冷热双层溯源图（`provenance.json` + `provenance_archive.json`）的免加载增量合并、拆分过户与确定性校验。"""
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 import re
 from typing import Any
@@ -13,11 +14,20 @@ from agent.training.entity.generation_entity import (
 )
 from core.file import contained_path, read_json, save
 
+#: 热文件相对每条规则自身最新证据日期保留的近期保鲜天数上限。
+DEFAULT_HOT_PROVENANCE_WINDOW_DAYS = 30
+#: 热文件中单个知识节点最多保留的最新原始资料引用条数上限。
+DEFAULT_HOT_PROVENANCE_MAX_SOURCES = 5
+
 _NODE_ID_STR_RE = r"(?:F|W|R)-[A-Z0-9]+(?:-[A-Z0-9]+)+"
 _NODE_ID_FULL_RE = re.compile(rf"^{_NODE_ID_STR_RE}$")
 _BRACKET_NODE_RE = re.compile(rf"\[({_NODE_ID_STR_RE})\]")
-_HEADING_OR_BULLET_DEF_RE = re.compile(
-    rf"^(?:\s*#{{1,6}}\s+.*?\[({_NODE_ID_STR_RE})\]|\s*[-*]\s+\*\*\[({_NODE_ID_STR_RE})\])",
+_HEADING_DEF_TITLE_RE = re.compile(
+    rf"^\s*#{{1,6}}\s+(?:[0-9一二三四五六七八九十]+[\.\、]\s*)?\[({_NODE_ID_STR_RE})\]\s*([^\r\n#]*)",
+    re.MULTILINE,
+)
+_BULLET_DEF_TITLE_RE = re.compile(
+    rf"^\s*[-*]\s+\*\*\[({_NODE_ID_STR_RE})\]\s*([^\*\r\n]*)\*\*",
     re.MULTILINE,
 )
 _INLINE_MEDIA_PROVENANCE_RE = re.compile(r"\[(?:bilibili|youtube|podcast):[^\]]+\]", re.IGNORECASE)
@@ -26,11 +36,22 @@ _MERMAID_FLOW_BLOCK_RE = re.compile(
 )
 
 
-def _scan_markdown_knowledge_tree(workspace_dir: Path) -> tuple[set[str], dict[str, str]]:
-    """扫描 `workspace/` 下全部 Markdown 知识文件，核验无行内溯源污染并定位每个节点的归属文件路径。
+def _clean_extracted_title(raw_title: str) -> str:
+    """清理从 Markdown 标题行或加粗规则行中提取出的节点中文标题。
+
+    :param raw_title: 正则捕获的原始标题片段。
+    :returns: 去除首尾空白及末尾冒号后的纯净标题字符串。
+    """
+    return raw_title.strip().rstrip("：:").strip()
+
+
+def _scan_markdown_knowledge_tree(
+    workspace_dir: Path,
+) -> tuple[set[str], dict[str, str], dict[str, str]]:
+    """扫描 `workspace/` 下全部 Markdown 知识文件，核验无行内溯源污染并提取每个节点的归属路径与最新定义标题。
 
     :param workspace_dir: 当前步 `B1` 草稿沙箱根目录。
-    :returns: `(全部活跃节点 ID 集合, 节点 ID -> 相对 workspace 的定义文件路径)`。
+    :returns: `(全部活跃节点 ID 集合, 节点 ID -> 相对文件路径, 节点 ID -> Markdown 中显式定义的最新中文标题)`。
     :raises SubmissionValidationError: `SKILL.md` 缺失主干 Mermaid 流程图，或任意 `.md` 混入行内 `[bilibili:...]` 字符串。
     """
     skill_md = workspace_dir / "SKILL.md"
@@ -46,6 +67,8 @@ def _scan_markdown_knowledge_tree(workspace_dir: Path) -> tuple[set[str], dict[s
     md_files = sorted(workspace_dir.rglob("*.md"))
     all_mentioned: dict[str, list[str]] = {}
     explicit_defs: dict[str, list[str]] = {}
+    live_titles_by_path: dict[tuple[str, str], str] = {}
+    first_live_title: dict[str, str] = {}
 
     for mf in md_files:
         rel_path = mf.relative_to(workspace_dir).as_posix()
@@ -57,10 +80,14 @@ def _scan_markdown_knowledge_tree(workspace_dir: Path) -> tuple[set[str], dict[s
                 "请保持业务 Markdown 纯净无哈希，并通过 commit_candidate_generation 的 provenance_patch 登记至 references/provenance.json",
             )
 
-        for m_def in _HEADING_OR_BULLET_DEF_RE.finditer(text):
-            nid = m_def.group(1) or m_def.group(2)
-            if nid:
+        for pattern in (_HEADING_DEF_TITLE_RE, _BULLET_DEF_TITLE_RE):
+            for m_def in pattern.finditer(text):
+                nid = m_def.group(1)
+                extracted_title = _clean_extracted_title(m_def.group(2) or "")
                 explicit_defs.setdefault(nid, []).append(rel_path)
+                if extracted_title:
+                    live_titles_by_path.setdefault((nid, rel_path), extracted_title)
+                    first_live_title.setdefault(nid, extracted_title)
 
         for m_any in _BRACKET_NODE_RE.finditer(text):
             nid = m_any.group(1)
@@ -68,20 +95,25 @@ def _scan_markdown_knowledge_tree(workspace_dir: Path) -> tuple[set[str], dict[s
 
     active_ids = set(all_mentioned.keys())
     resolved_paths: dict[str, str] = {}
+    resolved_titles: dict[str, str] = {}
     for nid in active_ids:
         defs = explicit_defs.get(nid, [])
         mentions = all_mentioned[nid]
         if nid.startswith("F-") and "SKILL.md" in mentions:
-            resolved_paths[nid] = "SKILL.md"
+            target_path = "SKILL.md"
         elif defs:
             non_root_defs = [p for p in defs if p != "SKILL.md"]
-            resolved_paths[nid] = non_root_defs[0] if non_root_defs else defs[0]
+            target_path = non_root_defs[0] if non_root_defs else defs[0]
         else:
             non_root_mentions = [p for p in mentions if p != "SKILL.md"]
-            resolved_paths[nid] = (
-                non_root_mentions[0] if non_root_mentions else mentions[0]
-            )
-    return active_ids, resolved_paths
+            target_path = non_root_mentions[0] if non_root_mentions else mentions[0]
+        resolved_paths[nid] = target_path
+
+        title_at_target = live_titles_by_path.get((nid, target_path)) or first_live_title.get(nid)
+        if title_at_target:
+            resolved_titles[nid] = title_at_target
+
+    return active_ids, resolved_paths, resolved_titles
 
 
 def _dedup_sources(sources: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -103,6 +135,74 @@ def _dedup_sources(sources: list[dict[str, str]]) -> list[dict[str, str]]:
         seen.add(key)
         out.append({"ref": key[0], "t": key[1], "date": key[2]})
     return out
+
+
+def _parse_iso_date_prefix(raw_date: str) -> date | None:
+    """尝试解析证据锚点中的 `YYYY-MM-DD` 日期前缀。
+
+    :param raw_date: 原始日期字符串。
+    :returns: 解析成功时返回 `date` 对象，格式非标准时返回 None。
+    """
+    cleaned = raw_date.strip()
+    if len(cleaned) < 10:
+        return None
+    try:
+        return date.fromisoformat(cleaned[:10])
+    except ValueError:
+        return None
+
+
+def _partition_hot_and_cold_sources(
+    sources: list[dict[str, str]],
+    *,
+    hot_window_days: int = DEFAULT_HOT_PROVENANCE_WINDOW_DAYS,
+    hot_max_sources: int = DEFAULT_HOT_PROVENANCE_MAX_SOURCES,
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """以节点自身最新证据日期为基准，将引用列表切分为热活跃窗口与冷归档列表。
+
+    切分保障：即使某条规则最后一次被提及是在数月以前，因其自身最新证据日期即为锚点 $D_{\\max}$，
+    该节点在热文件中至少保留最新 1 条引用，绝不会因全局时间推进而断根变空。
+
+    :param sources: 当前节点的候选去重引用列表。
+    :param hot_window_days: 距该节点自身最新证据日期的最大保留天数（默认 30 天）。
+    :param hot_max_sources: 热文件中单节点最多保留的最新引用条数（默认 5 条）。
+    :returns: `(保留在 provenance.json 的热引用列表, 滑出窗口需转入 provenance_archive.json 的冷引用列表)`。
+    """
+    deduped = _dedup_sources(sources)
+    if len(deduped) <= 1:
+        return deduped, []
+
+    indexed = [
+        (idx, _parse_iso_date_prefix(item.get("date", "")), item)
+        for idx, item in enumerate(deduped)
+    ]
+    # 按日期新旧与追加先后倒序排列（最新证据排第一）
+    ranked_desc = sorted(
+        indexed,
+        key=lambda x: (x[1] is not None, x[1] or date.min, x[0]),
+        reverse=True,
+    )
+    anchor_date = ranked_desc[0][1]
+
+    hot_indices: set[int] = set()
+    for orig_idx, item_date, _ in ranked_desc:
+        if len(hot_indices) >= hot_max_sources:
+            break
+        if (
+            anchor_date is not None
+            and item_date is not None
+            and (anchor_date - item_date).days > hot_window_days
+        ):
+            continue
+        hot_indices.add(orig_idx)
+
+    # 防御性兜底：确保非空输入至少保留最新 1 条热引用
+    if not hot_indices:
+        hot_indices.add(ranked_desc[0][0])
+
+    hot_out = [item for idx, _, item in indexed if idx in hot_indices]
+    cold_out = [item for idx, _, item in indexed if idx not in hot_indices]
+    return hot_out, cold_out
 
 
 def _validate_provenance_dag(nodes: dict[str, dict[str, Any]]) -> None:
@@ -147,14 +247,88 @@ def _validate_provenance_dag(nodes: dict[str, dict[str, Any]]) -> None:
         dfs(node_id, [])
 
 
+def _load_archive_doc(archive_path: Path) -> tuple[dict[str, list[dict[str, str]]], dict[str, list[dict[str, Any]]]]:
+    """读取既有历史冷归档溯源文件 `references/provenance_archive.json`。
+
+    :param archive_path: 冷归档文件物理路径。
+    :returns: `(archived_node_sources 映射, retired_nodes 历史快照映射)`。
+    :raises SubmissionValidationError: 冷归档 JSON 损坏或顶层结构非法。
+    """
+    if not archive_path.exists():
+        return {}, {}
+    try:
+        loaded = read_json(archive_path)
+    except Exception as exc:
+        raise SubmissionValidationError(
+            f"references/provenance_archive.json JSON 解析失败：{exc}",
+        ) from exc
+    if not isinstance(loaded, dict):
+        raise SubmissionValidationError(
+            "references/provenance_archive.json 结构无效：顶层必须为 JSON 对象",
+        )
+    raw_arch_sources = loaded.get("archived_node_sources", {})
+    raw_retired = loaded.get("retired_nodes", {})
+    if not isinstance(raw_arch_sources, dict) or not isinstance(raw_retired, dict):
+        raise SubmissionValidationError(
+            "references/provenance_archive.json 结构无效：archived_node_sources 与 retired_nodes 必须为字典",
+        )
+    arch_sources: dict[str, list[dict[str, str]]] = {
+        str(k): _dedup_sources(list(v))
+        for k, v in raw_arch_sources.items()
+        if isinstance(v, list)
+    }
+    retired_nodes: dict[str, list[dict[str, Any]]] = {
+        str(k): [dict(item) for item in v if isinstance(item, dict)]
+        for k, v in raw_retired.items()
+        if isinstance(v, list)
+    }
+    return arch_sources, retired_nodes
+
+
+def _record_retired_snapshot(
+    retired_nodes: dict[str, list[dict[str, Any]]],
+    *,
+    node_id: str,
+    node_entry: dict[str, Any],
+    cold_sources: list[dict[str, str]],
+    retired_step: int,
+    reason: str,
+    target_ids: list[str],
+) -> None:
+    """将因拆分、合并或淘汰而退场的节点原貌与完整证据封存入冷归档 `retired_nodes`。
+
+    :param retired_nodes: 冷归档中的历史退场节点字典。
+    :param node_id: 退场或拆分前源节点 ID。
+    :param node_entry: 该节点退场前的热文件元数据字典。
+    :param cold_sources: 该节点此前已滑入冷归档的早期证据列表。
+    :param retired_step: 发生结构变更的 1 基步号。
+    :param reason: 退场原因标识（`SPLIT` / `MERGED` / `DELETED`）。
+    :param target_ids: 承接其语义的目标节点 ID 列表（删除时为空列表）。
+    """
+    full_sources = _dedup_sources(list(cold_sources) + list(node_entry.get("sources", [])))
+    snapshot = {
+        "retired_step": retired_step,
+        "reason": reason,
+        "target_ids": list(target_ids),
+        "layer": str(node_entry.get("layer", "")),
+        "title": str(node_entry.get("title", "")),
+        "doc_path": str(node_entry.get("doc_path", "")),
+        "derived_from": list(node_entry.get("derived_from", [])),
+        "sources": full_sources,
+    }
+    retired_nodes.setdefault(node_id, []).append(snapshot)
+
+
 def apply_and_validate_workspace_provenance(
     workspace_dir: Path,
     *,
     generation_id: str,
     step: int,
     patch: ProvenancePatchEntity | None,
+    hot_window_days: int = DEFAULT_HOT_PROVENANCE_WINDOW_DAYS,
+    hot_max_sources: int = DEFAULT_HOT_PROVENANCE_MAX_SOURCES,
 ) -> None:
-    """将本步增量溯源补丁自动合入 `workspace/references/provenance.json` 并执行双向一致性与多层血缘核验。
+    """将本步增量溯源补丁合入热文件 `provenance.json` 与冷归档 `provenance_archive.json`，并执行双向一致性与血缘核验。
 
     当工作区不存在 `references/provenance.json` 且未传入 `patch` 时直接放行，以兼容 `v0.0.1~v0.0.3` 旧实验。
 
@@ -162,13 +336,18 @@ def apply_and_validate_workspace_provenance(
     :param generation_id: 待封存的候选数字人版本号（如 `v0001`）。
     :param step: 当前 1 基训练步号。
     :param patch: 训练子代理提交的增量溯源变更包；未改溯源图时可为空。
+    :param hot_window_days: 热文件相对单节点自身最新引用的保鲜窗口天数，默认 30 天。
+    :param hot_max_sources: 热文件单节点保留最新引用的最大条数，默认 5 条。
     :raises SubmissionValidationError: 节点命名非法、漏登记溯源、未声明隐式删节点、存在行内哈希或血缘断链/成环。
     """
     prov_path = contained_path(workspace_dir, "references", "provenance.json")
+    archive_path = contained_path(workspace_dir, "references", "provenance_archive.json")
     if not prov_path.exists() and patch is None:
         return
 
-    active_md_ids, resolved_doc_paths = _scan_markdown_knowledge_tree(workspace_dir)
+    active_md_ids, resolved_doc_paths, live_md_titles = _scan_markdown_knowledge_tree(
+        workspace_dir,
+    )
 
     raw_doc: dict[str, Any]
     if prov_path.exists():
@@ -186,20 +365,98 @@ def apply_and_validate_workspace_provenance(
     else:
         raw_doc = {"schema_version": 1, "generation_id": generation_id, "nodes": {}}
 
+    archived_node_sources, retired_nodes = _load_archive_doc(archive_path)
+
     nodes: dict[str, dict[str, Any]] = {
         str(k): dict(v) for k, v in raw_doc["nodes"].items() if isinstance(v, dict)
     }
+    split_fallback_sources: dict[str, list[dict[str, str]]] = {}
 
     if patch is not None:
-        # 1. 执行节点合并继承：将旧节点的历史视频出处无损过户给目标节点，并自动转发上游 derived_from 引用
+        # 1. 执行节点一拆多原子化拆分：先将原大杂烩节点完整快照归档入冷文件，再自动展开上游派生引用并为子规则准备保底锚点
+        for sp_op in patch.splits:
+            src_id = sp_op.source_id.strip()
+            if not _NODE_ID_FULL_RE.fullmatch(src_id):
+                raise SubmissionValidationError(f"非法的拆分源节点 ID 格式：{src_id}")
+            if src_id not in nodes:
+                raise SubmissionValidationError(
+                    f"拆分操作引用的既有源节点在 provenance.json 中不存在：{src_id}",
+                )
+            into_ids = list(
+                dict.fromkeys(cid.strip() for cid in sp_op.into_ids if cid.strip()),
+            )
+            if len(into_ids) < 2:
+                raise SubmissionValidationError(
+                    f"节点 {src_id} 的拆分目标 into_ids 至少须包含 2 个不重复的目标节点 ID",
+                )
+            for cid in into_ids:
+                if not _NODE_ID_FULL_RE.fullmatch(cid):
+                    raise SubmissionValidationError(f"非法的拆分目标节点 ID 格式：{cid}")
+
+            orig_entry = dict(nodes[src_id])
+            orig_cold = archived_node_sources.pop(src_id, [])
+            _record_retired_snapshot(
+                retired_nodes,
+                node_id=src_id,
+                node_entry=orig_entry,
+                cold_sources=orig_cold,
+                retired_step=step,
+                reason="SPLIT",
+                target_ids=into_ids,
+            )
+
+            # 取拆分前该节点最新 1 条热引用作为子分支未单独传入当步 new_sources 时的保底接地锚点
+            orig_hot_part, _ = _partition_hot_and_cold_sources(
+                list(orig_entry.get("sources", [])),
+                hot_window_days=hot_window_days,
+                hot_max_sources=1,
+            )
+            del nodes[src_id]
+
+            for cid in into_ids:
+                try:
+                    c_layer = ProvenanceNodeLayer.infer_from_node_id(cid).value
+                except ValueError as exc:
+                    raise SubmissionValidationError(str(exc)) from exc
+                existing_child = nodes.get(cid)
+                nodes[cid] = {
+                    "layer": existing_child["layer"] if existing_child else c_layer,
+                    "title": (
+                        live_md_titles.get(cid)
+                        or (str(existing_child["title"]) if existing_child else orig_entry.get("title", cid))
+                    ),
+                    "doc_path": resolved_doc_paths.get(cid, orig_entry.get("doc_path", "SKILL.md")),
+                    "derived_from": list(existing_child.get("derived_from", [])) if existing_child else [],
+                    "sources": list(existing_child.get("sources", [])) if existing_child else [],
+                    "updated_step": step,
+                }
+                if orig_hot_part:
+                    split_fallback_sources[cid] = list(orig_hot_part)
+
+            # 自动展开上游节点的 derived_from（将指向 src_id 的边展开为 into_ids）
+            for upstream_id, upstream_entry in nodes.items():
+                old_deps = upstream_entry.get("derived_from", [])
+                if src_id in old_deps:
+                    expanded: list[str] = []
+                    for dep in old_deps:
+                        replacements = into_ids if dep == src_id else [dep]
+                        for cand in replacements:
+                            if cand != upstream_id and cand not in expanded:
+                                expanded.append(cand)
+                    upstream_entry["derived_from"] = expanded
+
+        # 2. 执行节点合并继承：将旧节点快照归档入冷文件，证据过户至目标节点，并自动转发上游 derived_from 引用
         redirect_map: dict[str, str] = {}
         for m_op in patch.merges:
             tid = m_op.target_id.strip()
             if not _NODE_ID_FULL_RE.fullmatch(tid):
                 raise SubmissionValidationError(f"非法的合并目标节点 ID 格式：{tid}")
-            inherited_sources: list[dict[str, str]] = []
+            inherited_hot_sources: list[dict[str, str]] = []
+            inherited_cold_sources: list[dict[str, str]] = list(
+                archived_node_sources.get(tid, []),
+            )
             if tid in nodes:
-                inherited_sources.extend(nodes[tid].get("sources", []))
+                inherited_hot_sources.extend(nodes[tid].get("sources", []))
             for src_id in m_op.merged_from_ids:
                 sid = src_id.strip()
                 if sid == tid:
@@ -208,7 +465,19 @@ def apply_and_validate_workspace_provenance(
                     raise SubmissionValidationError(
                         f"合并操作引用的历史源节点在 provenance.json 中不存在：{sid}",
                     )
-                inherited_sources.extend(nodes[sid].get("sources", []))
+                sid_entry = nodes[sid]
+                sid_cold = archived_node_sources.pop(sid, [])
+                _record_retired_snapshot(
+                    retired_nodes,
+                    node_id=sid,
+                    node_entry=sid_entry,
+                    cold_sources=sid_cold,
+                    retired_step=step,
+                    reason="MERGED",
+                    target_ids=[tid],
+                )
+                inherited_cold_sources.extend(sid_cold)
+                inherited_hot_sources.extend(sid_entry.get("sources", []))
                 del nodes[sid]
                 redirect_map[sid] = tid
 
@@ -220,33 +489,46 @@ def apply_and_validate_workspace_provenance(
                     raise SubmissionValidationError(str(exc)) from exc
                 target_entry = {
                     "layer": inferred_layer.value,
-                    "title": tid,
+                    "title": live_md_titles.get(tid, tid),
                     "doc_path": resolved_doc_paths.get(tid, "SKILL.md"),
                     "derived_from": [],
                     "sources": [],
                     "updated_step": step,
                 }
-            target_entry["sources"] = _dedup_sources(inherited_sources)
+            target_entry["sources"] = _dedup_sources(inherited_hot_sources)
             target_entry["updated_step"] = step
             nodes[tid] = target_entry
+            if inherited_cold_sources:
+                archived_node_sources[tid] = _dedup_sources(inherited_cold_sources)
 
         if redirect_map:
-            for entry in nodes.values():
+            for owner_id, entry in nodes.items():
                 old_deps = entry.get("derived_from", [])
                 if old_deps:
                     rewritten: list[str] = []
                     for dep in old_deps:
                         mapped = redirect_map.get(dep, dep)
-                        if mapped != entry.get("node_id") and mapped not in rewritten:
+                        if mapped != owner_id and mapped not in rewritten:
                             rewritten.append(mapped)
                     entry["derived_from"] = rewritten
 
-        # 2. 执行显式淘汰删除
+        # 3. 执行显式淘汰删除（退场前将原节点完整快照封存入冷归档）
         for del_id in patch.deleted_node_ids:
             did = del_id.strip()
-            nodes.pop(did, None)
+            removed_entry = nodes.pop(did, None)
+            removed_cold = archived_node_sources.pop(did, [])
+            if removed_entry is not None:
+                _record_retired_snapshot(
+                    retired_nodes,
+                    node_id=did,
+                    node_entry=removed_entry,
+                    cold_sources=removed_cold,
+                    retired_step=step,
+                    reason="DELETED",
+                    target_ids=[],
+                )
 
-        # 3. 执行新增与局部更新（保留未改动字段与既有历史视频锚点）
+        # 4. 执行新增与局部更新
         for up in patch.upserts:
             nid = up.node_id.strip()
             if not _NODE_ID_FULL_RE.fullmatch(nid):
@@ -268,9 +550,9 @@ def apply_and_validate_workspace_provenance(
                 raise SubmissionValidationError(str(exc)) from exc
 
             resolved_title = (
-                up.title.strip()
-                if up.title is not None and up.title.strip()
-                else (str(existing["title"]) if existing is not None and existing.get("title") else "")
+                live_md_titles.get(nid)
+                or (up.title.strip() if up.title is not None and up.title.strip() else "")
+                or (str(existing["title"]) if existing is not None and existing.get("title") else "")
             )
             if not resolved_title:
                 raise SubmissionValidationError(f"新登记的知识节点 {nid} 必须提供非空中文 title")
@@ -305,7 +587,17 @@ def apply_and_validate_workspace_provenance(
                 "updated_step": step,
             }
 
-    # 4. 双向对齐校验：确保 Markdown 中的活跃节点与 provenance.json 1:1 严格一致
+        # 对本步拆分产出但未在当步视频中单独追加 new_sources 的历史子分支，赋予原节点最新热锚点保底接地
+        for split_child_id, fallback_list in split_fallback_sources.items():
+            child_entry = nodes.get(split_child_id)
+            if (
+                child_entry is not None
+                and not child_entry.get("sources")
+                and not child_entry.get("derived_from")
+            ):
+                child_entry["sources"] = _dedup_sources(fallback_list)
+
+    # 5. 双向对齐校验：确保 Markdown 中的活跃节点与 provenance.json 1:1 严格一致
     missing_in_prov = sorted(active_md_ids - set(nodes.keys()))
     if missing_in_prov:
         raise SubmissionValidationError(
@@ -316,7 +608,7 @@ def apply_and_validate_workspace_provenance(
     vanished_from_md = sorted(set(nodes.keys()) - active_md_ids)
     if vanished_from_md:
         raise SubmissionValidationError(
-            f"以下历史知识节点已从 Markdown 正文中移除，但未在 provenance_patch 的 merges 或 deleted_node_ids 中显式声明：{vanished_from_md}",
+            f"以下历史知识节点已从 Markdown 正文中移除，但未在 provenance_patch 的 splits、merges 或 deleted_node_ids 中显式声明：{vanished_from_md}",
         )
 
     if not nodes:
@@ -324,21 +616,60 @@ def apply_and_validate_workspace_provenance(
             "数字人知识库至少须包含一个登记了血缘溯源的知识节点（[F-*] / [W-*] / [R-*]）",
         )
 
-    # 5. 自动同步最新中文文件路径（支持 B1 自由重组 references/ 中文子目录而无需手动刷路径）并验证多层 DAG
+    # 6. 自动同步最新中文标题与文件路径，按节点自身最新锚点执行冷热引用分层，并校验多层 DAG
     ordered_nodes: dict[str, dict[str, Any]] = {}
     for nid in sorted(nodes.keys()):
         item = nodes[nid]
-        item["doc_path"] = resolved_doc_paths[nid]
+        hot_sources, newly_aged_sources = _partition_hot_and_cold_sources(
+            list(item.get("sources", [])),
+            hot_window_days=hot_window_days,
+            hot_max_sources=hot_max_sources,
+        )
+        if newly_aged_sources:
+            prev_cold = archived_node_sources.get(nid, [])
+            # 确保未把仍留在 hot_sources 中的相同锚点重复记入冷归档
+            hot_keys = {(s["ref"], s["t"], s["date"]) for s in hot_sources}
+            merged_cold = [
+                s
+                for s in _dedup_sources(prev_cold + newly_aged_sources)
+                if (s["ref"], s["t"], s["date"]) not in hot_keys
+            ]
+            if merged_cold:
+                archived_node_sources[nid] = merged_cold
+        elif nid in archived_node_sources:
+            hot_keys = {(s["ref"], s["t"], s["date"]) for s in hot_sources}
+            cleaned_cold = [
+                s
+                for s in archived_node_sources[nid]
+                if (s["ref"], s["t"], s["date"]) not in hot_keys
+            ]
+            if cleaned_cold:
+                archived_node_sources[nid] = cleaned_cold
+            else:
+                del archived_node_sources[nid]
+
+        synced_title = live_md_titles.get(nid) or str(item.get("title", nid))
         ordered_nodes[nid] = {
             "layer": item["layer"],
-            "title": item["title"],
-            "doc_path": item["doc_path"],
+            "title": synced_title,
+            "doc_path": resolved_doc_paths[nid],
             "derived_from": list(item.get("derived_from", [])),
-            "sources": _dedup_sources(list(item.get("sources", []))),
+            "sources": hot_sources,
             "updated_step": int(item.get("updated_step", step)),
         }
 
     _validate_provenance_dag(ordered_nodes)
+
+    ordered_arch_sources = {
+        nid: archived_node_sources[nid]
+        for nid in sorted(archived_node_sources.keys())
+        if archived_node_sources[nid]
+    }
+    ordered_retired = {
+        nid: retired_nodes[nid]
+        for nid in sorted(retired_nodes.keys())
+        if retired_nodes[nid]
+    }
 
     save(
         prov_path,
@@ -346,5 +677,14 @@ def apply_and_validate_workspace_provenance(
             "schema_version": 1,
             "generation_id": generation_id,
             "nodes": ordered_nodes,
+        },
+    )
+    save(
+        archive_path,
+        {
+            "schema_version": 1,
+            "generation_id": generation_id,
+            "archived_node_sources": ordered_arch_sources,
+            "retired_nodes": ordered_retired,
         },
     )
