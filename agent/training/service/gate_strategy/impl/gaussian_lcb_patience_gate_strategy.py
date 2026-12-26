@@ -37,6 +37,7 @@ class GaussianLcbPatienceGateStrategy:
         alpha = pol.regression_ema_alpha
         z = pol.regression_z_multiplier
         sigma_floor = pol.regression_sigma_floor
+        sigma_ceil = max(sigma_floor, pol.regression_sigma_ceil)
         warmup = pol.regression_drop_warmup_steps
 
         history = [
@@ -60,7 +61,7 @@ class GaussianLcbPatienceGateStrategy:
                     var = (1.0 - alpha) * var + alpha * (diff ** 2)
                 continue
 
-            sigma = max(math.sqrt(var), sigma_floor)
+            sigma = min(max(math.sqrt(var), sigma_floor), sigma_ceil)
             lcl = max(pol.regression_min_score, mu - z * sigma)
             if hist_score < lcl:
                 # 告警观察期冻结 (mu, var)，迫使后续步必须重返退化前的健康控制界上方。
@@ -72,7 +73,9 @@ class GaussianLcbPatienceGateStrategy:
                 var = (1.0 - alpha) * var + alpha * (diff ** 2)
 
         sigma_curr: float | None = (
-            max(math.sqrt(var), sigma_floor) if mu is not None else None
+            min(max(math.sqrt(var), sigma_floor), sigma_ceil)
+            if mu is not None
+            else None
         )
         dynamic_threshold: float | None = None
         if len(history) >= warmup and mu is not None and sigma_curr is not None:

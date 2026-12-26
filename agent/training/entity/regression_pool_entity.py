@@ -22,6 +22,8 @@ class PoolQuestionRefEntity:
     topic_key: str
     #: 原始资料发布时间。
     published_at: datetime
+    #: 该题关联的全部规范命名主体元组（含多标的对比或综合段落题干提及主体）。
+    related_topics: tuple[str, ...] = ()
 
     def get_question_coord(self) -> QuestionCoord:
         """读取题目全局唯一坐标。
@@ -29,6 +31,17 @@ class PoolQuestionRefEntity:
         :returns: 题目坐标值对象。
         """
         return self.coord
+
+    def effective_named_topics(self) -> tuple[str, ...]:
+        """实时提取本题关联的全部非通用命名主体集合。
+
+        :returns: 去重有序的规范命名主体元组；纯通用方法题返回空元组。
+        """
+        topics = {
+            t for t in (self.topic_key, *self.related_topics)
+            if t not in GENERIC_TOPIC_KEYS
+        }
+        return tuple(sorted(topics))
 
 
 @dataclass
@@ -43,16 +56,21 @@ class RegressionPoolEntity:
     updated_step: int
 
     def eligible_questions(self, excluded_topics: set[str]) -> list[PoolQuestionRefEntity]:
-        """提取可供当前步抽样的历史候选题目，自动豁免当步刚发生观点更新的同名主体。
+        """提取可供当前步抽样的历史候选题目，自动豁免当步刚发生观点更新的任一关联命名主体。
 
         :param excluded_topics: 当前步新训练资料涉及的命名主体集合。
         :returns: 按题目坐标升序排列的可抽样历史题目列表。
         """
         candidates: list[PoolQuestionRefEntity] = []
         for topic, items in self.company_slots.items():
-            if topic not in excluded_topics:
-                candidates.extend(items)
-        candidates.extend(self.general_slots)
+            if topic in excluded_topics:
+                continue
+            for item in items:
+                if not (set(item.effective_named_topics()) & excluded_topics):
+                    candidates.append(item)
+        for item in self.general_slots:
+            if not (set(item.effective_named_topics()) & excluded_topics):
+                candidates.append(item)
         candidates.sort(key=lambda q: q.coord)
         return candidates
 
@@ -63,24 +81,52 @@ class RegressionPoolEntity:
         *,
         general_window_cap: int = 60,
     ) -> None:
-        """在某步正式晋升后将当步题目合入累积池：同名主体以本步最新题目覆盖，通用槽滑动保留。
+        """在某步正式晋升后将当步题目合入累积池：关联的任一命名主体出现新观点时自动淘汰旧题。
 
         :param step: 刚晋升的训练步号。
         :param new_refs: 本步包含的全部评测题目引用。
         :param general_window_cap: 通用槽位保留的最大题目容量上限。
         """
+        updated_topics: set[str] = set()
         company_updates: dict[str, list[PoolQuestionRefEntity]] = {}
         general_appends: list[PoolQuestionRefEntity] = []
         for ref in new_refs:
-            if ref.topic_key in GENERIC_TOPIC_KEYS:
+            named = ref.effective_named_topics()
+            updated_topics.update(named)
+            if not named:
                 general_appends.append(ref)
             else:
-                company_updates.setdefault(ref.topic_key, []).append(ref)
+                primary = (
+                    ref.topic_key
+                    if ref.topic_key not in GENERIC_TOPIC_KEYS
+                    else named[0]
+                )
+                company_updates.setdefault(primary, []).append(ref)
+
+        # 清理其他命名槽位中跨主体关联了本步已更新主体的陈旧组合对比题
+        if updated_topics:
+            cleaned_slots: dict[str, tuple[PoolQuestionRefEntity, ...]] = {}
+            for comp, existing_items in self.company_slots.items():
+                if comp in company_updates:
+                    continue
+                kept = tuple(
+                    item
+                    for item in existing_items
+                    if not (set(item.effective_named_topics()) & updated_topics)
+                )
+                if kept:
+                    cleaned_slots[comp] = kept
+            self.company_slots = cleaned_slots
 
         for comp, group in company_updates.items():
             self.company_slots[comp] = tuple(group)
 
-        merged_general = list(self.general_slots) + general_appends
+        surviving_general = [
+            item
+            for item in self.general_slots
+            if not (set(item.effective_named_topics()) & updated_topics)
+        ]
+        merged_general = surviving_general + general_appends
         if len(merged_general) > general_window_cap:
             merged_general = merged_general[-general_window_cap:]
         self.general_slots = tuple(merged_general)

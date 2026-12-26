@@ -37,13 +37,13 @@ description: 按冻结数据集的 step 顺序驱动数字人滚动训练与盲�
    - `experiment_id` 格式：`exp-v<X>_<Y>_<Z>-s<max_step>-<YYMMDD-HHMMSS>`（如 `exp-v0_0_2-s20-261226-013000`；全量训练写 `exp-v<X>_<Y>_<Z>-full-<YYMMDD-HHMMSS>`）。
    - 若用户显式指定自定义 `experiment_id`，则按用户指定值执行。
 2. **输出完整《实验执行计划》与双表全量超参**：
-   - **A 类（MCP 冻结实验超参表）**：完整列出全部 22 项（`avatar_id`、`dataset_id`、`experiment_id`、`skill_version`、`warmup_end_step`、`max_step`、`actor_shard_size`、`judge_shard_size`、`regression_sample_size`、`min_effective_questions`、`min_regression_questions`、`regression_drop_warmup_steps`、`forward_pass_score`、`max_forward_fail_streak`、`regression_min_score`、`regression_max_drop`、`general_window_cap`、`regression_gate_strategy`、`regression_patience`、`regression_ema_alpha`、`regression_z_multiplier`、`regression_sigma_floor`），即使沿用默认值也必须写出具体数值并标注`（默认）`或`（本次指定）`。**对于枚举/策略类超参（如 `regression_gate_strategy`），除标明本次选用项外，还必须把全部可选项（含默认项与 `@deprecated` 弃用保留项）一并列出供审阅**。
+   - **A 类（MCP 冻结实验超参表）**：完整列出全部 27 项（`avatar_id`、`dataset_id`、`experiment_id`、`skill_version`、`warmup_end_step`、`max_step`、`actor_shard_size`、`judge_shard_size`、`regression_sample_size`、`min_effective_questions`、`min_regression_questions`、`regression_drop_warmup_steps`、`forward_pass_score`、`max_forward_fail_streak`、`regression_min_score`、`regression_max_drop`、`general_window_cap`、`regression_gate_strategy`、`regression_patience`、`regression_ema_alpha`、`regression_z_multiplier`、`regression_sigma_floor`、`regression_sigma_ceil`、`regression_sample_size_strategy`、`regression_base_sample_size`、`regression_log_growth_factor`、`regression_cochran_target_size`），即使沿用默认值也必须写出具体数值并标注`（默认）`或`（本次指定）`。**对于枚举/多态策略类超参（`regression_gate_strategy` 与 `regression_sample_size_strategy`），除标明本次选用项外，必须把全部可选项（含默认项、可选策略项与 `@deprecated` 弃用保留项）一并列出供审阅**。
    - **B 类（Vibe Coding 编排超参表）**：完整列出主代理调度模型与档位、`avatar_trainer (B1)` / `avatar_actor (A1&B2)` / `avatar_judge (A2&B3)` 模型与档位、子代理并发软上限（默认 `14`）、所选 `skill_version` 的容量硬预算，以及上下文治理顺序（若当前会话较长，应**先独立执行 `/compact` → 再制定计划 → 最后单纯放行执行**）。
    - **规模预估**：列出本次 `max_step` 覆盖的视频数、总题数、时间跨度与预计子代理调用次数，提示用户按需切换主代理至轻量模型。
 3. **等待放行**：收到用户明确确认指令（如单纯发送“开始执行”，**不要与 `/compact` 合并发送**；如需压缩上下文，应在制定计划前独立完成，避免压缩洗掉刚确认的计划细节或打断执行触发）后，再调用 `init_experiment` 冻结全部超参并进入阶段 A。
 
 ### 阶段 A：实验初始化与热身步（`WARMUP`）
-1. 调用 `init_experiment(avatar_id, dataset_id, experiment_id, skill_version, ...)` **显式传入阶段 0 审定后的全部 22 项超参**，创建持久化实验目录（显式绑定冻结数据集 `dataset_id` 与驱动版本 `skill_version`）。返回后**立即核对返回体中的 `state_machine_version`、`skill_version` 与 `gate_policy`** 是否与阶段 0 超参表完全一致；若 MCP 报错不识别新参数或返回旧默认值，**立即停批并提示用户重启 `valkyrie-training` MCP**，严禁带着漂移参数继续执行。
+1. 调用 `init_experiment(avatar_id, dataset_id, experiment_id, skill_version, ...)` **显式传入阶段 0 审定后的全部 27 项超参**，创建持久化实验目录（显式绑定冻结数据集 `dataset_id` 与驱动版本 `skill_version`）。返回后**立即核对返回体中的 `state_machine_version`、`skill_version` 与 `gate_policy`** 是否与阶段 0 超参表完全一致；若 MCP 报错不识别新参数或返回旧默认值，**立即停批并提示用户重启 `valkyrie-training` MCP**，严禁带着漂移参数继续执行。
 2. 当 `status == "WARMUP"` 时：
    - 调用 `prepare_step(avatar_id, experiment_id, expected_revision)`（自动将初始骨架或上一热身版拷入 `steps/step_XXXX/workspace/` 并签发 `B1_TRAINER` 令牌）；
    - 拉起 `B1` 子代理（仅传入 `avatar_id`、`dispatch_token`、`workspace_dir`）；

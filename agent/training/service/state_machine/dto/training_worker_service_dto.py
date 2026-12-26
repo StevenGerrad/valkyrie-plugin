@@ -18,6 +18,13 @@ from agent.dataset.entity.dataset_entity import (
 )
 from agent.training.entity.evaluation_entity import PointVerdict, QuestionAnswerEntity
 from agent.training.entity.experiment_entity import EvalTrack
+from agent.training.entity.generation_entity import (
+    ProvenanceMergeEntity,
+    ProvenanceNodeLayer,
+    ProvenanceNodeUpsertEntity,
+    ProvenancePatchEntity,
+    ProvenanceSourceAnchor,
+)
 
 type PositiveInt = Annotated[int, Field(strict=True, ge=1)]
 type NonBlankText = Annotated[str, Field(min_length=1)]
@@ -104,11 +111,106 @@ class GetTrainingInfoParam(BaseModel, frozen=True):
     lookback_steps: list[PositiveInt] | None = None
 
 
+class ProvenanceSourceInput(BaseModel, frozen=True):
+    """单条底层原始训练资料溯源证据锚点输入模型。"""
+
+    #: 物理资料来源标识（如 `bilibili:BV1ev411p7Qr:350506608`）。
+    ref: NonBlankText
+    #: 资料内区间定位符（如 `t=176.5-334.4`）。
+    locator: NonBlankText
+    #: 资料原始发布日期（如 `2021-06-07`）。
+    published_date: NonBlankText
+
+    def to_entity(self) -> ProvenanceSourceAnchor:
+        """转换为领域层溯源证据锚点值对象。
+
+        :returns: 溯源证据锚点实体。
+        """
+        return ProvenanceSourceAnchor(
+            ref=self.ref,
+            locator=self.locator,
+            published_date=self.published_date,
+        )
+
+
+class ProvenanceNodeUpsertInput(BaseModel, frozen=True):
+    """单个知识节点（`F-*` / `W-*` / `R-*`）的增量新增或局部更新溯源输入。"""
+
+    #: 知识节点唯一标识（如 `F-MASTER-01`、`W-EVT-01`、`R-VAL-01`）。
+    node_id: NonBlankText
+    #: 节点简短中文标题（新节点必填；既有节点未改标题时可省略）。
+    title: str | None = None
+    #: 节点层级枚举；省略时保留既有层级或按 `F-/W-/R-` 前缀自动推断。
+    layer: ProvenanceNodeLayer | None = None
+    #: 该节点直接依赖或聚合的下级知识节点 ID 列表；为 None 时保留既有派生关系。
+    derived_from: list[NonBlankText] | None = None
+    #: 本步为该节点新补充的底层资料证据锚点列表（自动与既有历史证据去重合并）。
+    new_sources: list[ProvenanceSourceInput] = Field(default_factory=list)
+
+    def to_entity(self) -> ProvenanceNodeUpsertEntity:
+        """转换为领域层节点溯源更新指令实体。
+
+        :returns: 节点溯源更新指令实体。
+        """
+        return ProvenanceNodeUpsertEntity(
+            node_id=self.node_id,
+            title=self.title,
+            layer=self.layer,
+            derived_from=(
+                tuple(self.derived_from) if self.derived_from is not None else None
+            ),
+            new_sources=tuple(s.to_entity() for s in self.new_sources),
+        )
+
+
+class ProvenanceMergeInput(BaseModel, frozen=True):
+    """全局重构时将旧知识节点合并归入目标节点的血缘继承指令输入。"""
+
+    #: 合并后保留或新建的目标知识节点 ID。
+    target_id: NonBlankText
+    #: 被吸收移除的旧知识节点 ID 列表（其历史证据将自动过户至 `target_id`）。
+    merged_from_ids: Annotated[list[NonBlankText], Field(min_length=1)]
+
+    def to_entity(self) -> ProvenanceMergeEntity:
+        """转换为领域层节点合并指令实体。
+
+        :returns: 节点合并指令实体。
+        """
+        return ProvenanceMergeEntity(
+            target_id=self.target_id,
+            merged_from_ids=tuple(self.merged_from_ids),
+        )
+
+
+class ProvenancePatchInput(BaseModel, frozen=True):
+    """训练子代理免全量读取 `references/provenance.json` 即可提交的本步溯源增量变更包。"""
+
+    #: 本步新增或更新的知识节点溯源列表。
+    upserts: list[ProvenanceNodeUpsertInput] = Field(default_factory=list)
+    #: 本步执行的节点合并继承列表。
+    merges: list[ProvenanceMergeInput] = Field(default_factory=list)
+    #: 本步经全局自我回归确认淘汰移除的节点 ID 列表。
+    deleted_node_ids: list[NonBlankText] = Field(default_factory=list)
+
+    def to_entity(self) -> ProvenancePatchEntity:
+        """转换为领域层溯源增量补丁实体。
+
+        :returns: 溯源增量补丁实体。
+        """
+        return ProvenancePatchEntity(
+            upserts=tuple(u.to_entity() for u in self.upserts),
+            merges=tuple(m.to_entity() for m in self.merges),
+            deleted_node_ids=tuple(self.deleted_node_ids),
+        )
+
+
 class CommitCandidateParam(BaseModel, frozen=True):
     """训练子代理提交封存当步候选数字人快照的入参模型。"""
 
-    #: 本步新增、修订或时态改判的核心知识条目摘要。
+    #: 本步全局自我回归重构、新增或裁剪的核心知识变更摘要。
     change_summary: Annotated[str, Field(min_length=1, max_length=4000)]
+    #: 可选的本步多层溯源图增量变更包（在启用 `references/provenance.json` 的版本中自动增量合并并校验零断链）。
+    provenance_patch: ProvenancePatchInput | None = None
 
 
 class ExamQuestionInfo(BaseModel, frozen=True):

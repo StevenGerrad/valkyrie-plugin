@@ -6,7 +6,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from agent.training.entity.evaluation_entity import (
     ExperimentLedgerEntity,
@@ -18,6 +18,7 @@ from agent.training.entity.experiment_entity import (
     ExperimentStatus,
     GatePolicyEntity,
     RegressionGateStrategyCode,
+    RegressionSampleSizeStrategyCode,
     ShardTokenEntity,
     StepStateEntity,
     TrackAStatus,
@@ -75,6 +76,32 @@ class GatePolicySpec(BaseModel, frozen=True):
     regression_z_multiplier: Annotated[float, Field(gt=0.0, le=5.0)] = 1.80
     #: 动态正态标准差的保底下限 sigma_floor。
     regression_sigma_floor: Annotated[float, Field(ge=0.005, le=0.50)] = 0.05
+    #: 动态正态标准差的封顶上限 sigma_ceil。
+    regression_sigma_ceil: Annotated[float, Field(ge=0.005, le=1.00)] = 0.10
+    #: 生效的训后历史回归抽样题数动态策略唯一编码。
+    regression_sample_size_strategy: RegressionSampleSizeStrategyCode = (
+        RegressionSampleSizeStrategyCode.LOGARITHMIC_GROWTH
+    )
+    #: 对数增长抽样策略的起步样本基数（题池不足该值时自动取全池）。
+    regression_base_sample_size: Annotated[int, Field(strict=True, ge=1, le=100)] = 12
+    #: 对数增长抽样策略的自然对数斜率系数。
+    regression_log_growth_factor: Annotated[float, Field(ge=0.0, le=50.0)] = 6.0
+    #: Cochran 有限总体修正策略的无限总体目标样本量。
+    regression_cochran_target_size: Annotated[int, Field(strict=True, ge=1, le=200)] = 36
+
+    @model_validator(mode="after")
+    def _validate_sigma_bounds(self) -> Self:
+        """校验动态正态标准差封顶上限不小于保底下限。
+
+        :returns: 校验通过的当前超参对象。
+        :raises ValueError: `regression_sigma_ceil < regression_sigma_floor` 时抛出。
+        """
+        if self.regression_sigma_ceil < self.regression_sigma_floor:
+            raise ValueError(
+                f"regression_sigma_ceil ({self.regression_sigma_ceil}) "
+                f"不能小于 regression_sigma_floor ({self.regression_sigma_floor})",
+            )
+        return self
 
     def to_entity(self) -> GatePolicyEntity:
         """转换为领域层不可变门禁策略值对象。
@@ -98,6 +125,11 @@ class GatePolicySpec(BaseModel, frozen=True):
             regression_ema_alpha=self.regression_ema_alpha,
             regression_z_multiplier=self.regression_z_multiplier,
             regression_sigma_floor=self.regression_sigma_floor,
+            regression_sigma_ceil=self.regression_sigma_ceil,
+            regression_sample_size_strategy=self.regression_sample_size_strategy,
+            regression_base_sample_size=self.regression_base_sample_size,
+            regression_log_growth_factor=self.regression_log_growth_factor,
+            regression_cochran_target_size=self.regression_cochran_target_size,
         )
 
     @classmethod
@@ -124,6 +156,11 @@ class GatePolicySpec(BaseModel, frozen=True):
             regression_ema_alpha=entity.regression_ema_alpha,
             regression_z_multiplier=entity.regression_z_multiplier,
             regression_sigma_floor=entity.regression_sigma_floor,
+            regression_sigma_ceil=entity.regression_sigma_ceil,
+            regression_sample_size_strategy=entity.regression_sample_size_strategy,
+            regression_base_sample_size=entity.regression_base_sample_size,
+            regression_log_growth_factor=entity.regression_log_growth_factor,
+            regression_cochran_target_size=entity.regression_cochran_target_size,
         )
 
 

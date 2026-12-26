@@ -25,6 +25,7 @@ from agent.training.entity.experiment_entity import (
     ExperimentStatus,
     GatePolicyEntity,
     RegressionGateStrategyCode,
+    RegressionSampleSizeStrategyCode,
     ShardTokenEntity,
     StepStateEntity,
     TokenExecutionContext,
@@ -94,6 +95,11 @@ class LocalExperimentStateRepository:
                 "regression_ema_alpha": pol.regression_ema_alpha,
                 "regression_z_multiplier": pol.regression_z_multiplier,
                 "regression_sigma_floor": pol.regression_sigma_floor,
+                "regression_sigma_ceil": pol.regression_sigma_ceil,
+                "regression_sample_size_strategy": pol.regression_sample_size_strategy.value,
+                "regression_base_sample_size": pol.regression_base_sample_size,
+                "regression_log_growth_factor": pol.regression_log_growth_factor,
+                "regression_cochran_target_size": pol.regression_cochran_target_size,
             },
             "revision": entity.revision,
             "created_at": entity.created_at.isoformat(),
@@ -142,6 +148,22 @@ class LocalExperimentStateRepository:
                 regression_ema_alpha=float(pol.get("regression_ema_alpha", 0.30)),
                 regression_z_multiplier=float(pol.get("regression_z_multiplier", 1.80)),
                 regression_sigma_floor=float(pol.get("regression_sigma_floor", 0.05)),
+                regression_sigma_ceil=float(pol.get("regression_sigma_ceil", 0.50)),
+                regression_sample_size_strategy=RegressionSampleSizeStrategyCode(
+                    pol.get(
+                        "regression_sample_size_strategy",
+                        RegressionSampleSizeStrategyCode.FIXED_CAP.value,
+                    ),
+                ),
+                regression_base_sample_size=int(
+                    pol.get("regression_base_sample_size", int(pol["regression_sample_size"])),
+                ),
+                regression_log_growth_factor=float(
+                    pol.get("regression_log_growth_factor", 6.0),
+                ),
+                regression_cochran_target_size=int(
+                    pol.get("regression_cochran_target_size", 36),
+                ),
             ),
             revision=int(raw["revision"]),
             created_at=datetime.fromisoformat(str(raw["created_at"])),

@@ -160,6 +160,17 @@ class RegressionGateStrategyCode(StrEnum):
     GAUSSIAN_LCB_PATIENCE = "gaussian_lcb_patience"
 
 
+class RegressionSampleSizeStrategyCode(StrEnum):
+    """训后历史回归抽样题数动态计算策略唯一编码枚举。"""
+
+    #: 【已弃用】固定常数抽样上限策略（仅保留用于 v0.0.1~v0.0.3 历史实验复现）。
+    FIXED_CAP = "fixed_cap"
+    #: 无人工上限的对数增长抽样策略（随可用题池扩大按自然对数平缓爬升）。
+    LOGARITHMIC_GROWTH = "logarithmic_growth"
+    #: Cochran 有限总体统计抽样误差修正策略。
+    COCHRAN_FPC = "cochran_fpc"
+
+
 @dataclass(frozen=True)
 class GatePolicyEntity:
     """实验创建时冻结的分片粒度与确定性熔断门禁超参。"""
@@ -198,6 +209,18 @@ class GatePolicyEntity:
     regression_z_multiplier: float = 1.80
     #: 动态正态标准差的保底下限 sigma_floor，防止初期连续同分锁死容差带。
     regression_sigma_floor: float = 0.05
+    #: 动态正态标准差的封顶上限 sigma_ceil，防止受控态单步大幅波动将下控制界撑得过松。
+    regression_sigma_ceil: float = 0.10
+    #: 生效的训后历史回归抽样题数策略唯一编码。
+    regression_sample_size_strategy: RegressionSampleSizeStrategyCode = (
+        RegressionSampleSizeStrategyCode.LOGARITHMIC_GROWTH
+    )
+    #: 对数增长抽样策略的起步样本基数（可用题池不足该值时自动取全池）。
+    regression_base_sample_size: int = 12
+    #: 对数增长抽样策略的自然对数斜率系数。
+    regression_log_growth_factor: float = 6.0
+    #: Cochran 有限总体修正策略的无限总体目标样本量。
+    regression_cochran_target_size: int = 36
 
 
 @dataclass

@@ -296,13 +296,16 @@ class LocalEvaluationShardRepository:
         :param ref: 回归题池条目实体。
         :returns: JSON 字典。
         """
-        return {
+        payload: dict[str, Any] = {
             "seq": ref.coord.seq,
             "sample_index": ref.coord.sample_index,
             "step": ref.step,
             "topic_key": ref.topic_key,
             "published_at": ref.published_at.isoformat(),
         }
+        if ref.related_topics:
+            payload["related_topics"] = list(ref.related_topics)
+        return payload
 
     @staticmethod
     def _parse_pool_ref(item: dict[str, Any]) -> PoolQuestionRefEntity:
@@ -319,6 +322,7 @@ class LocalEvaluationShardRepository:
             step=int(item["step"]),
             topic_key=str(item["topic_key"]),
             published_at=datetime.fromisoformat(str(item["published_at"])),
+            related_topics=tuple(str(x) for x in item.get("related_topics", [])),
         )
 
     def get_regression_pool(

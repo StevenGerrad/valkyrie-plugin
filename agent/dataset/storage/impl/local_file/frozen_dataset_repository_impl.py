@@ -42,6 +42,8 @@ class LocalFrozenDatasetRepository:
         """
         #: 已解析的 `dataset/` 根目录绝对路径。
         self._dataset_root = dataset_root.resolve()
+        #: 按 `(avatar_id, dataset_id)` 缓存已扫描至某序号的规范命名主体集合，避免重复读盘且绝不触碰未来序号。
+        self._known_topics_by_seq: dict[tuple[int, str], tuple[int, set[str]]] = {}
 
     @staticmethod
     def _validate_and_build_entity(
@@ -183,14 +185,20 @@ class LocalFrozenDatasetRepository:
             raise OSError(f"冻结数据集子文件 JSON 损坏：{rel_path}") from exc
 
     @staticmethod
-    def _infer_primary_topic(
-        raw_chunks: list[dict[str, Any]], raw_sample: dict[str, Any],
-    ) -> str:
-        """根据采分点引用的场景区间反查该题关联的首要命名主体或主题标签。
+    def _infer_sample_topics(
+        raw_chunks: list[dict[str, Any]],
+        raw_sample: dict[str, Any],
+        known_named_topics: set[str],
+    ) -> tuple[str, tuple[str, ...]]:
+        """根据采分点证据区间与题干已登记主体词表，联合提取首要主题与全部关联命名主体。
+
+        当考题出自“其他内容/账户复盘”等综合段落或同时对比多家公司时，自动从题面补齐
+        截止当前序号已出现过的规范主体名称，确保后续任一关联主体观点更新时能精准覆盖旧题。
 
         :param raw_chunks: 该期冻结的四字段场景块列表。
         :param raw_sample: 单道评测样本字典。
-        :returns: 首要命名主体标签（无命名主体时回退为通用标签）。
+        :param known_named_topics: 截止当前资料序号已登记的规范命名主体集合。
+        :returns: `(首要主题标签, 去重有序的全部关联命名主体元组)`。
         """
         span_to_key = {
             (float(c["start_time"]), float(c["end_time"])): str(c["key"])
@@ -199,15 +207,60 @@ class LocalFrozenDatasetRepository:
         matched_keys: set[str] = set()
         for pt in raw_sample.get("scoring_points", []):
             for ev in pt.get("evidence", []):
-                key = span_to_key.get((float(ev["start_time"]), float(ev["end_time"])))
+                es, ee = float(ev["start_time"]), float(ev["end_time"])
+                key = span_to_key.get((es, ee))
                 if key:
                     matched_keys.add(key)
-        named = sorted(k for k in matched_keys if k not in GENERIC_TOPIC_KEYS)
-        if named:
-            return named[0]
+                else:
+                    for chunk in raw_chunks:
+                        cs, ce = float(chunk["start_time"]), float(chunk["end_time"])
+                        if min(ee, ce) - max(es, cs) > 0.05:
+                            matched_keys.add(str(chunk["key"]))
+
+        named_set = {k for k in matched_keys if k not in GENERIC_TOPIC_KEYS}
+        question_text = str(raw_sample.get("question", ""))
+        for candidate in known_named_topics:
+            if len(candidate) >= 2 and candidate in question_text:
+                named_set.add(candidate)
+
+        related_named = tuple(sorted(named_set))
+        if related_named:
+            return related_named[0], related_named
         if matched_keys:
-            return sorted(matched_keys)[0]
-        return "其他"
+            return sorted(matched_keys)[0], ()
+        return "其他", ()
+
+    def _collect_known_topics_up_to(
+        self,
+        catalog: FrozenDatasetEntity,
+        avatar_dir: Path,
+        up_to_seq: int,
+    ) -> set[str]:
+        """增量收集 `1..up_to_seq` 范围内已出现过的全部规范命名主体（严格不读取 `> up_to_seq` 的未来资料）。
+
+        :param catalog: 冻结数据集实体。
+        :param avatar_dir: 数字人数据集根目录。
+        :param up_to_seq: 允许扫描的最大连续资料序号（含）。
+        :returns: 规范命名主体字符串集合。
+        """
+        cache_key = (catalog.avatar_id, catalog.dataset_id)
+        cached_seq, cached_topics = self._known_topics_by_seq.get(cache_key, (0, set()))
+        topics = set(cached_topics)
+        if up_to_seq > cached_seq:
+            upper = min(up_to_seq, len(catalog.items))
+            for s_no in range(cached_seq + 1, upper + 1):
+                item_meta = catalog.get_item_by_seq(s_no)
+                if item_meta is None:
+                    continue
+                chunks = self._read_verified_json(
+                    avatar_dir, item_meta.scenario_file, item_meta.scenario_sha256,
+                )
+                for ch in chunks:
+                    k = str(ch["key"])
+                    if k not in GENERIC_TOPIC_KEYS:
+                        topics.add(k)
+            self._known_topics_by_seq[cache_key] = (upper, set(topics))
+        return topics
 
     def get_dataset(
         self, avatar: ResolvedAvatarIndex, dataset: DatasetIndex,
@@ -304,7 +357,10 @@ class LocalFrozenDatasetRepository:
         if catalog is None:
             raise LookupError(f"冻结数据集不存在：{dataset.get_dataset_index()}")
 
+        if not seqs:
+            return {}
         avatar_dir = contained_path(self._dataset_root, catalog.slug)
+        known_topics = self._collect_known_topics_up_to(catalog, avatar_dir, max(seqs))
         result: dict[int, list[EvalSampleEntity]] = {}
         for seq_no in dict.fromkeys(seqs):
             meta = catalog.get_item_by_seq(seq_no)
@@ -318,7 +374,9 @@ class LocalFrozenDatasetRepository:
             )
             samples: list[EvalSampleEntity] = []
             for s_idx, sample in enumerate(raw_eval.get("samples", []), 1):
-                topic_key = self._infer_primary_topic(raw_chunks, sample)
+                topic_key, related_topics = self._infer_sample_topics(
+                    raw_chunks, sample, known_topics,
+                )
                 judgment = sample["judgment"]
                 quotes = tuple(
                     OriginalQuoteEntity(
@@ -349,6 +407,7 @@ class LocalFrozenDatasetRepository:
                         judgment_text=str(judgment["text"]),
                         quotes=quotes,
                         scoring_points=points,
+                        related_topics=related_topics,
                     ),
                 )
             result[seq_no] = samples

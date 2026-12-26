@@ -1037,6 +1037,7 @@ class TrainingControlServiceImpl:
                 step=step,
                 topic_key=sample.topic_key,
                 published_at=sample.published_at,
+                related_topics=sample.related_topics,
             )
             for seq in step_meta.seqs
             for sample in samples_by_seq.get(seq, [])

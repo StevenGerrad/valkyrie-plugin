@@ -18,7 +18,10 @@ from agent.common.errors import AgentError
 from agent.dataset.storage.impl.local_file.frozen_dataset_repository_impl import (
     LocalFrozenDatasetRepository,
 )
-from agent.training.entity.experiment_entity import RegressionGateStrategyCode
+from agent.training.entity.experiment_entity import (
+    RegressionGateStrategyCode,
+    RegressionSampleSizeStrategyCode,
+)
 from agent.training.service.state_machine.dto.training_control_service_dto import (
     EvaluateStepGateParam,
     ExperimentStatusDetail,
@@ -40,6 +43,7 @@ from agent.training.service.state_machine.dto.training_worker_service_dto import
     ExamShardDetail,
     GetTrainingInfoParam,
     PredictionSubmitResult,
+    ProvenancePatchInput,
     QuestionPredictionInput,
     QuestionScoreInput,
     ScoreSubmitResult,
@@ -208,18 +212,25 @@ def create_server(
         regression_ema_alpha: Annotated[float, Field(gt=0.0, le=1.0)] = 0.30,
         regression_z_multiplier: Annotated[float, Field(gt=0.0, le=5.0)] = 1.80,
         regression_sigma_floor: Annotated[float, Field(ge=0.005, le=0.50)] = 0.05,
+        regression_sigma_ceil: Annotated[float, Field(ge=0.005, le=1.00)] = 0.10,
+        regression_sample_size_strategy: RegressionSampleSizeStrategyCode = (
+            RegressionSampleSizeStrategyCode.LOGARITHMIC_GROWTH
+        ),
+        regression_base_sample_size: Annotated[int, Field(strict=True, ge=1, le=100)] = 12,
+        regression_log_growth_factor: Annotated[float, Field(ge=0.0, le=50.0)] = 6.0,
+        regression_cochran_target_size: Annotated[int, Field(strict=True, ge=1, le=200)] = 36,
     ) -> ExperimentStatusDetail:
         """初始化滚动训练实验。
 
         :param avatar_id: 数字人整数 ID。
         :param dataset_id: 显式绑定的冻结数据集标识（必填，不设默认值）。
         :param experiment_id: 新实验唯一标识。
-        :param skill_version: 显式绑定的实验驱动 Skill 三段式版本号（如 `v0.0.3`）。
+        :param skill_version: 显式绑定的实验驱动 Skill 三段式版本号（如 `v0.0.4`）。
         :param warmup_end_step: 冷启动热身截止步号。
         :param max_step: 规划推进的最大步号，为空时默认取数据集总步数。
         :param actor_shard_size: 作答子代理单分片最大题数。
         :param judge_shard_size: 裁判子代理单分片最大题数。
-        :param regression_sample_size: 每步历史回归抽样上限。
+        :param regression_sample_size: 旧版 `fixed_cap` 策略下的每步固定回归抽样上限。
         :param min_effective_questions: 计入前向失利连击的最少有效题数。
         :param min_regression_questions: 启用回归判定的最少有效回归题数。
         :param regression_drop_warmup_steps: 启用回归相对退化控制界的热身回归步数。
@@ -233,6 +244,11 @@ def create_server(
         :param regression_ema_alpha: EWMA 稳态均值与方差的指数平滑系数。
         :param regression_z_multiplier: 动态正态下控制界标准差倍数 z。
         :param regression_sigma_floor: 动态正态标准差保底下限 sigma_floor。
+        :param regression_sigma_ceil: 动态正态标准差封顶上限 sigma_ceil。
+        :param regression_sample_size_strategy: 训后历史回归抽样题数动态策略唯一编码（默认 `logarithmic_growth`）。
+        :param regression_base_sample_size: 对数增长抽样策略起步样本基数。
+        :param regression_log_growth_factor: 对数增长抽样策略自然对数斜率系数。
+        :param regression_cochran_target_size: Cochran 有限总体抽样策略的目标样本量。
         :returns: 新建实验的初始状态详情。
         """
         with log_run(), _training_tool_errors():
@@ -258,15 +274,21 @@ def create_server(
                     regression_ema_alpha=regression_ema_alpha,
                     regression_z_multiplier=regression_z_multiplier,
                     regression_sigma_floor=regression_sigma_floor,
+                    regression_sigma_ceil=regression_sigma_ceil,
+                    regression_sample_size_strategy=regression_sample_size_strategy,
+                    regression_base_sample_size=regression_base_sample_size,
+                    regression_log_growth_factor=regression_log_growth_factor,
+                    regression_cochran_target_size=regression_cochran_target_size,
                 ),
             )
             logger.info(
-                "MCP init_experiment avatar_id=%d dataset=%s exp=%s skill=%s strategy=%s warmup=%d max_step=%s",
+                "MCP init_experiment avatar_id=%d dataset=%s exp=%s skill=%s gate_strat=%s sample_strat=%s warmup=%d max_step=%s",
                 avatar_id,
                 dataset_id,
                 experiment_id,
                 skill_version,
                 regression_gate_strategy.value,
+                regression_sample_size_strategy.value,
                 warmup_end_step,
                 max_step,
             )
@@ -502,26 +524,32 @@ def create_server(
 
     @server.tool(
         description=(
-            "【训练子代理 B1 专用】校验并原子封存 workspace 草稿沙箱至只读 candidate 目录，核销训练令牌。"
+            "【训练子代理 B1 专用】将可选的本步溯源增量变更包（provenance_patch）自动合入 references/provenance.json "
+            "并校验多层知识血缘零断链，原子封存 workspace 草稿沙箱至只读 candidate 目录并核销训练令牌。"
         ),
     )
     async def commit_candidate_generation(
         avatar_id: LocalId,
         dispatch_token: TokenText,
         change_summary: Annotated[str, Field(min_length=1, max_length=4000)],
+        provenance_patch: ProvenancePatchInput | None = None,
     ) -> CandidateCommitResult:
         """封存当步候选数字人快照。
 
         :param avatar_id: 数字人整数 ID。
         :param dispatch_token: B1 训练槽位一次性令牌。
-        :param change_summary: 本步核心知识新增与修订摘要。
+        :param change_summary: 本步全局自我回归重构、新增与淘汰摘要。
+        :param provenance_patch: 可选的免全量读取多层溯源图增量变更包。
         :returns: 极简候选版本封存回执。
         """
         with log_run(), _training_tool_errors():
             return await worker_service.commit_candidate_generation(
                 require_avatar(avatar_id),
                 _TokenId(dispatch_token),
-                CommitCandidateParam(change_summary=change_summary),
+                CommitCandidateParam(
+                    change_summary=change_summary,
+                    provenance_patch=provenance_patch,
+                ),
             )
 
     return server

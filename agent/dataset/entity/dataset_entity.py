@@ -227,6 +227,8 @@ class EvalSampleEntity:
     quotes: tuple[OriginalQuoteEntity, ...]
     #: 结构化采分点元组。
     scoring_points: tuple[ScoringPointEntity, ...]
+    #: 本题关联的全部规范命名主体元组（含证据块主体与综合段落题面提及的已知主体）。
+    related_topics: tuple[str, ...] = ()
 
     def get_question_coord(self) -> QuestionCoord:
         """读取题目全局唯一坐标。

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable
 from datetime import datetime, timezone
+from pathlib import Path
 import random
 
 from agent.common.avatar_guard import require_registered_avatar
@@ -41,6 +43,20 @@ from agent.training.entity.generation_entity import GenerationVersionEntity
 from agent.training.entity.regression_pool_entity import (
     GENERIC_TOPIC_KEYS,
     RegressionSampleEntity,
+)
+from agent.training.service.provenance_merger import (
+    apply_and_validate_workspace_provenance,
+)
+from agent.training.service.sample_size_strategy.dto.regression_sample_size_strategy_dto import (
+    ComputeRegressionSampleSizeParam,
+)
+from agent.training.service.sample_size_strategy.impl.sample_size_strategy_registry import (
+    build_default_regression_sample_size_strategies,
+    index_regression_sample_size_strategies,
+    resolve_regression_sample_size_strategy,
+)
+from agent.training.service.sample_size_strategy.regression_sample_size_strategy import (
+    RegressionSampleSizeStrategy,
 )
 from agent.training.service.sandbox_policy import resolve_token_sandbox
 from agent.training.service.state_machine.dto.training_worker_service_dto import (
@@ -85,14 +101,19 @@ class TrainingWorkerServiceImpl:
         state_repo: ExperimentStateRepository,
         eval_repo: EvaluationShardRepository,
         snapshot_repo: GenerationSnapshotRepository,
+        *,
+        regression_sample_size_strategies: Iterable[
+            RegressionSampleSizeStrategy
+        ] | None = None,
     ) -> None:
-        """注入跨模块数字人只读服务与四类领域仓储。
+        """注入跨模块数字人只读服务、四类领域仓储与可插拔回归抽样题数策略表。
 
         :param avatar_service: 采集模块提供的数字人登记只读服务。
         :param dataset_repo: 冻结数据集只读仓储。
         :param state_repo: 实验主状态与单步令牌仓储。
         :param eval_repo: 盲测答卷、判分分片与回归题池仓储。
         :param snapshot_repo: 数字人代际版本快照仓储。
+        :param regression_sample_size_strategies: 可选的自定义回归抽样题数策略集合；为空时加载全部内置策略。
         """
         #: 采集模块数字人只读查询服务。
         self._avatar_service = avatar_service
@@ -104,6 +125,12 @@ class TrainingWorkerServiceImpl:
         self._eval_repo = eval_repo
         #: 数字人代际版本快照仓储。
         self._snapshot_repo = snapshot_repo
+        #: 按策略唯一编码索引的训后历史回归抽样题数策略表。
+        self._sample_size_strategies = (
+            index_regression_sample_size_strategies(regression_sample_size_strategies)
+            if regression_sample_size_strategies is not None
+            else build_default_regression_sample_size_strategies()
+        )
 
     async def get_exam_questions(
         self, avatar: AvatarIndex, token: DispatchTokenIndex,
@@ -596,6 +623,22 @@ class TrainingWorkerServiceImpl:
         if not summary_text:
             raise SubmissionValidationError("change_summary 不能为空白字符串")
 
+        ws_path = Path(
+            self._snapshot_repo.step_workspace_dir(
+                avatar, ctx.experiment, ctx.step_state.step,
+            ),
+        )
+        apply_and_validate_workspace_provenance(
+            ws_path,
+            generation_id=ctx.step_state.candidate_generation_id,
+            step=ctx.step_state.step,
+            patch=(
+                param.provenance_patch.to_entity()
+                if param.provenance_patch is not None
+                else None
+            ),
+        )
+
         now = datetime.now(timezone.utc)
         parent_ids = (
             (ctx.step_state.parent_generation_id,)
@@ -625,7 +668,18 @@ class TrainingWorkerServiceImpl:
             }
             pool = self._eval_repo.get_regression_pool(avatar, ctx.experiment)
             eligible = pool.eligible_questions(excluded_topics)
-            sample_cap = ctx.experiment.gate_policy.regression_sample_size
+            sample_strategy = resolve_regression_sample_size_strategy(
+                ctx.experiment.gate_policy.regression_sample_size_strategy,
+                self._sample_size_strategies,
+            )
+            size_res = sample_strategy.compute_sample_size(
+                ComputeRegressionSampleSizeParam(
+                    step=ctx.step_state.step,
+                    eligible_pool_size=len(eligible),
+                    gate_policy=ctx.experiment.gate_policy,
+                ),
+            )
+            sample_cap = size_res.actual_sample_size
             if len(eligible) <= sample_cap:
                 sampled = list(eligible)
             else:
