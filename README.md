@@ -42,17 +42,17 @@ uv run --locked valkyrie-mcp --workspace . --avatar-id 1
 
 - B 站会话保存在当前工作区的 `.sessions/bilibili.json`。用项目 Python 执行 `-m integration.fetcher.bilibili.session status` 检查登录，执行同一入口的 `login` 子命令扫码续登。
 - 模型接入使用 `integration.llm.create_configured_chat_backend(project_root=...)`。在项目根目录的 `.env` 或运行环境中设置所用渠道的 `DEEPSEEK_API_KEY` 或 `TOKENHUB_API_KEY`；用 `VALKYRIE_LLM_PROVIDER` 选择默认渠道，模型目录见 [integration/config.toml](integration/config.toml)。
-- 本地 CPU 转写默认使用 SeACo 和当前博主的转写词表，显式使用 Whisper 的参数见[转写说明](skill/collect-bilibili-info/references/transcription.md)。
+- 本地 CPU 转写默认使用 SeACo 和当前博主的转写词表，显式使用 Whisper 的参数见[转写说明](ingestion/skill/collect-bilibili-info/references/transcription.md)。
 
 ## 项目内 skill
 
 | Skill | 何时使用 |
 |---|---|
 | [维护数字人](skill/maintain-avatar/SKILL.md) | 登记博主并维护全局 ID 和目录名。 |
-| [采集 Bilibili 信息](skill/collect-bilibili-info/SKILL.md) | 按 BV 号或链接查询投稿信息，按需采集字幕、下载音频并转写。原稿入库后返回资料 ID。 |
+| [采集 Bilibili 信息](ingestion/skill/collect-bilibili-info/SKILL.md) | 按 BV 号或链接查询投稿信息，按需采集字幕、下载音频并转写。原稿入库后返回资料 ID。 |
 | [采集网页](skill/collect-webpage/SKILL.md) | 采集单篇网页或合集，保存 Markdown、图片与来源信息。 |
 | [媒体渲染](skill/render-media/SKILL.md) | 按来源识别导读、重点等标记，也可修复已有图文的标记。 |
-| [加工材料](skill/process-material/SKILL.md) | 按资料 ID 校对已有原稿，写入加工 JSON，并通过 MCP 读回。 |
+| [加工材料](ingestion/skill/process-material/SKILL.md) | 按资料 ID 校对已有原稿，写入加工 JSON，并通过 MCP 读回。 |
 
 原稿及加工文件随工作区保存。各层运行日志在 `logs/ingestion/`，通过同一 `run_id` 关联一次 MCP 调用。[采集模块架构设计](ingestion/docs/spec/模块架构设计.md)
 

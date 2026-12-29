@@ -16,7 +16,7 @@ from difflib import SequenceMatcher
 from itertools import groupby
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
 from core.file import atomic, now, read_json, save
 from ingestion.bilibili.subtitle import (
     DEFAULT_ENGLISH_CHAR_WEIGHT, equivalent_chars, read_part_rows as read_rows,

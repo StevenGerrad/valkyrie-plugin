@@ -2,8 +2,8 @@
 
 ## 定位和分片
 
-1. 在工作区根的 `data/avatar.json` 确认博主 slug，从该博主的 `bilibili/material.json` 读取字幕资料的 `processed_file`。按投稿序号选期时，通过 `video_subtitle/submissions.json` 定位 BV 和分 P；遇到 `processing.status == "skipped"` 的分 P（见[本地资料规范与管理](../../manage-local-data/SKILL.md)）直接跳过并按 `reason` 汇报，不视为缺失异常。每份分 P 的加工稿单独处理。
-2. 由 `raw_file`、`processed_file` 定位本期正式稿，记录 BV、CID 和两稿摘要。用项目解释器运行 `skill/process-material/scripts/validate_processed.py RAW PROCESSED BV CID --one-to-one`，确认每个加工段的起止时间与一条正式原字幕对应。尚未对齐时交给[按原稿区间重整加工稿](../../process-material/references/realign-to-raw-cues.md)。若加工任务同时重整该期，可按其已校验候选和摘要先拟场景区间，正式验收使用读回后的同版本加工稿。
+1. 在工作区根的 `data/avatar.json` 确认博主 slug，从该博主的 `bilibili/material.json` 读取字幕资料的 `processed_file`。按投稿序号选期时，通过 `video_subtitle/submissions.json` 定位 BV 和分 P；遇到 `processing.status == "skipped"` 的分 P（见[本地资料规范与管理](../../../../skill/manage-local-data/SKILL.md)）直接跳过并按 `reason` 汇报，不视为缺失异常。每份分 P 的加工稿单独处理。
+2. 由 `raw_file`、`processed_file` 定位本期正式稿，记录 BV、CID 和两稿摘要。用项目解释器运行 `ingestion/skill/process-material/scripts/validate_processed.py RAW PROCESSED BV CID --one-to-one`，确认每个加工段的起止时间与一条正式原字幕对应。尚未对齐时交给[按原稿区间重整加工稿](../../process-material/references/realign-to-raw-cues.md)。若加工任务同时重整该期，可按其已校验候选和摘要先拟场景区间，正式验收使用读回后的同版本加工稿。
 3. 阅读整期带时间的加工段，按话题选取连续的完整加工段。场景块以首段开始时间和末段结束时间定位，按同一分 P 的视频时间计秒，沿用加工稿的毫秒精度。话题中断后再次谈到同一家公司时，分别标注。字幕间自然停顿可以保留，场景块长度由话题决定。
 4. 一条加工字幕内发生转场时，结合前后文按主要话题归入一块；有实质歧义就在复核记录中写明时间和原句。每条加工字幕只使用一次。注意代词、简称和音近写法对前一家公司话题的承接。
 
@@ -35,12 +35,12 @@
 
 同一分 P 的 `chunk_by_scenario.json` 是按播放顺序排列的 UTF-8 JSON 数组，每项恰有 `key`、`start_time`、`end_time`、`text`。块正文按顺序直接拼接区间内各加工段的原文，保留段内标点和空白，段间不加分隔符。资料身份由 BV + CID 和所在目录确定。
 
-1. 执行者从冻结的加工稿选出每块的标签与起止时间，将三个字段组成的数组写在项目根 `.tmp/<批次ID>/<BV>-<CID>/`。用项目解释器运行 `skill/organize-dataset/scripts/scenario_chunks.py PROCESSED 区间清单 --output 候选稿` 生成四字段稿。脚本按时间顺序提取正文，检查每条加工字幕恰好覆盖一次。
+1. 执行者从冻结的加工稿选出每块的标签与起止时间，将三个字段组成的数组写在项目根 `.tmp/<批次ID>/<BV>-<CID>/`。用项目解释器运行 `ingestion/skill/organize-dataset/scripts/scenario_chunks.py PROCESSED 区间清单 --output 候选稿` 生成四字段稿。脚本按时间顺序提取正文，检查每条加工字幕恰好覆盖一次。
 2. **归档前强制键名对账（两级检查）**：
    - **子代理交回前自检**：子代理在交回候选稿前，必须运行脚本核对候选稿中全部 `key` 是否均已收录于 `data/scenario/company_info.json`（或属于 `账户复盘` / `其他内容`）。若发现错别字、简称或英文缩写（如 `LVMH`）导致的未命中，子代理须自行查证并修正为标准中文名、重跑 `scenario_chunks.py` 后再交回；仅将确实尚未入库的新公司列入「新增待核公司」汇报主代理。
    - **主代理归档前批级对账**：正式归档前，主代理须用脚本对全批候选稿的 `key` 做一次全量对账，先核实并将确属新增的公司合并入 `data/scenario/company_info.json`，确认无未登记 `key` 后再执行原子归档。
 3. 委派时，执行者按派工清单读取该分 P 的完整 `processed_file`，交回候选路径、输入摘要、新增待核公司、疑点及对应时间、起止时刻和可取得的 token 用量。主代理负责话题边界复核、再加工交接、批级键名对账和正式验收。
-4. 正式归档时，在工作区写锁内重读索引，核对原稿、加工稿和待替换场景稿均与本轮输入版本一致。已有旧稿时先备份原字节到本轮临时目录并核对摘要；若目标已被其他任务更新，重读新版本后再判定。用项目的原子写入将候选稿放回同一资料目录。读回正式文件，运行 `skill/organize-dataset/scripts/scenario_chunks.py PROCESSED 正式场景稿` 核对四个字段、逐块边界及正文。中断后先验正式稿和输入摘要，再决定补读回或重做受影响部分。报告分片数、修复的公司名、未决时间范围及验收结果。
+4. 正式归档时，在工作区写锁内重读索引，核对原稿、加工稿和待替换场景稿均与本轮输入版本一致。已有旧稿时先备份原字节到本轮临时目录并核对摘要；若目标已被其他任务更新，重读新版本后再判定。用项目的原子写入将候选稿放回同一资料目录。读回正式文件，运行 `ingestion/skill/organize-dataset/scripts/scenario_chunks.py PROCESSED 正式场景稿` 核对四个字段、逐块边界及正文。中断后先验正式稿和输入摘要，再决定补读回或重做受影响部分。报告分片数、修复的公司名、未决时间范围及验收结果。
 
 ## 逐份耗时和 token
 
@@ -54,7 +54,7 @@
 | 局部返修 | 有返修时分别记录主代理再加工（含查证、修稿、词表或公司档案更新）和原子代理局部重分的起止。 |
 | 单份总耗时 | 从首次开始整理到正式场景稿读回通过。包含期间的交接等待、失败重试和返修。未完成时记录已执行的阶段和最后状态。 |
 
-用量沿用[批次状态协议](../../vibe-coding-execution/references/batches.md#时间与用量)。按每份每次执行记录模型、来源、输入、其中缓存输入、输出和总 token。优先用宿主返回的用量，否则在执行前和交回或失败时读取同一会话的累计量并取差。主代理的验收和再加工按可核实的归属计入，公共协调用量留在批级。逐份用量缺失标“未取得”，部分可核实时注明覆盖阶段。已确认无模型调用的阶段记 0，未发生的返修标“—”。
+用量沿用[批次状态协议](../../../../skill/vibe-coding-execution/references/batches.md#时间与用量)。按每份每次执行记录模型、来源、输入、其中缓存输入、输出和总 token。优先用宿主返回的用量，否则在执行前和交回或失败时读取同一会话的累计量并取差。主代理的验收和再加工按可核实的归属计入，公共协调用量留在批级。逐份用量缺失标“未取得”，部分可核实时注明覆盖阶段。已确认无模型调用的阶段记 0，未发生的返修标“—”。
 
 交付时逐份列出阶段耗时、总耗时、可归属的 token 和验收结果。有多份时，批次用时从最早一份实际开工算到最后一份读回通过。阶段耗时可并行重叠，批次与逐份耗时分别报告。
 

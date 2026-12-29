@@ -11,10 +11,10 @@
 | 创建数字人、核对来源账号或更新显示名 | [维护数字人](maintain-avatar/SKILL.md) | 在 `data/avatar.json` 核对登记结果，取得稳定的 `avatar_id` 和目录名 `slug`。 |
 | 采集网页文章、帖子或指定合集 | [采集网页](collect-webpage/SKILL.md) | 按来源核对正文和图片，按任务要求交付 Markdown 或登记资料并读回。 |
 | 确认平台标记含义、转换正文或补回遗漏的格式 | [媒体渲染](render-media/SKILL.md) | 对照来源验证各标记的范围，保留正文和资源引用。 |
-| 根据 BV 号或链接查询投稿信息、采集原始字幕或转写音频 | [采集 Bilibili 信息](collect-bilibili-info/SKILL.md) | 只查投稿信息时，返回来源信息即可。采集字幕时，登记并读回原稿，返回 `avatar_id`、`material_id` 和原稿路径。 |
-| 加工 Bilibili 字幕、按原稿区间重整或按反馈局部修订加工稿 | [加工材料](process-material/SKILL.md) | 按任务选择对应子流程，正式采用后通过 `get_processed_material` 读回核对。 |
-| 按公司等场景整理已加工的字幕或迁移旧场景稿 | [场景稿整理](organize-dataset/references/scenario.md) | 逐块按视频起止时间读回，正文与覆盖的加工段逐字一致，公司归属完成定点验收。 |
-| 从用户指定的带时间场景稿制作判断题与评分点（推荐 v2，直写 `dataset/`） | [判断数据集制作 v2](organize-dataset/references/dataset_v2.md)（历史归档：[v1](organize-dataset/references/dataset_v1.md)） | 直写发布至 `dataset/<slug>/dataset_v2/<BV>/<CID>/` 并正式读回，逐题核对实战问诊题面、作者判断、评分点与场景稿区间。 |
+| 根据 BV 号或链接查询投稿信息、采集原始字幕或转写音频 | [采集 Bilibili 信息](../ingestion/skill/collect-bilibili-info/SKILL.md) | 只查投稿信息时，返回来源信息即可。采集字幕时，登记并读回原稿，返回 `avatar_id`、`material_id` 和原稿路径。 |
+| 加工 Bilibili 字幕、按原稿区间重整或按反馈局部修订加工稿 | [加工材料](../ingestion/skill/process-material/SKILL.md) | 按任务选择对应子流程，正式采用后通过 `get_processed_material` 读回核对。 |
+| 按公司等场景整理已加工的字幕或迁移旧场景稿 | [场景稿整理](../ingestion/skill/organize-dataset/references/scenario.md) | 逐块按视频起止时间读回，正文与覆盖的加工段逐字一致，公司归属完成定点验收。 |
+| 从用户指定的带时间场景稿制作判断题与评分点（推荐 v2，直写 `dataset/`） | [判断数据集制作 v2](../ingestion/skill/organize-dataset/references/dataset_v2.md)（历史归档：[v1](../ingestion/skill/organize-dataset/references/dataset_v1.md)） | 直写发布至 `dataset/<slug>/dataset_v2/<BV>/<CID>/` 并正式读回，逐题核对实战问诊题面、作者判断、评分点与场景稿区间。 |
 | 按冻结数据集的 step 顺序编排数字人双轨并发训练、盲测、越界监控与熔断停批 | [数字人滚动训练与隔离编排](train-avatar/SKILL.md) | 主代理零业务上下文调度子代理、逐个完成 `audit_subagent.py` 越界审计，持久化推进至 `COMPLETED` 或确定性熔断终态。 |
 | 在单步训练沙箱内从当步资料构建或增量迭代数字人本体 Skill 包 | 按三段式实验版本存放在 `agent/skill/v<X>/v<X>_<Y>/v<X>_<Y>_<Z>/distill-avatar/`（当前最新：[v0.0.5](../agent/skill/v0/v0_0/v0_0_5/distill-avatar/SKILL.md)） | 在 `steps/step_XXXX/workspace/` 内完成去实体化抽象提炼或增量更新，并提交候选版本封存。 |
 | 对已完成或熔断的训练实验做全链路复盘分析，或结合业界调研规划下一代版本迭代 | [实验复盘与迭代规划](review-experiment/SKILL.md) | 先运行确定性统计脚本取得全量底表并附端到端真实 Case 归档至 `agent/training/docs/v<X>_<Y>_x/experiment/`；迭代规划须完成业界调研与版本定级并归档至 `agent/training/docs/v<X>_<Y>_x/release/` 等待用户审批。 |
@@ -47,7 +47,7 @@ Skill 及其参考文件写可复用的流程、参数和默认值。某次扫�
 - **首次采集某位博主**时，先按来源账号核对登记。已有记录就沿用其 ID 和 slug；需要新建时，先执行“维护数字人”，再用登记结果采集投稿。
 - **采集并整理一期字幕**时，先执行“采集 Bilibili 信息”。原稿读回成功后，将返回的 `avatar_id` 和 `material_id` 原样传给“加工材料”。用户只要求采集时，交付原稿即完成。
 - **重新加工已有材料**时，直接执行“加工材料”，按资料索引中的 `raw_file` 读取原稿。若原稿缺失，报告对应的资料 ID 和路径；补齐后沿用同一资料 ID 继续加工。
-- **整理任何场景块时发现公司名疑似误识**，先查公司档案及语境，按需搜索交易所披露或发行人公告。确认字幕有误时，带 BV、CID、视频起止时间、原句和核实依据进入[再加工](process-material/references/reprocessing.md)。修复并读回加工稿后，按需更新公司档案，再从该时间范围的加工段提取正文并复核相邻场景块。
+- **整理任何场景块时发现公司名疑似误识**，先查公司档案及语境，按需搜索交易所披露或发行人公告。确认字幕有误时，带 BV、CID、视频起止时间、原句和核实依据进入[再加工](../ingestion/skill/process-material/references/reprocessing.md)。修复并读回加工稿后，按需更新公司档案，再从该时间范围的加工段提取正文并复核相邻场景块。
 - **只查询已有资料**时，单博主任务用 `--avatar-id` 启动绑定该博主的只读 MCP。查询时填写 `avatar_id`、`platform` 和 `content_type`。用 `list_materials` 查询平铺目录，用 `list_series_materials` 查询指定系列并传入 `series_id`，用 `get_material` 加 `material_id` 读取一份字幕或图文。后续页沿用当前查询并传入上页的 `next_cursor`。字幕加工脚本仍可通过原工具 `get_processed_material` 验收。
 
 每个 B 站分 P 以 BV + CID 唯一定位，单 P 也有 CID。`material_id` 归属博主的渠道，目录按发布时间从新到旧、同一投稿内按 `page` 升序。原稿和加工稿保存在 `data/<slug>/bilibili/video_subtitle/materials/<BV>/<CID>/`。批次入口依据冻结的博主、UID、BV 和 CID 解析当前路径，历史清单仍可读回。

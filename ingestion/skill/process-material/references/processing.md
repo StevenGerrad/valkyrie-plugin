@@ -2,7 +2,7 @@
 
 ## 加工前盘点与选期
 
-1. Bilibili 字幕加工从 [采集前盘点](../../collect-bilibili-info/references/collection-workflow.md#采集前盘点)开始。已有本批盘点结果就直接复用。按[盘点与标记操作规范](../../manage-local-data/references/inventory-and-marking.md)，分 P 标有 `processing.status == "skipped"` 时在联合覆盖表记为 `跳过（<reason>）`，不列入目标清单或“需补原稿”。其余分 P 按博主、Bilibili 渠道、字幕类型、BV 和 CID 关联投稿与本渠道的 `material.json`，在原稿状态旁补查 `processed_file`。相对该博主的 `bilibili/` 读取 JSON，确认 BV 与 CID 均一致且有带时间码和正文的有效片段，才记为有加工稿。原稿和加工稿两列分别填“有”或半角减号 `-`，文件异常在表下注明。
+1. Bilibili 字幕加工从 [采集前盘点](../../collect-bilibili-info/references/collection-workflow.md#采集前盘点)开始。已有本批盘点结果就直接复用。按[盘点与标记操作规范](../../../../skill/manage-local-data/references/inventory-and-marking.md)，分 P 标有 `processing.status == "skipped"` 时在联合覆盖表记为 `跳过（<reason>）`，不列入目标清单或“需补原稿”。其余分 P 按博主、Bilibili 渠道、字幕类型、BV 和 CID 关联投稿与本渠道的 `material.json`，在原稿状态旁补查 `processed_file`。相对该博主的 `bilibili/` 读取 JSON，确认 BV 与 CID 均一致且有带时间码和正文的有效片段，才记为有加工稿。原稿和加工稿两列分别填“有”或半角减号 `-`，文件异常在表下注明。
 2. 先展示该博主的联合覆盖表，注明投稿列表获取时间与实际盘点期数。从最新投稿开始，只有序号连续、原稿与加工稿两项状态都相同才合并；任一状态改变就另起一行。
 
 | 投稿序号区间 | 本地是否有原稿 | 本地是否有加工稿 | 期数 |
@@ -17,7 +17,7 @@
 
 ## 整期校字与全局分段
 
-联动任务复用采集环节冻结的[批次清单和调度协议](../../vibe-coding-execution/references/batches.md)。入口根据该批的 `avatar_id`、UID、BV 和 CID 定位当前资料目录。每个 BV + CID 交给一名执行者，在同一会话里完成两遍。主代理按时长、字数和疑点安排就绪资料，沿用已核实的并发和模型。以下命令从工作区根运行，PY 为项目 Python，Q 为 [proof.py](../scripts/proof.py)，P 为 [process.py](../scripts/process.py)。旧批次已开始的旧格式草稿仍可用原入口收尾，下一份新派工走 Q。初始已有加工稿且无需重做时直接用 P 的 `verify-reuse`。
+联动任务复用采集环节冻结的[批次清单和调度协议](../../../../skill/vibe-coding-execution/references/batches.md)。入口根据该批的 `avatar_id`、UID、BV 和 CID 定位当前资料目录。每个 BV + CID 交给一名执行者，在同一会话里完成两遍。主代理按时长、字数和疑点安排就绪资料，沿用已核实的并发和模型。以下命令从工作区根运行，PY 为项目 Python，Q 为 [proof.py](../scripts/proof.py)，P 为 [process.py](../scripts/process.py)。旧批次已开始的旧格式草稿仍可用原入口收尾，下一份新派工走 Q。初始已有加工稿且无需重做时直接用 P 的 `verify-reuse`。
 
 默认尽量不缩略。遇到难判的口语直接沿用原话，不主动润色或压缩。按编号阅读并结合上下文校字、补标点，脚本只辅助读写、应用已确认的更正和检查。不得用批量词语替换、按字数或词尾自动断句代替逐条阅读。
 
@@ -31,7 +31,7 @@
 
 ## 逐期计时和 token
 
-1. 等待校对取 `raw_ready → 首次 proof_started`，首次校对到第一次交回（`staged` 或 `proof_rejected`），含返工的校对到最终 `staged`，暂存后的验收取最终 `staged → verified`，加工总耗时取首次校对到最终读回。中断或返工的经过时间保留，缺少事件的区间标未知。缺失值和跨批次合并见[批次状态协议](../../vibe-coding-execution/references/batches.md#时间与用量)。
+1. 等待校对取 `raw_ready → 首次 proof_started`，首次校对到第一次交回（`staged` 或 `proof_rejected`），含返工的校对到最终 `staged`，暂存后的验收取最终 `staged → verified`，加工总耗时取首次校对到最终读回。中断或返工的经过时间保留，缺少事件的区间标未知。缺失值和跨批次合并见[批次状态协议](../../../../skill/vibe-coding-execution/references/batches.md#时间与用量)。
 2. 优先用宿主返回的 usage。只有 Codex 会话累计快照时，在每次派工前保留基线，在该次交回或失败时读取终值，按本次差值归属。同一期有多次尝试时累加可核实的尝试用量。专用新会话首轮从零起算。间隔包含其他任务且无法分离时，把可确认的总量留在批级，逐期填“未取得”。
 3. 记录模型、来源、输入、其中缓存输入、输出和总 token。缓存输入已包含在输入中。主会话串行执行时，仅将可明确归属的调用计入对应期；公共协调用量按批次单列。仅有批次数据时逐期注明并列出批次值；部分调用有数据时注明覆盖范围。两种来源均不可用填“未取得”；直接复用且无模型调用记 0。
 

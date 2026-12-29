@@ -36,7 +36,7 @@ valkyrie-training-mcp = "agent.training.interaction.mcp.server:main"
 
 [tool.setuptools.packages.find]
 include = ["agent", "agent.*", "core", "core.*", "ingestion", "ingestion.*", "integration", "integration.*"]
-exclude = ["agent.docs*", "agent.test*", "ingestion.docs*", "ingestion.test*", "integration.test*"]
+exclude = ["agent.docs*", "agent.test*", "ingestion.docs*", "ingestion.skill*", "ingestion.test*", "integration.test*"]
 
 [tool.setuptools.package-data]
 core = ["config.toml"]

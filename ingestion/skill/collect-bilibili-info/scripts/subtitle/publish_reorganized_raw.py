@@ -5,7 +5,7 @@ import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
 from core.file import atomic, now, read_json, save
 from ingestion.bilibili.subtitle import read_part_cues
 from ingestion.storage.impl.local_file.workspace import write_lock

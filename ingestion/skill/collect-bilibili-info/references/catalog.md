@@ -1,6 +1,6 @@
 # 投稿目录
 
-每个 UP 主使用一份 UTF-8 文件 `data/<slug>/bilibili/video_subtitle/submissions.json`，供 Vibe Coding 工具读取。目录与分 P 字段定义（含跳过标记 `processing`）统一见[视频字幕数据规范](../../manage-local-data/references/video-subtitle.md#投稿目录快照)。列出投稿、按序号选期和续做上一批时，默认读取这份文件。开始批次时固定 `snapshot_at` 和所选序号对应的 BV。经过几天本身不触发刷新。
+每个 UP 主使用一份 UTF-8 文件 `data/<slug>/bilibili/video_subtitle/submissions.json`，供 Vibe Coding 工具读取。目录与分 P 字段定义（含跳过标记 `processing`）统一见[视频字幕数据规范](../../../../skill/manage-local-data/references/video-subtitle.md#投稿目录快照)。列出投稿、按序号选期和续做上一批时，默认读取这份文件。开始批次时固定 `snapshot_at` 和所选序号对应的 BV。经过几天本身不触发刷新。
 
 - **初始化**：先核对 UID，优先采用同一 UP 主、顺序和日期可追溯的本地列表快照。需要联网时，使用 Valkyrie 的 `BilibiliFetcher(session_dir=Path(".sessions"))`，调用 `list_creator_videos` 获取投稿，串行分页至末页或所需范围。保留平台倒序，同发布时间沿用平台返回顺序，跨页按 BV 去重。记录末页和计数证据；未走完分页、分页漂移或总数有无法解释的差异时标 `complete: false` 并注明覆盖情况。未取得的序号标“未取得”。用该博主的 `bilibili/material.json` 核对 BV 与 CID 的本地覆盖，以投稿快照为序号来源。
 - **补充分 P 详情**。选中 BV 的 `pages` 缺失时，先找同一作者和 BV 可追溯的本地完整详情，核对发布时间、页号、CID、分 P 标题和时长。只有已有详情不足、来源冲突或用户要求线上复核时，才查询该 BV。核对来源账号（含联合投稿的 staff）后更新整条 `pages`、投稿总时长和 `pages_checked_at`。复用旧快照时沿用详情的采集时间，未知填 null。保留列表的序号和 `snapshot_at`。

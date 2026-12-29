@@ -4,7 +4,7 @@
 
 | 目的 | 命令 |
 |---|---|
-| 列出本地栏目 | `PY -B skill/collect-bilibili-info/scripts/catalog/video_collections.py SLUG` |
+| 列出本地栏目 | `PY -B ingestion/skill/collect-bilibili-info/scripts/catalog/video_collections.py SLUG` |
 | 查看某个 BV 的全部归属 | 在上述命令后加 `--bv BV号`。返回合集或系列的名称、平台 ID，以及命中的小节。 |
 | 首次建立或按用户要求刷新 | 在列目录命令后加 `--refresh`。脚本按投稿目录的 UID 串行读取作者栏目、合集小节和系列分页，核对数量后发布快照。网络或风控错误时停止刷新。 |
 

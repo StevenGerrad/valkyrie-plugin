@@ -16,7 +16,7 @@ description: 初始化、读取或手动刷新已登记 UP 主的 Bilibili 投�
 | 按字数筛查已归档的原稿，重转写并细分过长的字幕项 | [原稿再整理](references/raw-reorganization.md) |
 | 汇总单 P、多 P 的原稿覆盖、耗时和正式文件 | [最终报告](references/report.md) |
 
-采集前核对 `avatar_id` 和 B 站 UID。字幕写入 `data/<slug>/bilibili/video_subtitle/materials/`，每个 BV + CID 独立登记到该博主的 `bilibili/material.json` 并读回原稿。采集批次遵循[批次状态协议](../vibe-coding-execution/references/batches.md)。用户同时要求整理字幕时，将该博主已就绪的原稿交给[加工材料](../process-material/SKILL.md)。
+采集前核对 `avatar_id` 和 B 站 UID。字幕写入 `data/<slug>/bilibili/video_subtitle/materials/`，每个 BV + CID 独立登记到该博主的 `bilibili/material.json` 并读回原稿。采集批次遵循[批次状态协议](../../../skill/vibe-coding-execution/references/batches.md)。用户同时要求整理字幕时，将该博主已就绪的原稿交给[加工材料](../process-material/SKILL.md)。
 
 ## 本地模型任务的 CPU 监测
 

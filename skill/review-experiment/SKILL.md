@@ -63,7 +63,7 @@ description: 对数字人滚动训练与盲测实验执行全链路独立量化�
 
 ## 4. 跨 Skill 交接协议
 
-- **上游输入**：承接 [数字人滚动训练与隔离编排](../train-avatar/SKILL.md) 产出的持久化实验目录 `training/<slug>/<experiment_id>/` 与 [场景稿与判断数据集制作](../organize-dataset/SKILL.md) 冻结的 `dataset/<slug>/<dataset_id>.json`。
+- **上游输入**：承接 [数字人滚动训练与隔离编排](../train-avatar/SKILL.md) 产出的持久化实验目录 `training/<slug>/<experiment_id>/` 与 [场景稿与判断数据集制作](../../ingestion/skill/organize-dataset/SKILL.md) 冻结的 `dataset/<slug>/<dataset_id>.json`。
 - **下游输出**：
   - 复盘报告按实验版本落盘 `agent/training/docs/v<X>_<Y>_x/experiment/`，作为历史实验经验底座；
   - 经用户批准的迭代规划按目标版本落盘 `agent/training/docs/v<X>_<Y>_x/release/`；涉及代码改造时联动个人代码规范 `dev-standard`，完成后交回 [train-avatar](../train-avatar/SKILL.md) 执行阶段 0 超参审核与下一轮实验。

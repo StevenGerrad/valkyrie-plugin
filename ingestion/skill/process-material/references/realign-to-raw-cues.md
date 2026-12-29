@@ -5,12 +5,12 @@
 ## 筛选
 
 1. 从 `data/avatar.json` 确认博主，在该博主的 `bilibili/material.json` 按 `subtitle` 类型定位。以 BV + CID 区分分 P，只读取索引 `raw_file` 指向的正式 SRT。缺少有效正式原稿时列明原因，原稿候选由采集流程归档。本流程不迁移、重切或重转写原稿。
-2. 本轮以用户传入的正整数 `max_chars` 为阈值，省略时默认 `50`。盘点和冻结均使用[公共字幕模块](../../../ingestion/bilibili/subtitle.py)的 `read_part_rows` 与 `equivalent_chars`，与原稿整理共用口径。汉字、其他非英文字母及数字逐字符计，英文段含内部空格和英文标点，去掉末尾空白后除以 `english_char_weight`（默认 4，须为有限正数）。编号、时间码和中文标点不计。按原始换行计数，保留小数直接比较，50 通过，50.25 超限。原稿每条字幕都不超过 `max_chars` 即可纳入，等于上限也计入。任一条超出阈值的分 P 交由[原稿再整理](../../collect-bilibili-info/references/raw-reorganization.md)处理。
+2. 本轮以用户传入的正整数 `max_chars` 为阈值，省略时默认 `50`。盘点和冻结均使用[公共字幕模块](../../../bilibili/subtitle.py)的 `read_part_rows` 与 `equivalent_chars`，与原稿整理共用口径。汉字、其他非英文字母及数字逐字符计，英文段含内部空格和英文标点，去掉末尾空白后除以 `english_char_weight`（默认 4，须为有限正数）。编号、时间码和中文标点不计。按原始换行计数，保留小数直接比较，50 通过，50.25 超限。原稿每条字幕都不超过 `max_chars` 即可纳入，等于上限也计入。任一条超出阈值的分 P 交由[原稿再整理](../../collect-bilibili-info/references/raw-reorganization.md)处理。
 3. 只做统计时，报告扫描范围、实际阈值、英文除数、满足条件的份数及排除或无法核验的份数。重整已有稿时按用户选定范围冻结任务清单。按发布时间补齐时从早到晚、同一 BV 按分 P 升序，勿用资料 ID 推断时间。没有旧稿时跳过两次旧稿参考。只有用户范围包含无加工稿的资料，才按本流程新建正式加工稿。
 
 ## 子代理加工
 
-主代理按资料 ID 和 BV + CID 固定正式 SRT、旧加工稿的路径和摘要，以及该博主的词表路径。批量任务按 [Vibe Coding 执行规范](../../vibe-coding-execution/SKILL.md) 派给空闲子代理，每次领取一份。首次派工直接给执行者本节及本地入口，续领时沿用。以下各步由同一执行者完成后一次交回。
+主代理按资料 ID 和 BV + CID 固定正式 SRT、旧加工稿的路径和摘要，以及该博主的词表路径。批量任务按 [Vibe Coding 执行规范](../../../../skill/vibe-coding-execution/SKILL.md) 派给空闲子代理，每次领取一份。首次派工直接给执行者本节及本地入口，续领时沿用。以下各步由同一执行者完成后一次交回。
 
 **以校字和信息保真为先，默认尽量不缩略。** 保留人称、语序、措辞、数字、条件、否定、判断强度、重复、语气和转场。不要主动润色、书面化、压缩或转述。旧稿只辅助理解与纠错，不能把旧稿段落切开填回，也不能照搬旧稿中的摘要和编辑注。正确的专名纠错优先于字符匹配分数。
 
@@ -25,7 +25,7 @@
 
 ## 本地执行入口
 
-从工作区根运行。下表中的 `R` 代表项目解释器执行 [realign.py](../scripts/realign.py)，例如 `PY -B skill/process-material/scripts/realign.py`。
+从工作区根运行。下表中的 `R` 代表项目解释器执行 [realign.py](../scripts/realign.py)，例如 `PY -B ingestion/skill/process-material/scripts/realign.py`。
 
 | 操作 | 命令 |
 | --- | --- |
@@ -50,7 +50,7 @@
 3. **工具故障单独处理。** 可恢复的工具故障最多重试失败的操作一次，不重跑正文。仍失败时记清阶段、实际文件状态和原因，计入该份终止失败。确认公共工具故障可能影响整批时，直接按执行规范停批。
 4. **停批上限由重整批次冻结。** 新批次按不同 BV + CID 的任务总数计算 `max(min_failure_limit, ceil(任务数 × failure_ratio))`，默认最低 10 份、比例 0.10。恢复时读清单的 `failure_limit`，无该字段的历史批次沿用 10。只累计不同任务的最终 `failed`。未派发、提醒、首次拒收、返修成功及写入前原稿版本变化的 `skipped` 均不计数。达到上限立即在 `@batch` 登记原因、计数和上限，停止派工、返修及提交，通知在途执行者停下保留现场，等待用户明确指示。不得通过换批次或任务 ID 重置记录。
 
-按[批次状态协议](../../vibe-coding-execution/references/batches.md#阶段和恢复)恢复前先核对停止状态、累计失败和原执行者的返修轮次。首次 `staged` 被拒为 `rejected`，只允许 `returned` 后再交一次。归档在写入前持久化 `committing`，再记录 `committed` 和 `verified`。已提交后中断只补读回。常规加工的正文回执、主代理接手规则不适用。日志只存路径、摘要、计时、统计和简短错误。
+按[批次状态协议](../../../../skill/vibe-coding-execution/references/batches.md#阶段和恢复)恢复前先核对停止状态、累计失败和原执行者的返修轮次。首次 `staged` 被拒为 `rejected`，只允许 `returned` 后再交一次。归档在写入前持久化 `committing`，再记录 `committed` 和 `verified`。已提交后中断只补读回。常规加工的正文回执、主代理接手规则不适用。日志只存路径、摘要、计时、统计和简短错误。
 
 ## 正式替换和读回
 

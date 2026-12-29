@@ -13,7 +13,7 @@
    - **最新版加工稿**：`processed.json` 存在、含 `review_issues` 字段且通过 `validate_processed.py --one-to-one`；
    - **最新版场景稿**：`chunk_by_scenario.json` 存在、为四字段（含 `start_time` / `end_time`）且通过 `scenario_chunks.py` 与当前加工稿逐字对齐；二字段旧稿单列为“旧版场景稿”；
    - **正式数据集**：`dataset.json` 存在且通过 `validate_dataset.py`（含 `scenario_sha256` 匹配当前最新版场景稿）。
-4. **选期脚本消费**：`skill/collect-bilibili-info/scripts/batch/plan_batch.py` 冻结选期时，默认自动跳过 `processing.status == "skipped"` 的分 P（仅在显式传入 `--include-skipped` 时强制纳入），并在选期输出中单列跳过项及 `reason`。
+4. **选期脚本消费**：`ingestion/skill/collect-bilibili-info/scripts/batch/plan_batch.py` 冻结选期时，默认自动跳过 `processing.status == "skipped"` 的分 P（仅在显式传入 `--include-skipped` 时强制纳入），并在选期输出中单列跳过项及 `reason`。
 
 ## 统一盘点与单阶段建批脚本
 
