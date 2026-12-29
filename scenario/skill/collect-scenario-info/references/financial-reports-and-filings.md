@@ -1,6 +1,8 @@
-# 财报原件 PDF、法定公告与极简财务数字手册
+# 财报原件 PDF 与法定公告拉取手册
 
 本手册坚持**“交易所一手官方原件优先”**原则：A 股直连巨潮资讯网、港股直连港交所披露易、美股直连 SEC EDGAR。交易所官方列表**100% 自带权威精确发布时间**，彻底解决私营门户缺披露日或时间模糊的问题。
+
+拉取到的 PDF 原件与官方发布元数据须按市场物理隔离，统一落盘至[本地存储格式与领域契约](storage-schema.md#24-官方财报原件索引与-pdfmarketsexchangecodefinancial_reports)定义的 `financial_reports/index.json` 及 `<YYYY-MM-DD>/<period_end>_<report_type>.pdf`。
 
 ## 1. 交易所一手财报原件 PDF 与法定公告（均已本机免 Key 实测跑通）
 
@@ -47,8 +49,9 @@
   - `result` 字段本身是**嵌套的 JSON 字符串**，须再做一次 `json.loads()`；
   - `DATE_TIME`：精确到分钟的官方发布时间（格式 `DD/MM/YYYY HH:MM`，如 `31/08/2021 18:30`）；
   - **PDF 直链**：`https://www1.hkexnews.hk` + `FILE_LINK`（如 `/listedco/listconews/sehk/2021/0831/2021083101285_c.pdf`）。
-- **【港股重要金融实务】业绩公告 vs 正式年报的时间差**：
+- **【港股重要金融实务】业绩公告 vs 正式年报的时间差，以及中文年份坑**：
   - 港股上市公司通常先发布**《全年业绩公告 / 中期业绩公告》**（核心财务数字已全部公开，一般在 3 月下旬 / 8 月中旬），**2~3 周后**才发布排版精美的正式**《年报 / 中期报告》**（含完整附注与分部）。做严格时间锁（确定市场何时最早知道利润数字）时，应以**业绩公告的发布时间**为准；做深度业务分部拆解时，读取正式年报 PDF。
+  - **【2026-12-29 实测标题坑】**：部分港股公告标题使用**繁体中文年份**（如万科 H `二零二一年度業績公告`），解析 `period_end` 时必须先将 `零〇一二三四五六七八九` 映射为阿拉伯数字，且所有财报入库前必须强制校验 `published_at >= period_end`。
 
 ### 1.3 美股与中概股：SEC EDGAR（二期预留，已本机实测跑通）
 - **合规前提**：免费免 Key，但**必须**在请求头中携带包含名称与联系邮箱的自定义 `User-Agent`（如 `ValkyriePluginResearch/0.1 (research@valkyrie-local.org)`），否则直接 `403 Forbidden`；限速 **`<= 10 req/s`**。
@@ -56,9 +59,9 @@
   1. **法定申报与重大事件目录**：`GET https://data.sec.gov/submissions/CIK##########.json`（覆盖 `10-K` 年报、`20-F` 外国发行人年报、`10-Q` 季报、`8-K`/`6-K` 重大事件，精确到秒的 `acceptanceDateTime`，本机实测 `72ms`）。
   2. **结构化 XBRL 财报全历史**：`GET https://data.sec.gov/api/xbrl/companyfacts/CIK##########.json`（2009 年起全部结构化科目，每条数据自带 `filed` 披露日与 `accn` 申报单号，本机实测 `495ms`）。*(中概股 `20-F` 需同时读取 `facts.us-gaap` 与 `facts.ifrs-full`)*。
 
-## 2. 极简核心财务数字接口（辅助快查，免 Key 已实测）
+## 2. 极简核心财务数字接口（后期可选参考，Phase 1A 初期不录用）
 
-当需要快速取得结构化的基础财务数字（推荐聚焦 ~8 个通俗基础指标：营收、归母净利润、经营现金流、总资产、总负债、账面现金、总股本、基本每股收益）时，可使用以下免 Key 接口：
+> **当前策略**：Phase 1A 初期不做私营网站财务指标的二次摘录入库，也不使用 Agent 加工总结，仅存上文的交易所一手官方原件 PDF 与目录。以下接口保留作后期参考：
 
 ### 2.1 A 股：东方财富三表接口（自带 `NOTICE_DATE` 披露日）
 - **端点**：`GET https://datacenter-web.eastmoney.com/api/data/v1/get`（需带 `Referer: https://data.eastmoney.com/`）

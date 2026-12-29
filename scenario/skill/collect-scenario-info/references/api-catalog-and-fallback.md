@@ -7,13 +7,13 @@
 | 类别 | 数据源 / 接口 | 覆盖范围与历史跨度 | 本机实测状态 | Key / 费用 | 本项目定位 |
 | --- | --- | --- | :---: | --- | --- |
 | **A/港股日线** | 东方财富 `push2his.../kline/get?fqt=0` | A/港股 & 指数，10 年+ 全量不复权 | ✅ 直连 (`52~141ms`) | 免 Key 免费 | **Phase 1A/1C 主力**（注意 A 股成交量手→股） |
-| **A/港/美日线** | 腾讯财经 `kline/kline` | A/港/美股不复权（单次限 640 条） | ✅ 直连 (`76~125ms`) | 免 Key 免费 | 备选源（拉长历史需按 2 年切片） |
-| **港/美日线与除权** | Yahoo Finance `v8/finance/chart` | 港/美股 20 年+ 日线 + `div,splits` | ✅ 直连 (`467ms`) | 免 Key 免费 | **港/美股除权主力** & 日线备选（**禁用于历史财报**） |
+| **A/港/美日线** | 腾讯财经 `kline/kline` | A/港/美股纯不复权（单次限 640 条） | ✅ 直连 (`76~125ms`) | 免 Key 免费 | **A/港股不复权日线主力备选**（按 2 年切片，实测精准） |
+| **港/美除权事件** | Yahoo Finance `v8/finance/chart` | 港/美股 20 年+ `events=div,splits` | ✅ 直连 (`467ms`) | 免 Key 免费 | **港/美股除权主力**（**不可用于纯不复权日线及历史财报**） |
 | **A 股除权** | 东方财富 `RPT_SHAREBONUS_DET` | A 股 2004 起分红送转 | ✅ 直连 (`115ms`) | 免 Key 免费 | **A 股除权主力**（注意每 10 股÷10 & 滤预案） |
 | **A 股财报原件/公告** | 巨潮资讯网 `hisAnnouncement/query` | 2000 起法定年报/中报/季报/公告 PDF | ✅ 直连 (`558ms`) | 免 Key 免费 | **A 股一手权威主力**（自带毫秒发布时间） |
 | **港股财报原件/公告** | 港交所披露易 `prefix.do + titleSearchServlet.do` | 1999 起法定年报/业绩/回购 PDF | ✅ 直连 (`4.4s`) | 免 Key 免费 | **港股一手权威主力**（自带分钟级发布时间） |
 | **美股财报/公告** | SEC EDGAR `companyfacts` + `submissions` | 2009 起 XBRL + 1994 起法定公告 | ✅ 直连 (`72~495ms`) | 免 Key 免费 | **Phase 2 美股一手权威主力**（须合规 `User-Agent`） |
-| **A/港极简财务数字** | 东方财富 `RPT_DMSK_FN_*` / `RPT_HKF10_FN_MAININDICATOR` | A 股（带 `NOTICE_DATE`）/ 港股（缺披露日） | ✅ 直连 (`48~200ms`) | 免 Key 免费 | **Phase 1A 财务快查辅助**（港股须披露易对齐） |
+| **A/港财务指标** | 东方财富 `RPT_DMSK_FN_*` / `RPT_HKF10_FN_MAININDICATOR` | A 股（带 `NOTICE_DATE`）/ 港股（缺披露日） | ✅ 直连 (`48~200ms`) | 免 Key 免费 | **后期可选参考**（Phase 1A 初期不录用私营二次加工表） |
 | **中国利率** | 东方财富 `RPTA_WEB_RATE` | 中国 LPR 全历史 | ✅ 直连 (`85ms`) | 免 Key 免费 | **Phase 1C 主力** |
 | **全球历史汇率** | Frankfurter ECB API | 1999 起 USD/CNY/HKD/EUR/JPY | ✅ 直连 (`924ms`) | 免 Key 免费 | **Phase 1C 主力**（单次拉 10 年） |
 | **美国财政部汇率** | `api.fiscaldata.treasury.gov` | 官方季度汇率 | ✅ 直连 (`682ms`) | 免 Key 免费 | 辅助核验源 |
