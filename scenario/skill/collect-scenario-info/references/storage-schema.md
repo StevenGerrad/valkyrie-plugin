@@ -171,7 +171,10 @@ data/scenario/
 
 用于存放**非定期财报、非纯机械除权**的交易所强制法定公告（如股份回购与注销、业绩预告/快报、并购重组/重整、重要股东增减持、再融资、监管问询、控制权与高管变更、高频经营简报、股权激励、分红规划原件等），与 `corporate_actions.json`（纯复权数值）及 `financial_reports/`（定期财报原件）严格物理分离、**绝不重复归档定期财报正文**。
 
-- **原件下载原则**：凡公司直接发布的官方公告原件（PDF）必须直接下载落盘至 `<YYYY-MM-DD>/<announcement_id>_<category>.pdf`（以交易所官方唯一编号防同日多公告重名）；仅当公告本身不存在原件文件、只是一条纯文本/JSON 消息时，`local_pdf` 置为 `null`。
+- **原件分级下载原则（10 + 2 规则）**：
+  - **10 类核心权益公告**（`share_repurchase`、`earnings_guidance`、`shareholder_change`、`ma_restructuring`、`refinancing_equity`、`regulatory_risk`、`governance_control`、`operating_update`、`equity_incentive`、`dividend_notice`）：直接下载公司发布的官方原件 PDF 落盘至 `<YYYY-MM-DD>/<announcement_id>_<category>.pdf`（单文件硬上限 `15 MB`，超过上限的极少数巨型扫描件不自动落盘、`local_pdf` 置 `null`）。
+  - **2 类空间黑洞/低优先级公告**（`debt_financing` 普通公司债与评级公文、`other` 常规担保/股东大会杂项）：默认**仅存 `index.json` 元数据与 `source_urls` 官方直链，`local_pdf` 置为 `null`**，需要时按需定向补下。
+  - 若某条公告本身不存在原件文件（纯文本/JSON 消息），`local_pdf` 亦为 `null`。
 - **全局索引 `index.json`**：按 `(published_at, published_datetime, announcement_id)` **严格倒序排列**。
 
 ```json
@@ -204,7 +207,7 @@ data/scenario/
 | `announcement_id` | `str` | 是 | 交易所官方唯一公告编号（巨潮 `announcementId` / 披露易 `NEWS_ID` / SEC `accn`），同一市场内唯一去重主键。 |
 | `published_at` | `str` | 是 | 交易所官方发布日期 `YYYY-MM-DD`（时间锁筛选主字段）。 |
 | `published_datetime` | `str \| None` | 否 | 交易所精确到分钟的发布时间（`YYYY-MM-DD HH:MM`，交易所当地时区）。 |
-| `category` | `str` | 是 | 跨市场统一的 10+1 类厂商无关枚举：`share_repurchase`（股份回购与注销）、`earnings_guidance`（业绩预告/快报/盈喜盈警）、`shareholder_change`（重要股东与高管增减持/举牌）、`ma_restructuring`（并购重组/破产重整/重大交易）、`refinancing_equity`（再融资/定增/可转债/解禁/股本变动）、`regulatory_risk`（监管问询/立案处罚/诉讼/风险警示）、`governance_control`（控制权与核心管理层变更/股权质押）、`operating_update`（高频经营简报与重大合同）、`equity_incentive`（股权激励与员工持股）、`dividend_notice`（分红规划与权益分派实施公告原件）、`other`（其他实质法定临时公告）。 |
+| `category` | `str` | 是 | 跨市场统一的 10+2 类厂商无关枚举：<br>**【必下 PDF 原件（10 类）】** `share_repurchase`（股份回购与注销，含港股《翌日披露报表》）、`earnings_guidance`（业绩预告/快报/盈喜盈警/港股季报）、`shareholder_change`（重要股东与高管增减持/举牌）、`ma_restructuring`（并购重组/破产重整/重大交易/实物分派）、`refinancing_equity`（**仅限股权稀释类**：定增/配售/配股/可转债/解禁/股本变动）、`regulatory_risk`（监管问询/立案处罚/诉讼/违约/风险警示）、`governance_control`（控制权与核心管理层变更/股权质押）、`operating_update`（高频经营简报与重大合同）、`equity_incentive`（股权激励与员工持股）、`dividend_notice`（分红规划与权益分派实施公告原件）；<br>**【仅存 JSON 元数据与直链（2 类）】** `debt_financing`（普通公司债/中期票据/超短融/募集说明书/信用与跟踪评级/债券付息回售）、`other`（子公司例行担保、股东大会常规通知/资料及其他杂项）。 |
 | `title` | `str` | 是 | 交易所官方原文标题。 |
 | `exchange_tags` | `list[str]` | 是 | 原样保留的交易所官方分类标签列表（可为空列表），便于审计与无损重分类。 |
 | `source` | `str` | 是 | 官方披露平台标识（`cninfo` / `hkexnews` / `sec_edgar`）。 |
