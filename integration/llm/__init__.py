@@ -3,6 +3,14 @@
 from .catalog import ChatModelCatalog, ChatModelInfo, list_chat_models, resolve_chat_model
 from .configured import create_configured_chat_backend
 from .contracts import ChatBackend, ChatBackendError, ChatErrorKind, ChatInvoke, ChatRequest, ChatResponse, bind_chat_invoke
+from .tool_client import (
+    ToolCallInfo,
+    ToolChatBackend,
+    ToolTurnResponse,
+    ToolTurnUsage,
+    create_configured_tool_chat_backend,
+    create_tool_chat_backend,
+)
 
 __all__ = [
     "ChatBackend",
@@ -13,9 +21,15 @@ __all__ = [
     "ChatModelInfo",
     "ChatRequest",
     "ChatResponse",
+    "ToolCallInfo",
+    "ToolChatBackend",
+    "ToolTurnResponse",
+    "ToolTurnUsage",
     "bind_chat_invoke",
     "create_chat_backend",
     "create_configured_chat_backend",
+    "create_configured_tool_chat_backend",
+    "create_tool_chat_backend",
     "list_chat_models",
     "prepare_chat_backend",
     "resolve_chat_model",

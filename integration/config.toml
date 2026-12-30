@@ -11,7 +11,7 @@ timeout_seconds = 120
 
 [llm.providers.deepseek]
 base_url = "https://api.deepseek.com"
-models = ["deepseek-flash"]
+models = ["deepseek-flash", "deepseek-chat", "deepseek-reasoner"]
 
 [llm.providers.tokenhub]
 base_url = "https://tokenhub.tencentmaas.com/v1"
