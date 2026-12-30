@@ -79,3 +79,32 @@ class BarPeriod(StrEnum):
     WEEKLY = "weekly"
     #: 月线，按自然月聚合。
     MONTHLY = "monthly"
+
+
+class AnnouncementCategory(StrEnum):
+    """跨市场统一的交易所强制法定公告 10+2 分类枚举（与定期财报及纯复权事件物理隔离）。"""
+
+    #: 股份回购与注销（含港股《翌日披露报表》）。
+    SHARE_REPURCHASE = "share_repurchase"
+    #: 业绩预告、业绩快报、港股盈喜/盈警及季度业绩公告。
+    EARNINGS_GUIDANCE = "earnings_guidance"
+    #: 控股股东/重要股东及董监高增减持、举牌、权益变动。
+    SHAREHOLDER_CHANGE = "shareholder_change"
+    #: 并购重组、破产重整、重大资产交易、分拆与实物分派。
+    MA_RESTRUCTURING = "ma_restructuring"
+    #: 股权稀释类再融资与股本变动（定增、配售、配股、可转债、限售股解禁）。
+    REFINANCING_EQUITY = "refinancing_equity"
+    #: 监管问询/关注函、立案处罚、诉讼仲裁、债务违约与 ST 风险警示。
+    REGULATORY_RISK = "regulatory_risk"
+    #: 实控人变更、核心管理层变动与重大股权质押/冻结。
+    GOVERNANCE_CONTROL = "governance_control"
+    #: 高频经营简报（月度销售、发电量、产销、保费）与重大合同。
+    OPERATING_UPDATE = "operating_update"
+    #: 股权激励、股票期权/奖励计划与员工持股。
+    EQUITY_INCENTIVE = "equity_incentive"
+    #: 分红规划、特别股息说明与权益分派实施公告原件。
+    DIVIDEND_NOTICE = "dividend_notice"
+    #: 普通公司债、中期票据、超短融、募集说明书、信用与跟踪评级及付息回售（默认仅存 JSON 元数据）。
+    DEBT_FINANCING = "debt_financing"
+    #: 子公司例行担保、股东大会常规通知/资料及其他临时公告（默认仅存 JSON 元数据）。
+    OTHER = "other"

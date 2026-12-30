@@ -128,6 +128,7 @@ class ScenarioMcpStdioTest(unittest.IsolatedAsyncioTestCase):
                         "get_market_prices",
                         "list_corporate_actions",
                         "list_financial_reports",
+                        "list_announcements",
                     },
                 )
 
@@ -277,6 +278,39 @@ class ScenarioMcpStdioTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(h_pdf.endswith("2021-04-21/2020-12-31_FY.pdf"))
             self.assertTrue((_WORKSPACE_ROOT / a_pdf).is_file())
             self.assertTrue((_WORKSPACE_ROOT / h_pdf).is_file())
+
+            # 验证 Phase 1B 法定公告：腾讯回购《翌日披露报表》带本地 PDF，万科 A 债务公告仅存 JSON 元数据
+            tc_repurchases = await client.call_tool(
+                "list_announcements",
+                {
+                    "security_id": "HKEX.00700",
+                    "as_of": "2022-05-01",
+                    "categories": ["share_repurchase"],
+                    "only_with_local_pdf": True,
+                    "limit": 10,
+                },
+            )
+            self.assertFalse(tc_repurchases.is_error)
+            tc_items = tc_repurchases.structured_content["announcements"]
+            self.assertEqual(len(tc_items), 10)
+            self.assertTrue(all(item["local_pdf_path"] is not None for item in tc_items))
+            self.assertTrue((_WORKSPACE_ROOT / tc_items[0]["local_pdf_path"]).is_file())
+
+            vk_debt = await client.call_tool(
+                "list_announcements",
+                {
+                    "security_id": "SZSE.000002",
+                    "as_of": "2021-06-10",
+                    "categories": ["debt_financing"],
+                    "limit": 5,
+                },
+            )
+            self.assertFalse(vk_debt.is_error)
+            vk_debt_items = vk_debt.structured_content["announcements"]
+            self.assertGreater(len(vk_debt_items), 0)
+            self.assertTrue(all(item["published_at"] <= "2021-06-10" for item in vk_debt_items))
+            self.assertTrue(all(item["local_pdf_path"] is None for item in vk_debt_items))
+            self.assertTrue(all(len(item["source_urls"]) >= 1 for item in vk_debt_items))
 
 
 if __name__ == "__main__":

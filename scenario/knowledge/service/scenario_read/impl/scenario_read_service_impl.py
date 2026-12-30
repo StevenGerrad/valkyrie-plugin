@@ -14,16 +14,19 @@ from scenario.common.errors import (
 )
 from scenario.common.index import CompanyIndex, SecurityIndex
 from scenario.knowledge.service.scenario_read.dto.scenario_read_service_dto import (
+    AnnouncementListDetail,
     CompanyDetail,
     CompanyInfo,
     CorporateActionListDetail,
     FinancialReportListDetail,
     GetMarketPricesParam,
+    ListAnnouncementsParam,
     ListCorporateActionsParam,
     ListFinancialReportsParam,
     MarketPriceSeriesDetail,
     ResolveCompanyParam,
 )
+from scenario.knowledge.storage.announcement_repository import AnnouncementRepository
 from scenario.knowledge.storage.company_repository import CompanyRepository
 from scenario.knowledge.storage.financial_report_repository import (
     FinancialReportRepository,
@@ -33,6 +36,7 @@ from scenario.schema.adjustment import (
     aggregate_price_bars,
     compute_adjusted_daily_bars,
 )
+from scenario.schema.entity.announcement_entity import AnnouncementEntity
 from scenario.schema.entity.company_entity import CompanyEntity, SecurityEntity
 from scenario.schema.entity.financial_report_entity import FinancialReportFilingEntity
 
@@ -100,14 +104,16 @@ class ScenarioReadServiceImpl:
         company_repo: CompanyRepository,
         market_repo: MarketDataRepository,
         report_repo: FinancialReportRepository,
+        announcement_repo: AnnouncementRepository,
         *,
         workspace_root: Path,
     ) -> None:
-        """装配三套同步只读仓储与受控工作区根目录。
+        """装配四套同步只读仓储与受控工作区根目录。
 
         :param company_repo: 公司与上市证券总表仓储。
         :param market_repo: 单市场日线行情与除权除息仓储。
         :param report_repo: 单市场官方财报原件目录与路径解析仓储。
+        :param announcement_repo: 单市场官方其他法定公告目录与路径解析仓储。
         :param workspace_root: 本地工作区根目录，用于生成相对工作区的受控 PDF 路径。
         """
         #: 公司与上市证券总表只读仓储。
@@ -116,6 +122,8 @@ class ScenarioReadServiceImpl:
         self._market_repo = market_repo
         #: 官方财报原件目录与路径校验只读仓储。
         self._report_repo = report_repo
+        #: 官方其他法定公告目录与路径校验只读仓储。
+        self._announcement_repo = announcement_repo
         #: 已解析的本地工作区根目录绝对路径。
         self._workspace_root = workspace_root.resolve()
 
@@ -361,6 +369,74 @@ class ScenarioReadServiceImpl:
             company,
             sec_entity,
             report_pairs,
+            as_of=param.as_of,
+            catalog=catalog,
+        )
+
+    async def list_announcements(
+        self,
+        security: SecurityIndex,
+        param: ListAnnouncementsParam,
+    ) -> AnnouncementListDetail:
+        """在 `as_of` 时间锁下查询单个上市市场已公开披露的其他法定公告列表，并校验非空本地 PDF 路径。
+
+        :param security: 目标上市证券身份索引。
+        :param param: 法定公告查询业务入参。
+        :returns: 法定公告列表详情 DTO。
+        :raises SecurityNotFoundError: 证券未登记。
+        :raises ScenarioDataIntegrityError: 索引损坏、锚点错位或非空 `local_pdf` 对应文件缺失/越界/损坏。
+        """
+        company, sec_entity = self._resolve_registered_security(security)
+        catalog = self._announcement_repo.get_announcement_catalog(company, security)
+        if catalog is None:
+            return AnnouncementListDetail.from_entity(
+                company,
+                sec_entity,
+                [],
+                as_of=param.as_of,
+                catalog=None,
+            )
+
+        category_filter = (
+            frozenset(param.categories) if param.categories is not None else None
+        )
+        visible = catalog.announcements_up_to(
+            param.as_of,
+            start_date=param.start_date,
+            categories=category_filter,
+            keyword=param.keyword,
+            only_with_local_pdf=param.only_with_local_pdf,
+        )
+        selected = visible[: param.limit]
+
+        announcement_pairs: list[tuple[AnnouncementEntity, str | None]] = []
+        for item in selected:
+            if item.local_pdf is None:
+                announcement_pairs.append((item, None))
+                continue
+            pdf_abs = self._announcement_repo.resolve_announcement_pdf_path(
+                company,
+                security,
+                item.local_pdf,
+            ).resolve()
+            if not pdf_abs.is_relative_to(self._workspace_root):
+                raise ScenarioDataIntegrityError(
+                    f"法定公告原件 PDF 路径越出受控工作区根目录：{pdf_abs}",
+                )
+            rel_path = pdf_abs.relative_to(self._workspace_root).as_posix()
+            announcement_pairs.append((item, rel_path))
+
+        logger.info(
+            "list_announcements security_id=%s as_of=%s only_pdf=%s matched=%d",
+            sec_entity.coord.get_security_id(),
+            param.as_of,
+            param.only_with_local_pdf,
+            len(announcement_pairs),
+        )
+        return AnnouncementListDetail.from_entity(
+            company,
+            sec_entity,
+            announcement_pairs,
             as_of=param.as_of,
             catalog=catalog,
         )

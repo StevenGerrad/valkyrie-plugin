@@ -9,6 +9,7 @@ from typing import Annotated, Self
 from pydantic import BaseModel, Field, PlainSerializer, field_validator, model_validator
 
 from scenario.common.enums import (
+    AnnouncementCategory,
     BarPeriod,
     CorporateActionType,
     Currency,
@@ -17,6 +18,10 @@ from scenario.common.enums import (
     ReportType,
 )
 from scenario.common.index import SecurityCoord
+from scenario.schema.entity.announcement_entity import (
+    AnnouncementCatalogEntity,
+    AnnouncementEntity,
+)
 from scenario.schema.entity.company_entity import CompanyEntity, SecurityEntity
 from scenario.schema.entity.corporate_action_entity import (
     CorporateActionEntity,
@@ -140,6 +145,52 @@ class ListFinancialReportsParam(BaseModel, frozen=True):
     report_types: list[ReportType] | None = None
     #: 最大返回条数（`latest_only=True` 时固定至多返回 1 条）。
     limit: Annotated[int, Field(strict=True, ge=1, le=50)] = 20
+
+
+class ListAnnouncementsParam(BaseModel, frozen=True):
+    """在 `as_of` 时间锁下查询单个上市市场其他法定公告目录的业务入参。"""
+
+    #: 强制时间锁截止日（含当天）：严格按 `published_at <= as_of` 过滤。
+    as_of: date
+    #: 可选起始发布日期（含当天），为空时不限起点（须满足 `start_date <= as_of`）。
+    start_date: date | None = None
+    #: 可选 10+2 公告分类白名单，为空时返回全部分类。
+    categories: list[AnnouncementCategory] | None = None
+    #: 可选标题或交易所标签子串关键词，为空时不按关键词过滤。
+    keyword: Annotated[str, Field(min_length=1, max_length=64)] | None = None
+    #: 为 True 时仅返回已落盘本地原件 PDF 的公告（自动过滤仅存 JSON 元数据的条目）。
+    only_with_local_pdf: bool = False
+    #: 最大返回条数（默认 20，最大 100）。
+    limit: Annotated[int, Field(strict=True, ge=1, le=100)] = 20
+
+    @field_validator("keyword")
+    @classmethod
+    def _strip_keyword(cls, value: str | None) -> str | None:
+        """清理关键词首尾空白并拒绝纯空白字符串。
+
+        :param value: 原始输入关键词或 None。
+        :returns: 清理后的关键词或 None。
+        :raises ValueError: 传入非空字符串但去除空白后为空时抛出。
+        """
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("keyword 不能为空白字符串")
+        return cleaned
+
+    @model_validator(mode="after")
+    def _validate_date_range(self) -> Self:
+        """校验起始发布日期不晚于时间锁截止日 `as_of`。
+
+        :returns: 校验通过的当前查询参数对象。
+        :raises ValueError: `start_date > as_of` 时抛出。
+        """
+        if self.start_date is not None and self.start_date > self.as_of:
+            raise ValueError(
+                f"start_date ({self.start_date}) 不能晚于 as_of ({self.as_of})",
+            )
+        return self
 
 
 class SecurityInfo(BaseModel, frozen=True):
@@ -585,5 +636,113 @@ class FinancialReportListDetail(BaseModel, frozen=True):
             reports=[
                 FinancialReportInfo.from_entity(filing, local_pdf_path=pdf_path)
                 for filing, pdf_path in report_pairs
+            ],
+        )
+
+
+class AnnouncementInfo(BaseModel, frozen=True):
+    """单条交易所一手其他法定公告元数据、官方直链列表及可选本地原件路径 DTO。"""
+
+    #: 交易所官方唯一公告编号。
+    announcement_id: str
+    #: 交易所官方发布日期（时间锁过滤依据）。
+    published_at: date
+    #: 交易所精确到分钟的发布时间文本，缺失时为空。
+    published_datetime: str | None
+    #: 跨市场统一的 10+2 法定公告分类枚举。
+    category: AnnouncementCategory
+    #: 交易所官方原文标题。
+    title: str
+    #: 交易所官方原始分类标签列表。
+    exchange_tags: list[str]
+    #: 官方披露平台标识（如 `cninfo`、`hkexnews`）。
+    source: str
+    #: 一手官方原件 URL 列表（支持多链接）。
+    source_urls: list[str]
+    #: 相对工作区根目录的本地 PDF 原件受控路径；仅存 JSON 元数据或无原件文件时为空。
+    local_pdf_path: str | None
+
+    @classmethod
+    def from_entity(
+        cls,
+        entity: AnnouncementEntity,
+        *,
+        local_pdf_path: str | None,
+    ) -> Self:
+        """从法定公告领域实体与可选受控本地路径投影为输出 DTO。
+
+        :param entity: 法定公告领域实体。
+        :param local_pdf_path: 经仓储校验后格式化为相对工作区根目录的 PDF 路径；无本地原件时为 None。
+        :returns: 法定公告信息 DTO。
+        """
+        return cls(
+            announcement_id=entity.announcement_id,
+            published_at=entity.published_at,
+            published_datetime=entity.published_datetime,
+            category=entity.category,
+            title=entity.title,
+            exchange_tags=list(entity.exchange_tags),
+            source=entity.source,
+            source_urls=list(entity.source_urls),
+            local_pdf_path=local_pdf_path,
+        )
+
+
+class AnnouncementListDetail(BaseModel, frozen=True):
+    """单个上市市场在 `as_of` 时间锁下已公开法定公告列表详情 DTO，实现 `CompanyIndex` 与 `SecurityIndex`。"""
+
+    #: 所属公司整数 ID。
+    company_id: int
+    #: 标准证券唯一标识。
+    security_id: str
+    #: 公司标准中文简称。
+    canonical_name: str
+    #: 本次查询生效的时间锁截止日。
+    as_of: date
+    #: 按发布时间倒序排列的已公开法定公告列表；无匹配时为空列表。
+    announcements: list[AnnouncementInfo]
+
+    def get_company_index(self) -> int:
+        """读取所属公司整数标识。
+
+        :returns: 正整数公司 ID。
+        """
+        return self.company_id
+
+    def get_security_coord(self) -> SecurityCoord:
+        """读取上市证券全局唯一坐标。
+
+        :returns: 证券坐标值对象。
+        """
+        return SecurityCoord.parse(self.security_id)
+
+    @classmethod
+    def from_entity(
+        cls,
+        company: CompanyEntity,
+        security: SecurityEntity,
+        announcement_pairs: list[tuple[AnnouncementEntity, str | None]],
+        *,
+        as_of: date,
+        catalog: AnnouncementCatalogEntity | None = None,
+    ) -> Self:
+        """从公司、证券实体及 `(公告实体, 可选本地相对路径)` 列表组装法定公告详情 DTO。
+
+        :param company: 所属公司聚合根实体。
+        :param security: 目标上市证券实体。
+        :param announcement_pairs: 经时间锁过滤与可选原件校验后的 `(AnnouncementEntity, local_pdf_path)` 列表。
+        :param as_of: 本次查询生效的时间锁截止日。
+        :param catalog: 可选的法定公告目录聚合根实体（预留一致性审计扩展）。
+        :returns: 法定公告列表详情 DTO。
+        """
+        _ = catalog
+        return cls(
+            company_id=company.company_id,
+            security_id=security.coord.get_security_id(),
+            canonical_name=company.canonical_name,
+            as_of=as_of,
+            announcements=[
+                AnnouncementInfo.from_entity(item, local_pdf_path=pdf_path)
+                for item, pdf_path in announcement_pairs
             ],
         )

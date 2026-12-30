@@ -4,11 +4,13 @@ from typing import Protocol
 
 from scenario.common.index import CompanyIndex, SecurityIndex
 from scenario.knowledge.service.scenario_read.dto.scenario_read_service_dto import (
+    AnnouncementListDetail,
     CompanyDetail,
     CompanyInfo,
     CorporateActionListDetail,
     FinancialReportListDetail,
     GetMarketPricesParam,
+    ListAnnouncementsParam,
     ListCorporateActionsParam,
     ListFinancialReportsParam,
     MarketPriceSeriesDetail,
@@ -97,5 +99,24 @@ class ScenarioReadService(Protocol):
         :returns: 官方财报原件目录详情；无已公开财报或索引尚未落盘时 `reports` 为空列表。
         :raises SecurityNotFoundError: 目标证券未在场景公司总表中登记。
         :raises ScenarioDataIntegrityError: 索引文件损坏、锚点错位、因果时间锁违规或本地原件 PDF 缺失/损坏。
+        """
+        ...
+
+    async def list_announcements(
+        self,
+        security: SecurityIndex,
+        param: ListAnnouncementsParam,
+    ) -> AnnouncementListDetail:
+        """在 `as_of` 时间锁下查询单个上市市场已公开披露（`published_at <= as_of`）的其他法定公告列表。
+
+        结果按 `(published_at, published_datetime, announcement_id)` 倒序排列；
+        对命中条目中 `local_pdf` 非空的公告执行受控路径与 `%PDF` 文件头校验并输出相对工作区路径，
+        对仅存 JSON 元数据的条目直接返回 `local_pdf_path=None` 与完整官方直链 `source_urls`。
+
+        :param security: 目标上市证券身份索引（按上市市场隔离查询）。
+        :param param: 含必填 `as_of` 时间锁及可选起止、分类、关键词与原件筛选条件的查询参数。
+        :returns: 法定公告列表详情；目录尚未落盘或无匹配公告时 `announcements` 为空列表。
+        :raises SecurityNotFoundError: 目标证券未在场景公司总表中登记。
+        :raises ScenarioDataIntegrityError: 索引损坏、锚点错位、ID 重复或非空 `local_pdf` 缺失/损坏。
         """
         ...

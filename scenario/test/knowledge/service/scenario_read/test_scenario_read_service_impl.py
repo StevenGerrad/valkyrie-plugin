@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from scenario.common.enums import (
+    AnnouncementCategory,
     BarPeriod,
     CorporateActionType,
     Currency,
@@ -26,12 +27,17 @@ from scenario.common.index import (
 )
 from scenario.knowledge.service.scenario_read.dto.scenario_read_service_dto import (
     GetMarketPricesParam,
+    ListAnnouncementsParam,
     ListCorporateActionsParam,
     ListFinancialReportsParam,
     ResolveCompanyParam,
 )
 from scenario.knowledge.service.scenario_read.impl.scenario_read_service_impl import (
     ScenarioReadServiceImpl,
+)
+from scenario.schema.entity.announcement_entity import (
+    AnnouncementCatalogEntity,
+    AnnouncementEntity,
 )
 from scenario.schema.entity.company_entity import CompanyEntity, SecurityEntity
 from scenario.schema.entity.corporate_action_entity import (
@@ -188,6 +194,49 @@ class _InMemoryRepos:
                 ),
             ),
         }
+        self.ann_catalog_by_sec: dict[SecurityCoord, AnnouncementCatalogEntity] = {
+            self.vk_a.coord: AnnouncementCatalogEntity(
+                company_id=3,
+                coord=self.vk_a.coord,
+                canonical_name="万科A",
+                updated_at=now_utc,
+                announcements=(
+                    AnnouncementEntity(
+                        announcement_id="ann_future",
+                        published_at=date(2022, 4, 29),
+                        published_datetime="2022-04-29 00:00",
+                        category=AnnouncementCategory.SHARE_REPURCHASE,
+                        title="关于首次回购公司A股股份的公告",
+                        exchange_tags=(),
+                        source="cninfo",
+                        source_urls=("https://example.com/future.pdf",),
+                        local_pdf="2022-04-29/ann_future_share_repurchase.pdf",
+                    ),
+                    AnnouncementEntity(
+                        announcement_id="ann_core",
+                        published_at=date(2021, 5, 10),
+                        published_datetime="2021-05-10 00:00",
+                        category=AnnouncementCategory.SHAREHOLDER_CHANGE,
+                        title="关于重要股东增持计划的公告",
+                        exchange_tags=(),
+                        source="cninfo",
+                        source_urls=("https://example.com/core.pdf",),
+                        local_pdf="2021-05-10/ann_core_shareholder_change.pdf",
+                    ),
+                    AnnouncementEntity(
+                        announcement_id="ann_debt",
+                        published_at=date(2021, 3, 1),
+                        published_datetime="2021-03-01 00:00",
+                        category=AnnouncementCategory.DEBT_FINANCING,
+                        title="2021年公司债券募集说明书",
+                        exchange_tags=(),
+                        source="cninfo",
+                        source_urls=("https://example.com/debt.pdf",),
+                        local_pdf=None,
+                    ),
+                ),
+            ),
+        }
 
     def get_company(self, company: CompanyIndex) -> CompanyEntity | None:
         """按公司 ID 查找内存测试公司。
@@ -292,6 +341,45 @@ class _InMemoryRepos:
             / local_pdf
         )
 
+    def get_announcement_catalog(
+        self,
+        company: ResolvedCompanyIndex,
+        security: SecurityIndex,
+    ) -> AnnouncementCatalogEntity | None:
+        """返回内存测试法定公告目录集合。
+
+        :param company: 已解析公司索引。
+        :param security: 证券索引。
+        :returns: 法定公告目录或 None。
+        """
+        _ = company
+        return self.ann_catalog_by_sec.get(security.get_security_coord())
+
+    def resolve_announcement_pdf_path(
+        self,
+        company: ResolvedCompanyIndex,
+        security: SecurityIndex,
+        local_pdf: str,
+    ) -> Path:
+        """构造工作区内的测试公告 PDF 绝对路径。
+
+        :param company: 已解析公司索引。
+        :param security: 证券索引。
+        :param local_pdf: 相对 `announcements/` 的路径。
+        :returns: 绝对路径。
+        """
+        return (
+            self._root
+            / "data"
+            / "scenario"
+            / "companies"
+            / company.get_company_dir_name()
+            / "markets"
+            / security.get_security_coord().get_security_id()
+            / "announcements"
+            / local_pdf
+        )
+
 
 class TestScenarioReadServiceImpl(unittest.IsolatedAsyncioTestCase):
     """覆盖 ScenarioReadServiceImpl 的全部核心方法与防漂移边界。"""
@@ -300,7 +388,7 @@ class TestScenarioReadServiceImpl(unittest.IsolatedAsyncioTestCase):
         """验证纯代码、去前导零代码、别名与全称检索优先级及公司详情读回。"""
         with tempfile.TemporaryDirectory() as tmp:
             repos = _InMemoryRepos(Path(tmp))
-            service = ScenarioReadServiceImpl(repos, repos, repos, workspace_root=Path(tmp))
+            service = ScenarioReadServiceImpl(repos, repos, repos, repos, workspace_root=Path(tmp))
 
             self.assertEqual(len(await service.list_companies()), 2)
             # 港股去前导零代码 "700" 应精准命中腾讯控股
@@ -320,7 +408,7 @@ class TestScenarioReadServiceImpl(unittest.IsolatedAsyncioTestCase):
         """验证传入 `start_date` 切片查询后复权时仍完整保留早期拆股基准，不发生基准漂移。"""
         with tempfile.TemporaryDirectory() as tmp:
             repos = _InMemoryRepos(Path(tmp))
-            service = ScenarioReadServiceImpl(repos, repos, repos, workspace_root=Path(tmp))
+            service = ScenarioReadServiceImpl(repos, repos, repos, repos, workspace_root=Path(tmp))
 
             # 仅请求 2021-01-01 之后，但 2014-05-15 的 1 拆 5 仍必须作用于 2021-06-10 的后复权价（600.5 * 5 = 3002.5）
             sliced = await service.get_market_prices(
@@ -354,7 +442,7 @@ class TestScenarioReadServiceImpl(unittest.IsolatedAsyncioTestCase):
         """验证除权事件与财报原件均受 `as_of` 时间锁保护，且返回工作区相对 PDF 路径。"""
         with tempfile.TemporaryDirectory() as tmp:
             repos = _InMemoryRepos(Path(tmp))
-            service = ScenarioReadServiceImpl(repos, repos, repos, workspace_root=Path(tmp))
+            service = ScenarioReadServiceImpl(repos, repos, repos, repos, workspace_root=Path(tmp))
 
             actions = await service.list_corporate_actions(
                 repos.tc_h.coord,
@@ -379,6 +467,25 @@ class TestScenarioReadServiceImpl(unittest.IsolatedAsyncioTestCase):
                     SecurityCoord(Exchange.SSE, "999999"),
                     GetMarketPricesParam(as_of=date(2021, 6, 10)),
                 )
+
+            # 验证法定公告时间锁、双形态（含 PDF 与仅 JSON 元数据）及过滤条件
+            anns_all = await service.list_announcements(
+                repos.vk_a.coord,
+                ListAnnouncementsParam(as_of=date(2021, 6, 10)),
+            )
+            self.assertEqual([a.announcement_id for a in anns_all.announcements], ["ann_core", "ann_debt"])
+            self.assertIsNotNone(anns_all.announcements[0].local_pdf_path)
+            self.assertIsNone(anns_all.announcements[1].local_pdf_path)
+
+            anns_pdf_only = await service.list_announcements(
+                repos.vk_a.coord,
+                ListAnnouncementsParam(
+                    as_of=date(2021, 6, 10),
+                    only_with_local_pdf=True,
+                    keyword="增持",
+                ),
+            )
+            self.assertEqual([a.announcement_id for a in anns_pdf_only.announcements], ["ann_core"])
 
 
 if __name__ == "__main__":

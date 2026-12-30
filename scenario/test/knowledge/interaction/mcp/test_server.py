@@ -9,6 +9,7 @@ import unittest
 from mcp.server.mcpserver.exceptions import ToolError
 
 from scenario.common.enums import (
+    AnnouncementCategory,
     BarPeriod,
     CorporateActionType,
     Currency,
@@ -20,6 +21,8 @@ from scenario.common.errors import SecurityNotFoundError
 from scenario.common.index import CompanyIndex, SecurityCoord, SecurityIndex
 from scenario.knowledge.interaction.mcp.server import create_server
 from scenario.knowledge.service.scenario_read.dto.scenario_read_service_dto import (
+    AnnouncementInfo,
+    AnnouncementListDetail,
     CompanyDetail,
     CompanyInfo,
     CorporateActionInfo,
@@ -27,6 +30,7 @@ from scenario.knowledge.service.scenario_read.dto.scenario_read_service_dto impo
     FinancialReportInfo,
     FinancialReportListDetail,
     GetMarketPricesParam,
+    ListAnnouncementsParam,
     ListCorporateActionsParam,
     ListFinancialReportsParam,
     MarketPriceSeriesDetail,
@@ -192,12 +196,45 @@ class _FakeScenarioReadService:
             ],
         )
 
+    async def list_announcements(
+        self,
+        security: SecurityIndex,
+        param: ListAnnouncementsParam,
+    ) -> AnnouncementListDetail:
+        """记录法定公告查询参数并返回单条测试公告。
+
+        :param security: 证券索引。
+        :param param: 法定公告查询参数。
+        :returns: 单条测试法定公告详情。
+        """
+        coord = security.get_security_coord()
+        self.calls.append(("list_announcements", (coord, param)))
+        return AnnouncementListDetail(
+            company_id=1,
+            security_id=coord.get_security_id(),
+            canonical_name="长江电力",
+            as_of=param.as_of,
+            announcements=[
+                AnnouncementInfo(
+                    announcement_id="ann_001",
+                    published_at=date(2021, 4, 10),
+                    published_datetime="2021-04-10 00:00",
+                    category=AnnouncementCategory.OPERATING_UPDATE,
+                    title="2021年第一季度发电量完成情况公告",
+                    exchange_tags=[],
+                    source="cninfo",
+                    source_urls=["https://example.com/ann_001.pdf"],
+                    local_pdf_path="data/scenario/companies/0001_chang_jiang_dian_li/markets/SSE.600900/announcements/2021-04-10/ann_001_operating_update.pdf",
+                ),
+            ],
+        )
+
 
 class TestScenarioMcpServer(unittest.IsolatedAsyncioTestCase):
     """验证 MCP 工具清单、参数默认策略与领域异常转换。"""
 
     async def test_all_tools_dispatch_and_error_translation(self) -> None:
-        """验证 5 个只读工具注册完整、参数正确透传且非法输入转为 ToolError。"""
+        """验证 6 个只读工具注册完整、参数正确透传且非法输入转为 ToolError。"""
         fake_service = _FakeScenarioReadService()
         server = create_server(fake_service)
 
@@ -210,6 +247,7 @@ class TestScenarioMcpServer(unittest.IsolatedAsyncioTestCase):
                 "get_market_prices",
                 "list_corporate_actions",
                 "list_financial_reports",
+                "list_announcements",
             },
         )
 
@@ -257,6 +295,22 @@ class TestScenarioMcpServer(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(reports.is_error)
         self.assertEqual(reports.structured_content["reports"][0]["report_type"], "Q1")
+
+        announcements = await server.call_tool(
+            "list_announcements",
+            {
+                "security_id": "SSE.600900",
+                "as_of": "2021-06-10",
+                "categories": ["operating_update"],
+                "keyword": "发电量",
+                "only_with_local_pdf": True,
+            },
+        )
+        self.assertFalse(announcements.is_error)
+        self.assertEqual(
+            announcements.structured_content["announcements"][0]["category"],
+            "operating_update",
+        )
 
         # 验证格式非法、日期倒挂及领域未命中均被统一转换为 ToolError
         for bad_args in (

@@ -16,6 +16,7 @@ from pydantic import Field
 
 from core import configure_logging, log_run
 from scenario.common.enums import (
+    AnnouncementCategory,
     BarPeriod,
     CorporateActionType,
     PriceAdjustmentMode,
@@ -24,10 +25,12 @@ from scenario.common.enums import (
 from scenario.common.errors import ScenarioError
 from scenario.common.index import SecurityCoord
 from scenario.knowledge.service.scenario_read.dto.scenario_read_service_dto import (
+    AnnouncementListDetail,
     CompanyInfo,
     CorporateActionListDetail,
     FinancialReportListDetail,
     GetMarketPricesParam,
+    ListAnnouncementsParam,
     ListCorporateActionsParam,
     ListFinancialReportsParam,
     MarketPriceSeriesDetail,
@@ -44,6 +47,8 @@ type SecurityIdText = Annotated[str, Field(min_length=3, max_length=48)]
 type ResolveLimit = Annotated[int, Field(strict=True, ge=1, le=20)]
 type PriceLimit = Annotated[int, Field(strict=True, ge=1, le=1000)]
 type ReportLimit = Annotated[int, Field(strict=True, ge=1, le=50)]
+type AnnouncementLimit = Annotated[int, Field(strict=True, ge=1, le=100)]
+type KeywordText = Annotated[str, Field(min_length=1, max_length=64)]
 
 
 @contextmanager
@@ -238,6 +243,60 @@ def create_server(service: ScenarioReadService) -> MCPServer:
             )
             return result
 
+    @server.tool(
+        description=(
+            "在强制 as_of 时间锁下查询单个上市市场已公开披露（published_at <= as_of）的"
+            "非定期财报类交易所强制法定公告（如股份回购与注销、业绩预告、并购重组、大股东增减持、"
+            "股权再融资、监管问询、经营简报等）。结果按发布时间倒序返回，支持按时间起点、分类、"
+            "关键词过滤；10 类核心权益公告附带本地原件 local_pdf_path，普通债与杂项仅含元数据与官方 source_urls。"
+        ),
+    )
+    async def list_announcements(
+        security_id: SecurityIdText,
+        as_of: date,
+        start_date: date | None = None,
+        categories: list[AnnouncementCategory] | None = None,
+        keyword: KeywordText | None = None,
+        only_with_local_pdf: bool = False,
+        limit: AnnouncementLimit = 20,
+    ) -> AnnouncementListDetail:
+        """在时间锁下查询单个上市市场的其他法定公告目录。
+
+        :param security_id: 标准证券标识（按上市市场隔离查询，如 `SZSE.000002`、`HKEX.00700`）。
+        :param as_of: 必填时间锁截止日（`YYYY-MM-DD`，含当天）。
+        :param start_date: 可选起始发布日期（`YYYY-MM-DD`，含当天），为空时不限起点。
+        :param categories: 可选 10+2 公告分类白名单（如 `["share_repurchase", "ma_restructuring"]`）。
+        :param keyword: 可选标题或交易所标签子串过滤词。
+        :param only_with_local_pdf: 为 True 时仅返回本地已落盘 PDF 原件的核心公告。
+        :param limit: 最大返回条数（1 至 100，默认 20）。
+        :returns: 按发布时间倒序排列的已公开法定公告列表详情。
+        """
+        with log_run(), _scenario_tool_errors():
+            logger.info(
+                "MCP list_announcements security_id=%s as_of=%s start_date=%s only_pdf=%s limit=%d",
+                security_id,
+                as_of,
+                start_date,
+                only_with_local_pdf,
+                limit,
+            )
+            coord = SecurityCoord.parse(security_id)
+            param = ListAnnouncementsParam(
+                as_of=as_of,
+                start_date=start_date,
+                categories=categories,
+                keyword=keyword,
+                only_with_local_pdf=only_with_local_pdf,
+                limit=limit,
+            )
+            result = await service.list_announcements(coord, param)
+            logger.info(
+                "MCP list_announcements 完成 security_id=%s announcements=%d",
+                result.security_id,
+                len(result.announcements),
+            )
+            return result
+
     return server
 
 
@@ -245,6 +304,9 @@ def main() -> None:
     """解析命令行工作区路径，装配场景仓储与只读服务并通过 stdio 启动场景知识 MCP 服务。"""
     from scenario.knowledge.service.scenario_read.impl.scenario_read_service_impl import (
         ScenarioReadServiceImpl,
+    )
+    from scenario.knowledge.storage.impl.local_file.announcement_repository_impl import (
+        LocalAnnouncementRepository,
     )
     from scenario.knowledge.storage.impl.local_file.company_repository_impl import (
         LocalCompanyRepository,
@@ -270,10 +332,12 @@ def main() -> None:
     company_repo = LocalCompanyRepository(scenario_root)
     market_repo = LocalMarketDataRepository(scenario_root)
     report_repo = LocalFinancialReportRepository(scenario_root)
+    announcement_repo = LocalAnnouncementRepository(scenario_root)
     service = ScenarioReadServiceImpl(
         company_repo,
         market_repo,
         report_repo,
+        announcement_repo,
         workspace_root=workspace,
     )
 
