@@ -1,0 +1,101 @@
+"""定义面向只读 MCP 与数据集背景导出的场景客观知识异步查询服务接口。"""
+
+from typing import Protocol
+
+from scenario.common.index import CompanyIndex, SecurityIndex
+from scenario.knowledge.service.scenario_read.dto.scenario_read_service_dto import (
+    CompanyDetail,
+    CompanyInfo,
+    CorporateActionListDetail,
+    FinancialReportListDetail,
+    GetMarketPricesParam,
+    ListCorporateActionsParam,
+    ListFinancialReportsParam,
+    MarketPriceSeriesDetail,
+    ResolveCompanyParam,
+)
+
+
+class ScenarioReadService(Protocol):
+    """在强制 `as_of` 时间锁约束下交付已登记公司、历史行情、标准除权事件与交易所一手财报原件目录。"""
+
+    async def resolve_company(self, param: ResolveCompanyParam) -> list[CompanyInfo]:
+        """按公司中文简称、别名、发行人全称、纯证券代码或标准证券标识检索已登记公司。
+
+        返回列表按匹配优先级排序（精确证券标识/代码 > 精确名称/别名 > 子串匹配）。
+
+        :param param: 检索关键词与返回上限参数。
+        :returns: 匹配的公司精简信息列表；无命中或总表为空时返回空列表。
+        :raises ScenarioDataIntegrityError: 底层公司总表文件损坏。
+        """
+        ...
+
+    async def get_company(self, company: CompanyIndex) -> CompanyDetail | None:
+        """按公司整数索引查询完整登记详情及旗下全部上市证券列表。
+
+        :param company: 公司身份索引。
+        :returns: 公司完整登记详情；目标公司尚未登记时返回 None。
+        :raises ScenarioDataIntegrityError: 底层公司总表文件损坏。
+        """
+        ...
+
+    async def list_companies(self) -> list[CompanyInfo]:
+        """按 `company_id` 升序查询工作区内全部已登记公司精简列表。
+
+        :returns: 已登记公司列表；总表尚未创建或无记录时返回空列表。
+        :raises ScenarioDataIntegrityError: 底层公司总表文件损坏。
+        """
+        ...
+
+    async def get_market_prices(
+        self,
+        security: SecurityIndex,
+        param: GetMarketPricesParam,
+    ) -> MarketPriceSeriesDetail:
+        """在 `as_of` 时间锁下查询单只上市证券的历史行情序列。
+
+        支持纯不复权（`none`）、以 `as_of` 为锚点的零泄露定点等比前复权（`forward_as_of`）与等比后复权（`backward`），
+        并支持在内存中将日线实时聚合为自然周线或自然月线。
+
+        :param security: 目标上市证券身份索引。
+        :param param: 含必填 `as_of` 时间锁、可选起止与复权/周期设置的查询参数。
+        :returns: 行情序列查询详情；该证券在目标区间无可见行情时 `bars` 为空列表。
+        :raises SecurityNotFoundError: 目标证券未在场景公司总表中登记。
+        :raises InvalidTimeWindowError: 日期范围非法或除权复权基准价格异常。
+        :raises ScenarioDataIntegrityError: 底层日线或除权文件损坏、日期乱序或锚点不一致。
+        """
+        ...
+
+    async def list_corporate_actions(
+        self,
+        security: SecurityIndex,
+        param: ListCorporateActionsParam,
+    ) -> CorporateActionListDetail:
+        """在 `as_of` 时间锁下查询单只上市证券已除权生效（`ex_date <= as_of`）的 ISO 20022 除权除息事件列表。
+
+        :param security: 目标上市证券身份索引。
+        :param param: 含必填 `as_of` 时间锁及可选起始日期与事件类型白名单的查询参数。
+        :returns: 除权除息事件详情；无已生效事件或事件文件尚未落盘时 `events` 为空列表。
+        :raises SecurityNotFoundError: 目标证券未在场景公司总表中登记。
+        :raises InvalidTimeWindowError: 日期范围非法。
+        :raises ScenarioDataIntegrityError: 底层除权文件损坏、锚点错位或字段非法。
+        """
+        ...
+
+    async def list_financial_reports(
+        self,
+        security: SecurityIndex,
+        param: ListFinancialReportsParam,
+    ) -> FinancialReportListDetail:
+        """在 `as_of` 时间锁下查询单个上市市场已公开披露（`published_at <= as_of`）的交易所官方财报原件目录。
+
+        结果按 `(published_at, period_end)` 倒序排列；设 `param.latest_only=True` 时仅返回截至 `as_of`
+        最近发布的一份符合条件财报，并对返回条目的本地原件 PDF 执行受控路径与 `%PDF` 文件头校验。
+
+        :param security: 目标上市证券身份索引（按上市市场隔离查询，避免 A+H 会计准则混排）。
+        :param param: 含必填 `as_of` 时间锁、`latest_only` 标志及可选类型白名单的查询参数。
+        :returns: 官方财报原件目录详情；无已公开财报或索引尚未落盘时 `reports` 为空列表。
+        :raises SecurityNotFoundError: 目标证券未在场景公司总表中登记。
+        :raises ScenarioDataIntegrityError: 索引文件损坏、锚点错位、因果时间锁违规或本地原件 PDF 缺失/损坏。
+        """
+        ...

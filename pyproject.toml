@@ -33,10 +33,11 @@ llm = ["httpx==0.28.1", "openai==2.38.0"]
 [project.scripts]
 valkyrie-mcp = "ingestion.interaction.mcp.server:main"
 valkyrie-training-mcp = "agent.training.interaction.mcp.server:main"
+valkyrie-scenario-mcp = "scenario.knowledge.interaction.mcp.server:main"
 
 [tool.setuptools.packages.find]
-include = ["agent", "agent.*", "core", "core.*", "ingestion", "ingestion.*", "integration", "integration.*"]
-exclude = ["agent.docs*", "agent.test*", "ingestion.docs*", "ingestion.skill*", "ingestion.test*", "integration.test*"]
+include = ["agent", "agent.*", "core", "core.*", "ingestion", "ingestion.*", "integration", "integration.*", "scenario", "scenario.*"]
+exclude = ["agent.docs*", "agent.test*", "ingestion.docs*", "ingestion.skill*", "ingestion.test*", "integration.test*", "scenario.docs*", "scenario.skill*", "scenario.test*"]
 
 [tool.setuptools.package-data]
 core = ["config.toml"]
