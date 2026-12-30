@@ -15,18 +15,22 @@ data/scenario/
         └── markets/
             └── <EXCHANGE>.<CODE>/                # 交易所标准枚举 + 保留前导零的证券代码（如 SSE.600900、HKEX.02202）
                 ├── daily_bars.jsonl              # 不复权日线股价（1D）
-                ├── corporate_actions.json        # 对齐 ISO 20022 的标准除权除息事件
-                └── financial_reports/            # 该上市市场的交易所一手官方财报原件
-                    ├── index.json                # 全局财报发布索引（按 published_at 倒序，便于快速时间锁筛选）
-                    ├── 2021-08-31/               # 以官方发布日期命名的文件夹（市场得知时间）
-                    │   └── 2021-06-30_HY.pdf     # <period_end>_<report_type>.pdf
-                    └── 2022-04-30/               # 同日发布多份财报（如年报 + 一季报）天然防重名
-                        ├── 2021-12-31_FY.pdf
-                        └── 2022-03-31_Q1.pdf
+                ├── corporate_actions.json        # 对齐 ISO 20022 的标准除权除息事件（纯复权专用）
+                ├── financial_reports/            # 该上市市场的交易所一手官方定期财报原件
+                │   ├── index.json                # 全局财报发布索引（按 published_at 倒序，便于快速时间锁筛选）
+                │   ├── 2021-08-31/               # 以官方发布日期命名的文件夹（市场得知时间）
+                │   │   └── 2021-06-30_HY.pdf     # <period_end>_<report_type>.pdf
+                │   └── 2022-04-30/               # 同日发布多份财报（如年报 + 一季报）天然防重名
+                │       ├── 2021-12-31_FY.pdf
+                │       └── 2022-03-31_Q1.pdf
+                └── announcements/                # [Phase 1B] 非定期财报、非纯机械复权的交易所强制法定公告
+                    ├── index.json                # 法定公告全局发布索引（按 published_at 倒序）
+                    └── 2022-07-01/               # 按官方发布日期分文件夹
+                        └── 1213904567_share_repurchase.pdf  # <announcement_id>_<category>.pdf
 ```
 
 ### 核心组织约定
-1. **按公司内聚、按市场隔离**：一家公司（如万科 A+H）的所有客观数据集中在同一个 `companies/<0001_slug>/` 目录下；其在不同交易所上市的股价、除权事件以及**不同会计准则/发布节奏的财报原件**，统一在 `markets/<EXCHANGE>.<CODE>/` 下物理隔离，形成完全对称的三件套（未来 Phase 1B 的法定公告作为同级第四件套 `announcements/` 接入）。
+1. **按公司内聚、按市场隔离**：一家公司（如万科 A+H）的所有客观数据集中在同一个 `companies/<0001_slug>/` 目录下；其在不同交易所上市的股价、除权事件、定期财报原件以及非财报类法定公告，统一在 `markets/<EXCHANGE>.<CODE>/` 下物理隔离，形成完全对称的四件套（`daily_bars.jsonl` / `corporate_actions.json` / `financial_reports/` / `announcements/`）。
 2. **公司目录名 `dir_name` 规则**：
    - 格式为 `<4位零填充编号>_<slug>`，例如 `0001_chang_jiang_dian_li`、`0003_wan_ke_a`、`0004_teng_xun_kong_gu`；
    - 中国公司使用小写下划线拼音；海外英文公司（二期美股等）直接使用小写下划线英文原名（如 `0005_apple`）；
@@ -163,11 +167,56 @@ data/scenario/
 
 > **Phase 1A 策略声明**：初期仅存交易所一手原件 PDF 与上述官方目录，**不生成 `summary.json`**，不录用私营门户二次加工的财务指标，也不用 Agent 做前置财报总结。
 
+### 2.5 交易所一手官方其他法定公告：`markets/<EXCHANGE>.<CODE>/announcements/`
+
+用于存放**非定期财报、非纯机械除权**的交易所强制法定公告（如股份回购与注销、业绩预告/快报、并购重组/重整、重要股东增减持、再融资、监管问询、控制权与高管变更、高频经营简报、股权激励、分红规划原件等），与 `corporate_actions.json`（纯复权数值）及 `financial_reports/`（定期财报原件）严格物理分离、**绝不重复归档定期财报正文**。
+
+- **原件下载原则**：凡公司直接发布的官方公告原件（PDF）必须直接下载落盘至 `<YYYY-MM-DD>/<announcement_id>_<category>.pdf`（以交易所官方唯一编号防同日多公告重名）；仅当公告本身不存在原件文件、只是一条纯文本/JSON 消息时，`local_pdf` 置为 `null`。
+- **全局索引 `index.json`**：按 `(published_at, published_datetime, announcement_id)` **严格倒序排列**。
+
+```json
+{
+  "schema_version": 1,
+  "company_id": 3,
+  "security_id": "SZSE.000002",
+  "canonical_name": "万科A",
+  "updated_at": "2026-12-30T14:45:00+00:00",
+  "announcements": [
+    {
+      "announcement_id": "1213904567",
+      "published_at": "2022-07-01",
+      "published_datetime": "2022-07-01 00:00",
+      "category": "share_repurchase",
+      "title": "关于公司A股股份回购结果暨股份变动情况的公告",
+      "exchange_tags": ["股权变动"],
+      "source": "cninfo",
+      "source_urls": [
+        "https://static.cninfo.com.cn/finalpage/2022-07-01/1213904567.PDF"
+      ],
+      "local_pdf": "2022-07-01/1213904567_share_repurchase.pdf"
+    }
+  ]
+}
+```
+
+| 字段 | 类型 | 必填 | 规范说明 |
+| --- | --- | :---: | --- |
+| `announcement_id` | `str` | 是 | 交易所官方唯一公告编号（巨潮 `announcementId` / 披露易 `NEWS_ID` / SEC `accn`），同一市场内唯一去重主键。 |
+| `published_at` | `str` | 是 | 交易所官方发布日期 `YYYY-MM-DD`（时间锁筛选主字段）。 |
+| `published_datetime` | `str \| None` | 否 | 交易所精确到分钟的发布时间（`YYYY-MM-DD HH:MM`，交易所当地时区）。 |
+| `category` | `str` | 是 | 跨市场统一的 10+1 类厂商无关枚举：`share_repurchase`（股份回购与注销）、`earnings_guidance`（业绩预告/快报/盈喜盈警）、`shareholder_change`（重要股东与高管增减持/举牌）、`ma_restructuring`（并购重组/破产重整/重大交易）、`refinancing_equity`（再融资/定增/可转债/解禁/股本变动）、`regulatory_risk`（监管问询/立案处罚/诉讼/风险警示）、`governance_control`（控制权与核心管理层变更/股权质押）、`operating_update`（高频经营简报与重大合同）、`equity_incentive`（股权激励与员工持股）、`dividend_notice`（分红规划与权益分派实施公告原件）、`other`（其他实质法定临时公告）。 |
+| `title` | `str` | 是 | 交易所官方原文标题。 |
+| `exchange_tags` | `list[str]` | 是 | 原样保留的交易所官方分类标签列表（可为空列表），便于审计与无损重分类。 |
+| `source` | `str` | 是 | 官方披露平台标识（`cninfo` / `hkexnews` / `sec_edgar`）。 |
+| `source_urls` | `list[str]` | 是 | 一手官方原件 URL 列表（支持记录多个来源/镜像直链，至少 1 条）。 |
+| `local_pdf` | `str \| None` | 否 | 相对当前 `announcements/` 目录的本地原件 PDF 路径（`<YYYY-MM-DD>/<announcement_id>_<category>.pdf`）；仅当该公告本身无原件文件时为 `null`。 |
+
 ## 3. 通用落盘强制验收清单
 
-任意外部数据源拉取并写入 `data/scenario/` 后，必须全部通过以下 5 项校验：
+任意外部数据源拉取并写入 `data/scenario/` 后，必须全部通过以下 6 项校验：
 1. **数值精度**：所有价格、金额、股本、比例均为规范十进制字符串（无科学计数法、无 `NaN`/`Infinity`）。
 2. **单位统一**：日线 `volume` 统一为“股”；除权金额与送转比例统一为“每 1 股”。
-3. **日期序与唯一性**：`daily_bars.jsonl` 的 `trade_date` 严格递增无重复；`financial_reports/index.json` 按 `published_at` 倒序。
+3. **日期序与唯一性**：`daily_bars.jsonl` 的 `trade_date` 严格递增无重复；`financial_reports/index.json` 按 `published_at` 倒序；`announcements/index.json` 的 `announcement_id` 唯一且按 `(published_at, published_datetime, announcement_id)` 倒序。
 4. **因果时间锁校验**：每条财报严格满足 `published_at >= period_end`。
-5. **原件完整性校验**：`index.json` 引用的每个 `local_pdf` 必须物理存在、大小 `>= 1 KB` 且前 4 字节为 `%PDF`。
+5. **原件完整性校验**：`financial_reports/index.json` 引用的每个 `local_pdf` 与 `announcements/index.json` 中每个非空 `local_pdf` 必须物理存在、大小 `>= 1 KB` 且前 4 字节为 `%PDF`。
+6. **跨目录去重校验**：`announcements/index.json` 中不得重复收入已归档在 `financial_reports/index.json` 的定期财报原件。

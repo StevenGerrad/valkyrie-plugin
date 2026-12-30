@@ -26,7 +26,8 @@ description: 按需采集或核验证券投资场景的客观背景资料，涵�
 | 确认不复权/复权算法原则、时间锁口径、权威性分级与分期边界 | [核心数据原则与标准](references/principles-and-standards.md) |
 | 拉取 A/港/美股不复权日线股价（1D）、处理单位换算与本地定点复权 | [股价日线拉取手册](references/market-prices.md) |
 | 拉取除权除息事件（分红/送转/拆合股/配股/实物分派）并映射至 ISO 20022 标准 | [除权除息事件标准与映射](references/corporate-actions.md) |
-| 直连交易所拉取财报原件 PDF 与法定公告（巨潮、披露易、SEC EDGAR） | [财报原件与法定公告手册](references/financial-reports-and-filings.md) |
+| 直连交易所拉取定期财报原件 PDF（巨潮、披露易、SEC EDGAR） | [定期财报原件拉取手册](references/financial-reports-and-filings.md) |
+| 直连交易所拉取非财报、非纯复权的其他强制法定公告与原件 PDF（回购注销、重整、增减持、业绩预告等） | [其他法定公告拉取手册](references/statutory-announcements.md) |
 | 拉取大盘指数、一手宏观政策、利率汇率，以及二期期货大宗商品 | [宏观、利率汇率与大宗商品手册](references/macro-rates-fx-and-commodities.md) |
 | 速查全部免费/申 Key/付费补盲接口状态、申请路径与避坑清单 | [数据源总账与补盲指南](references/api-catalog-and-fallback.md) |
 
@@ -44,7 +45,7 @@ description: 按需采集或核验证券投资场景的客观背景资料，涵�
    - 支持断点复用：已落盘且通过校验的 `daily_bars.jsonl`、`corporate_actions.json` 与 PDF 原件直接复用，不重复下载。
 4. **标准化映射与强制验收**
    - 按[本地存储格式与领域契约](references/storage-schema.md)完成字段映射、单位统一（成交量统一“股”、除权统一“每 1 股”）与十进制字符串序列化。
-   - 必须全部通过 5 项验收：十进制精度、单位统一、日线严格升序去重、财报因果校验（`published_at >= period_end`）及 PDF 文件头（`%PDF`）非空校验。
+   - 必须全部通过 6 项验收：十进制精度、单位统一、日线严格升序去重、财报因果校验（`published_at >= period_end`）、原件 PDF 文件头（`%PDF`）非空校验，以及法定公告 `announcement_id` 唯一倒序且与 `financial_reports/` 无重复。
 5. **正式落盘与汇报**
    - 按[本地存储格式与领域契约](references/storage-schema.md)写入 `data/scenario/companies.json` 及 `data/scenario/companies/<dir_name>/markets/<EXCHANGE>.<CODE>/` 下对应文件。
    - 交付时汇总：覆盖公司与证券、日线条数与起止日期、除权事件数、PDF 数量与体积、实际使用的数据源（含触发降级情况），以及需人工复核的异常项。
