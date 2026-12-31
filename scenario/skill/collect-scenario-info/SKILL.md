@@ -39,7 +39,7 @@ description: 按需采集或核验证券投资场景的客观背景资料，涵�
 | 脚本 | 职责 | 典型用法 |
 | --- | --- | --- |
 | [register_companies.py](scripts/register_companies.py) | 扫描数据集缺口、解析巨潮（含退市股兜底）与港交所官方 ID、去重并过滤 B 股、原子更新 `companies.json` 并输出分片清单 | `.venv/Scripts/python.exe scenario/skill/collect-scenario-info/scripts/register_companies.py --slug shi_shi_jiu_cai --max-step 20 --dry-run` |
-| [fetch_scenario_worker.py](scripts/fetch_scenario_worker.py) | 分片拉取纯不复权日线（东财单次快探自动降级腾讯/Yahoo）、ISO 20022 除权、财报原件 PDF 与 10+2 法定公告（15 MB 上限），支持断点续传与正式仓储读回验收 | `.venv/Scripts/python.exe scenario/skill/collect-scenario-info/scripts/fetch_scenario_worker.py --shards-file .tmp/<batch>/shards.json --shard 1 --reports-dir .tmp/<batch>/reports` |
+| [fetch_scenario_worker.py](scripts/fetch_scenario_worker.py) | 支持 `--workers 3` 本地多线程（0 子代理）拉取纯不复权日线（东财快探自动降级腾讯/新浪/Yahoo）、ISO 20022 除权、财报原件 PDF 与 10+2 法定公告（15 MB 上限），支持断点续传与正式仓储读回验收 | `.venv/Scripts/python.exe scenario/skill/collect-scenario-info/scripts/fetch_scenario_worker.py --company-ids 66,67,68 --workers 3 --reports-dir .tmp/<batch>/reports` |
 | [verify_scenario_store.py](scripts/verify_scenario_store.py) | 通过正式 `ScenarioReadServiceImpl` 对 `data/scenario/` 全库做服务层读回冒烟校验并统计磁盘占用（剔除/包含财报 PDF） | `.venv/Scripts/python.exe scenario/skill/collect-scenario-info/scripts/verify_scenario_store.py` |
 
 ## 通用拉取与验收流程（5 步 SOP）

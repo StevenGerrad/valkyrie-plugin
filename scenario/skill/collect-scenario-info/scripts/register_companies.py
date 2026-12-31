@@ -26,21 +26,38 @@ def _utc_now() -> str:
 
 
 def _normalize_market(raw_market: str, code: str) -> tuple[str, str] | None:
-    """将核验表市场中文名规范为 (Exchange, Currency)；跳过 B 股与暂不支持的海外市场。"""
+    """将核验表市场名规范为 (Exchange, Currency)；兼容全称/英文简写与“A股”按代码前缀归位，跳过 B 股与美股。"""
     m = raw_market.strip()
-    if any(k in m for k in ("上交所", "沪")):
-        if code.startswith("900"):
-            return None  # 沪 B 股，跳过
-        return "SSE", "CNY"
-    if any(k in m for k in ("深交所", "深")):
-        if code.startswith("200"):
-            return None  # 深 B 股，跳过
-        return "SZSE", "CNY"
-    if "北交所" in m:
+    m_up = m.upper()
+    if any(k in m for k in ("上交所", "上海证券交易所", "沪")) or m_up == "SSE":
+        return None if code.startswith("900") else ("SSE", "CNY")
+    if any(k in m for k in ("深交所", "深圳证券交易所", "深")) or m_up == "SZSE":
+        return None if code.startswith("200") else ("SZSE", "CNY")
+    if any(k in m for k in ("北交所", "北京证券交易所")) or m_up == "BSE":
         return "BSE", "CNY"
-    if "港" in m or "HK" in m.upper():
+    if "港" in m or "HK" in m_up:
         return "HKEX", "HKD"
+    if m in ("A股", "A") or "沪深" in m:
+        if code.startswith(("6",)):
+            return "SSE", "CNY"
+        if code.startswith(("0", "3")):
+            return "SZSE", "CNY"
+        if code.startswith(("4", "8", "92")):
+            return "BSE", "CNY"
     return None
+
+
+def _infer_market_segment(exchange: str, code: str) -> str:
+    """参考 ISO 10383 Segment MIC 自动推断所属市场板块枚举。"""
+    if exchange == "SSE":
+        return "SSE_STAR" if code.startswith("688") else "SSE_MAIN"
+    if exchange == "SZSE":
+        return "SZSE_CHINEXT" if code.startswith("30") else "SZSE_MAIN"
+    if exchange == "BSE":
+        return "BSE_MAIN"
+    if exchange == "HKEX":
+        return "HKEX_GEM" if code.startswith("08") else "HKEX_MAIN"
+    return "SSE_MAIN"
 
 
 def _ascii_slug(name: str, slug_map: dict[str, str]) -> str:
@@ -274,6 +291,7 @@ def main() -> None:
                     "code": code,
                     "issuer_name": sec["issuer_name"],
                     "currency": sec["currency"],
+                    "market_segment": _infer_market_segment(ex, code),
                 }
                 if ex in ("SSE", "SZSE", "BSE"):
                     org_id = cninfo_map.get(code) or _resolve_cninfo_fallback(client, code, ex)

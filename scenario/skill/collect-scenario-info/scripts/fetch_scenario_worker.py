@@ -276,6 +276,34 @@ def fetch_daily_bars_yahoo_hk(cli: httpx.Client, code: str) -> list[dict[str, An
     return [bars_by_date[d] for d in sorted(bars_by_date)]
 
 
+def fetch_daily_bars_sina(cli: httpx.Client, exchange: str, code: str) -> list[dict[str, Any]]:
+    """兜底：从新浪财经 CN_MarketData.getKLineData 拉取 A 股/北交所纯不复权日线（成交量原始即为股）。"""
+    sym = _tencent_symbol(exchange, code)
+    url = (
+        "https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+        f"CN_MarketData.getKLineData?symbol={sym}&scale=240&ma=no&datalen=2000"
+    )
+    resp = _request_with_retry(
+        cli, "GET", url, headers={"User-Agent": UA, "Referer": "https://finance.sina.com.cn/"}
+    )
+    rows = resp.json() or []
+    bars_by_date: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        td = str(row.get("day") or "")[:10]
+        if not td:
+            continue
+        bars_by_date[td] = {
+            "trade_date": td,
+            "open": _dec_str(row["open"]),
+            "high": _dec_str(row["high"]),
+            "low": _dec_str(row["low"]),
+            "close": _dec_str(row["close"]),
+            "volume": _dec_str(row["volume"]),
+            "amount": None,
+        }
+    return [bars_by_date[d] for d in sorted(bars_by_date)]
+
+
 def fetch_daily_bars(cli: httpx.Client, exchange: str, code: str) -> tuple[list[dict[str, Any]], str]:
     """拉取上市首日至今全量纯不复权日线（东财单次快探 -> 腾讯/Yahoo 自动降级）。"""
     secid = _em_secid(exchange, code)
@@ -324,7 +352,21 @@ def fetch_daily_bars(cli: httpx.Client, exchange: str, code: str) -> tuple[list[
                 return bars, "yahoo_finance"
         except Exception as exc:
             print(f"  [fallback] Yahoo 日线失败 ({exchange}.{code}): {exc}", flush=True)
+    if exchange == "BSE":
+        try:
+            bars = fetch_daily_bars_sina(cli, exchange, code)
+            if bars:
+                return bars, "sina"
+        except Exception as exc:
+            print(f"  [fallback] 新浪北交所日线失败 ({exchange}.{code}): {exc}", flush=True)
     bars = fetch_daily_bars_tencent(cli, exchange, code)
+    if not bars and exchange in ("SSE", "SZSE", "BSE"):
+        try:
+            sina_bars = fetch_daily_bars_sina(cli, exchange, code)
+            if sina_bars:
+                return sina_bars, "sina"
+        except Exception as exc:
+            print(f"  [fallback] 新浪兜底日线失败 ({exchange}.{code}): {exc}", flush=True)
     return bars, "tencent"
 
 
