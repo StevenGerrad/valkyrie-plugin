@@ -75,6 +75,8 @@ from agent.training.service.state_machine.v0_1_x.dto.training_worker_service_dto
 from agent.training.service.state_machine.v0_1_x.impl.sandbox_policy import (
     GenRef as _GenRef,
     chunk_coords as _chunk_coords,
+    chunk_coords_by_time_bucket as _chunk_coords_by_time_bucket,
+    resolve_token_max_as_of,
     resolve_v01_sandbox_dirs,
     utc_now as _utc_now,
 )
@@ -212,6 +214,7 @@ class TrainingWorkerServiceImpl:
             questions=questions,
             candidate_id=ctx.token.candidate_id,
             pass_index=ctx.token.pass_index,
+            as_of_cutoff=resolve_token_max_as_of(catalog, ctx.step_state, ctx.token),
         )
 
     async def get_exam_questions(
@@ -485,8 +488,13 @@ class TrainingWorkerServiceImpl:
                         eval_model_profiles=v01_policy.eval_model_profiles,
                     ),
                 )
+                catalog = self._dataset_repo.get_dataset(avatar, ctx.experiment)
                 for plan in arb_plans:
-                    chunks = _chunk_coords(plan.coords, policy.actor_shard_size)
+                    chunks = (
+                        _chunk_coords_by_time_bucket(plan.coords, catalog, policy.actor_shard_size)
+                        if catalog is not None
+                        else _chunk_coords(plan.coords, policy.actor_shard_size)
+                    )
                     prefix = "fwd_a" if track == EvalTrack.FORWARD else f"reg_b_{ctx.token.candidate_id}"
                     for idx, ch in enumerate(chunks, 1):
                         sid = f"{prefix}_p{plan.pass_index}_{idx:02d}"
@@ -585,6 +593,7 @@ class TrainingWorkerServiceImpl:
             workspace_dir=wdir,
             units=units_out,
             existing_rule_summaries=existing_rules,
+            as_of_cutoff=resolve_token_max_as_of(catalog, ctx.step_state, ctx.token),
         )
 
     async def get_training_info(
@@ -673,6 +682,7 @@ class TrainingWorkerServiceImpl:
             workspace_dir=wdir,
             failed_items=failed_items,
             anchor_items=anchor_items,
+            as_of_cutoff=resolve_token_max_as_of(catalog, ctx.step_state, ctx.token),
         )
 
     async def get_repair_packet(
@@ -855,7 +865,9 @@ class TrainingWorkerServiceImpl:
                         ),
                     )
                     for plan in pass_plans:
-                        chunks = _chunk_coords(plan.coords, policy.actor_shard_size)
+                        chunks = _chunk_coords_by_time_bucket(
+                            plan.coords, catalog, policy.actor_shard_size,
+                        )
                         for idx, ch in enumerate(chunks, 1):
                             sid = f"reg_b_{cand_id}_p{plan.pass_index}_{idx:02d}"
                             b2_tok_str = ShardTokenEntity.mint_token(
@@ -878,12 +890,17 @@ class TrainingWorkerServiceImpl:
 
         # ---- 分支 2：R1 回补分支提交 -> 立刻签发该候选的 REPAIR_VERIFY 复测令牌 ----
         elif ctx.token.role == WorkerRole.R1_REPAIRER:
+            catalog = self._dataset_repo.get_dataset(avatar, ctx.experiment)
             verify_coords = tuple(
                 dict.fromkeys(
                     (*ctx.step_state.repair_failed_coords, *ctx.step_state.repair_anchor_coords),
                 ),
             )
-            chunks = _chunk_coords(verify_coords, policy.actor_shard_size)
+            chunks = (
+                _chunk_coords_by_time_bucket(verify_coords, catalog, policy.actor_shard_size)
+                if catalog is not None
+                else _chunk_coords(verify_coords, policy.actor_shard_size)
+            )
             for idx, ch in enumerate(chunks, 1):
                 sid = f"rv_{cand_id}_{idx:02d}"
                 rv_tok_str = ShardTokenEntity.mint_token(
@@ -908,8 +925,13 @@ class TrainingWorkerServiceImpl:
 
         # ---- 分支 3：S1 周期整理提交 -> 签发 CONSOLIDATION_VERIFY 等价验收令牌 ----
         elif ctx.token.role == WorkerRole.S1_CONSOLIDATOR:
+            catalog = self._dataset_repo.get_dataset(avatar, ctx.experiment)
             verify_coords = ctx.step_state.consolidation_verify_coords
-            chunks = _chunk_coords(verify_coords, policy.actor_shard_size)
+            chunks = (
+                _chunk_coords_by_time_bucket(verify_coords, catalog, policy.actor_shard_size)
+                if catalog is not None
+                else _chunk_coords(verify_coords, policy.actor_shard_size)
+            )
             for idx, ch in enumerate(chunks, 1):
                 sid = f"cv_{cand_id}_{idx:02d}"
                 cv_tok_str = ShardTokenEntity.mint_token(

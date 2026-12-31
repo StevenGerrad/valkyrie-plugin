@@ -26,6 +26,9 @@ dataset/<slug>/scenario_background/
 4. **`doc_id` 双向隔离业务目录与服务端 PDF 白名单**：
    - `companies/<dir_name>.json` 仅挂 `doc_id`（无本地 PDF 时为 `null`），**严禁出现 `local_pdf_path` 或 `pdf_sha256`**；
    - `manifest.json` 的 `allowed_reference_files` 统一维护 `doc_id → {company_id, security_id, doc_type, published_at, local_pdf_path, pdf_sha256}`（仅服务端校验与分页代读用，不暴露给模型）。
+5. **CRSP 时间窗投影与未登记海外股优雅降级**：
+   - 生成每期文件时调用 `CompanyDetail.from_entity(comp, as_of=as_of)`，自动按 `as_of` 展示历史简称、历史证券代码与 `market_segment`，彻底遮蔽晚于 `as_of` 的更名与换号；
+   - 对暂未入库的美股/海外公司自动记入 `manifest.json["unregistered_companies"]` 并跳过，不阻断 A/H 股背景生成。
 
 ## 2. 执行命令与前置条件
 

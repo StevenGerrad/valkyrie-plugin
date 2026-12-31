@@ -356,8 +356,10 @@ class ActiveTokenInfo(BaseModel, frozen=True):
     repair_operator: str = ""
     #: 生效的评测轨道枚举（用于区分 `REPAIR_VERIFY` / `CONSOLIDATION_VERIFY`）。
     eval_track: EvalTrack | None = None
-    #: 本令牌关联的授权资料序号列表（供编排器对 `valkyrie-dataset` 施加精确 `seq` 护栏）。
+    #: 本令牌关联的授权资料序号列表（仅作题目坐标提示，物理防泄露以 `max_as_of` 为准）。
     allowed_seqs: list[int] = Field(default_factory=list)
+    #: 本令牌允许调用 `valkyrie-dataset` 客观背景/PDF 工具的精确物理时间锁天花板（东八区 ISO 8601）；无背景权限角色为 None。
+    max_as_of: str | None = None
 
     def get_dispatch_token_index(self) -> str:
         """读取派工令牌标识。"""
@@ -370,6 +372,7 @@ class ActiveTokenInfo(BaseModel, frozen=True):
         *,
         allowed_read_dir: str | None,
         allowed_write_dir: str | None,
+        max_as_of: str | None = None,
     ) -> Self:
         """将领域令牌实体投影为主代理派工 DTO。"""
         eff_track: EvalTrack | None = token.eval_track_override
@@ -394,6 +397,7 @@ class ActiveTokenInfo(BaseModel, frozen=True):
             repair_operator=token.repair_operator,
             eval_track=eff_track,
             allowed_seqs=sorted({k.seq for k in token.keys}),
+            max_as_of=max_as_of,
         )
 
 
@@ -428,14 +432,16 @@ class CurrentStepProgressInfo(BaseModel, frozen=True):
         *,
         workspace_dir: str,
         sandbox_resolver: Callable[[ShardTokenEntity], tuple[str | None, str | None]],
+        max_as_of_resolver: Callable[[ShardTokenEntity], str | None] | None = None,
     ) -> Self:
         """从单步状态实体与沙箱路径解析器构造当前步进度 DTO。"""
         active_items: list[ActiveTokenInfo] = []
         for tok in step_state.list_issued_tokens():
             r_dir, w_dir = sandbox_resolver(tok)
+            cutoff = max_as_of_resolver(tok) if max_as_of_resolver is not None else None
             active_items.append(
                 ActiveTokenInfo.from_entity(
-                    tok, allowed_read_dir=r_dir, allowed_write_dir=w_dir,
+                    tok, allowed_read_dir=r_dir, allowed_write_dir=w_dir, max_as_of=cutoff,
                 ),
             )
         return cls(
@@ -505,6 +511,7 @@ class ExperimentStatusDetail(BaseModel, frozen=True):
         *,
         workspace_dir: str | None = None,
         sandbox_resolver: Callable[[ShardTokenEntity], tuple[str | None, str | None]] | None = None,
+        max_as_of_resolver: Callable[[ShardTokenEntity], str | None] | None = None,
         regression_verdict: RegressionGateVerdictResult | None = None,
     ) -> Self:
         """从实验主实体、历史账本实体与可选当前步状态构造 `0.1.x` 状态详情 DTO。"""
@@ -514,6 +521,7 @@ class ExperimentStatusDetail(BaseModel, frozen=True):
                 step_state,
                 workspace_dir=workspace_dir,
                 sandbox_resolver=sandbox_resolver,
+                max_as_of_resolver=max_as_of_resolver,
             )
         v01_entity = V01StrategyPolicyEntity.from_config_dict(entity.strategy_config)
         return cls(

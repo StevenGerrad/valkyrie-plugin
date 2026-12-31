@@ -75,6 +75,13 @@ data/scenario/
 }
 ```
 - `securities` 按 `(exchange, code)` 唯一去重；各市场对应的交易所官方内部编号（`cninfo_org_id` / `hkex_stock_id` / `sec_cik`）按需挂在对应证券项下。
+- **可选 CRSP / ISO 10383 演进元数据（100% 向后兼容）**：
+  - `market_segment`：参考 **ISO 10383 Segment MIC** 标注所属制度板块（`SSE_MAIN` / `SSE_STAR` / `SZSE_MAIN` / `SZSE_CHINEXT` / `BSE_MAIN` / `HKEX_MAIN` / `HKEX_GEM`）；
+  - `listing_history`：参考 **CRSP `DSENAMES` / `stksecurityinfohist`** 记录按时间连续切片的 `{exchange, code, short_name, segment, effective_from, effective_to, change_reason}`：
+    - **同板块行政换号**（如北交所 `83xxxx → 920xxx`）：放同一 `markets/` 目录保留客观连续日线，在 `listing_history` 显式标注 `exchange_code_migration` 与生效日；读取层按 `as_of` 时间窗透明路由并展示历史代码，防未来剧透；
+    - **同代码更名/控股权变更/借壳**（如 `银亿股份 → 山子高科`）：通过 `listing_history` 标注 `rename` / `rename_restructuring` 与生效日，`as_of` 查询自动遮蔽未来新名；
+  - `predecessor_security_id` / `successor_security_id`：参考 **CRSP `dsedelist` / `ACPERM`** 标记**跨板块/跨交易所转板**（如北交所 → 创业板/科创板）或吸收合并前后承接关系——**物理目录严格拆为独立证券，绝不跨制度拼接假连续股价**。
+- **母子公司与控股关系原则**：每家独立上市法人始终对应唯一的扁平 `company_id` 目录，**严禁目录嵌套，也不额外维护全局公司关系大表**；母子公司控股结构与控制权变动以各公司官方定期财报原件 PDF 与法定公告事件（`governance_control` / `ma_restructuring` / `shareholder_change`）为唯一客观真源。
 
 ### 2.2 不复权日线股价：`markets/<EXCHANGE>.<CODE>/daily_bars.jsonl`
 

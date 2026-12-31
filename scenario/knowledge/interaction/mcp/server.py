@@ -70,38 +70,45 @@ def create_server(service: ScenarioReadService) -> MCPServer:
     server = MCPServer("valkyrie-scenario")
 
     @server.tool(
-        description="按 company_id 升序列出本地场景知识库中全部已入库公司及旗下上市证券列表。",
+        description=(
+            "按 company_id 升序列出本地场景知识库中全部已入库公司及旗下上市证券列表。"
+            "传入可选 as_of 时按 CRSP 时间窗投影历史简称与证券代码，避免未来更名/换号剧透。"
+        ),
     )
-    async def list_companies() -> list[CompanyInfo]:
+    async def list_companies(as_of: date | None = None) -> list[CompanyInfo]:
         """列出工作区内全部已登记公司。
 
+        :param as_of: 可选时间锁截止日（`YYYY-MM-DD`）。
         :returns: 按 `company_id` 升序排列的公司精简信息列表。
         """
         with log_run(), _scenario_tool_errors():
-            logger.info("MCP list_companies 开始")
-            result = await service.list_companies()
+            logger.info("MCP list_companies 开始 as_of=%s", as_of)
+            result = await service.list_companies(as_of=as_of)
             logger.info("MCP list_companies 完成 count=%d", len(result))
             return result
 
     @server.tool(
         description=(
-            "按公司中文简称、别名、发行人全称、纯证券代码（如 600900 / 00700）"
+            "按公司中文简称、别名、发行人全称、纯证券代码（如 600900 / 00700 / 833427）"
             "或标准标识（如 SSE.600900）检索本地已入库公司及旗下全部上市市场。"
+            "支持传入可选 as_of 时间锁防止检索与返回未来更名/换号。"
         ),
     )
     async def resolve_company(
         query: QueryText,
         limit: ResolveLimit = 10,
+        as_of: date | None = None,
     ) -> list[CompanyInfo]:
         """按名称或代码检索已登记公司。
 
         :param query: 公司名称、别名、全称、纯代码或标准证券标识。
         :param limit: 最多返回的候选公司条数（1 至 20，默认 10）。
+        :param as_of: 可选时间锁截止日（`YYYY-MM-DD`）。
         :returns: 按匹配优先级排序的公司精简信息列表。
         """
         with log_run(), _scenario_tool_errors():
-            logger.info("MCP resolve_company query=%r limit=%d", query, limit)
-            param = ResolveCompanyParam(query=query, limit=limit)
+            logger.info("MCP resolve_company query=%r limit=%d as_of=%s", query, limit, as_of)
+            param = ResolveCompanyParam(query=query, limit=limit, as_of=as_of)
             result = await service.resolve_company(param)
             logger.info("MCP resolve_company 完成 matched=%d", len(result))
             return result

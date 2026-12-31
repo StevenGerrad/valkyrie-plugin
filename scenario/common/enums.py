@@ -16,6 +16,44 @@ class Exchange(StrEnum):
     HKEX = "HKEX"
 
 
+class MarketSegment(StrEnum):
+    """参考 ISO 10383 Segment MIC 标准的市场板块枚举（用于区分准入门槛与交易制度边界）。"""
+
+    #: 上海证券交易所主板。
+    SSE_MAIN = "SSE_MAIN"
+    #: 上海证券交易所科创板（STAR Market）。
+    SSE_STAR = "SSE_STAR"
+    #: 深圳证券交易所主板（含原中小板合并后）。
+    SZSE_MAIN = "SZSE_MAIN"
+    #: 深圳证券交易所创业板（ChiNext）。
+    SZSE_CHINEXT = "SZSE_CHINEXT"
+    #: 北京证券交易所。
+    BSE_MAIN = "BSE_MAIN"
+    #: 香港联合交易所主板。
+    HKEX_MAIN = "HKEX_MAIN"
+    #: 香港联合交易所 GEM（原创业板）。
+    HKEX_GEM = "HKEX_GEM"
+
+
+class ListingChangeReason(StrEnum):
+    """参考 CRSP DSENAMES / dsedelist 标准的证券挂牌属性变更原因枚举。"""
+
+    #: 首发上市或二次上市挂牌。
+    IPO = "ipo"
+    #: 交易所同板块统一行政换号（如北交所 83/87/88 切换至 920 代码段，主体与板块未变）。
+    EXCHANGE_CODE_MIGRATION = "exchange_code_migration"
+    #: 常规证券简称或公司名称变更。
+    RENAME = "rename"
+    #: 控股权变更、破产重整或借壳上市引发的更名与基本面实质变化。
+    RENAME_RESTRUCTURING = "rename_restructuring"
+    #: 跨板块或跨交易所转板（须独立建证券目录，不跨制度拼接股价）。
+    BOARD_TRANSFER = "board_transfer"
+    #: 终止上市 / 退市。
+    DELISTED = "delisted"
+    #: 换股吸收合并终止上市。
+    MERGER_ABSORBED = "merger_absorbed"
+
+
 class Currency(StrEnum):
     """证券交易、派息与财报计价币种枚举。"""
 

@@ -285,6 +285,8 @@ class ExamShardDetail(BaseModel, frozen=True):
     candidate_id: str = "main"
     #: 评测遍次（1 基）。
     pass_index: int = 1
+    #: 本分片唯一合法的精确物理时间锁天花板（东八区 ISO 8601，调用 `valkyrie-dataset` 客观背景与 PDF 工具时直接传入 `as_of`）。
+    as_of_cutoff: str | None = None
 
 
 class PredictionSubmitResult(BaseModel, frozen=True):
@@ -516,6 +518,8 @@ class TrainingInfoDetail(BaseModel, frozen=True):
     units: list[TrainingUnitInfo]
     #: v0.1.x 既有知识库中按最近更新排序的规则摘要（供 B1 预检同轨旧规则，防止平铺重复）。
     existing_rule_summaries: list[dict[str, str]] = Field(default_factory=list)
+    #: 本训练步允许调用 `valkyrie-dataset` 客观背景与 PDF 工具的精确物理时间锁上限（东八区 ISO 8601）。
+    as_of_cutoff: str | None = None
 
 
 class RepairFailureItemInfo(BaseModel, frozen=True):
@@ -575,6 +579,8 @@ class RepairPacketDetail(BaseModel, frozen=True):
     failed_items: list[RepairFailureItemInfo]
     #: 严禁改坏的同轨守门好题列表。
     anchor_items: list[RepairAnchorItemInfo]
+    #: 本回补包允许调用 `valkyrie-dataset` 客观背景与 PDF 工具的精确物理时间锁上限（东八区 ISO 8601）。
+    as_of_cutoff: str | None = None
 
 
 class ConsolidationPacketDetail(BaseModel, frozen=True):

@@ -3,11 +3,30 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 import json
 import sys
 from pathlib import Path
 from typing import Any
+
+_CST = timezone(timedelta(hours=8))
+
+
+def _parse_cutoff_cst(raw: Any) -> datetime | None:
+    """将日期或 ISO 时间戳规范解析为东八区截止时刻。"""
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if len(cleaned) < 10:
+        return None
+    try:
+        if len(cleaned) == 10 and cleaned[4] == "-" and cleaned[7] == "-":
+            return datetime.combine(date.fromisoformat(cleaned), time(23, 59, 59), tzinfo=_CST)
+        norm = cleaned[:-1] + "+00:00" if cleaned.endswith("Z") else cleaned
+        dt = datetime.fromisoformat(norm)
+        return dt.replace(tzinfo=_CST) if dt.tzinfo is None else dt.astimezone(_CST)
+    except ValueError:
+        return None
 
 
 ROLE_ALLOWED_TRAINING_MCP: dict[str, set[str]] = {
@@ -21,7 +40,7 @@ ROLE_ALLOWED_TRAINING_MCP: dict[str, set[str]] = {
 }
 #: 允许调用 `valkyrie-dataset` 客观背景只读工具的角色集合（严禁裁判与纯整理角色调用）。
 DATASET_BACKGROUND_TOOLS: frozenset[str] = frozenset({
-    "get_background_overview",
+    "resolve_background_companies",
     "get_company_background",
     "get_background_market_prices",
     "get_background_pdf_info",
@@ -130,29 +149,15 @@ def audit_transcript(
     *,
     mcp_server: str = "valkyrie-training-v0-1",
     dataset_mcp_server: str = "valkyrie-dataset",
-    dataset_id: str | None = None,
-    allowed_seqs: set[int] | None = None,
-    max_seq: int | None = None,
+    max_as_of: str | None = None,
     allowed_read_dirs: list[Path] | None = None,
     allowed_write_dir: Path | None = None,
     parent_id: str | None = None,
 ) -> dict[str, Any]:
-    """对单个子代理会话日志执行零泄漏工具、多 MCP 服务白名单、`seq` 参数护栏与路径白名单审计。
-
-    :param log_path: 子代理 `transcript.jsonl` 路径。
-    :param role: 子代理槽位角色枚举名。
-    :param mcp_server: 唯一允许调用的状态机 MCP 服务名称（如 `valkyrie-training-v0-1`）。
-    :param dataset_mcp_server: 数据集与客观背景 MCP 服务名称（默认 `valkyrie-dataset`）。
-    :param dataset_id: 若提供，强校验调用 `valkyrie-dataset` 时的 `dataset_id` 参数。
-    :param allowed_seqs: 若提供，强校验调用 `valkyrie-dataset` 时的 `seq` 处于白名单集合内（供 A1/B2/R1）。
-    :param max_seq: 若提供，强校验调用 `valkyrie-dataset` 时的 `seq` 不超过 `max_seq`（供 B1）。
-    :param allowed_read_dirs: 允许本地读取的目录列表。
-    :param allowed_write_dir: 允许本地写入的唯一目录（非训练角色为空）。
-    :param parent_id: 允许接收 `send_message` 汇报的主代理会话 ID。
-    :returns: 包含 `passed`、`role`、`tool_counts` 和 `violations` 的审计结果字典。
-    """
+    """对单个子代理会话日志执行零泄漏工具、多 MCP 服务白名单、精确物理时间锁 `max_as_of` 与路径白名单审计。"""
     allowed_mcp = ROLE_ALLOWED_TRAINING_MCP[role]
     allowed_dataset_mcp = ROLE_ALLOWED_DATASET_MCP[role]
+    max_cutoff = _parse_cutoff_cst(max_as_of) if max_as_of else None
     read_roots = [d.resolve() for d in (allowed_read_dirs or [])]
     write_root = allowed_write_dir.resolve() if allowed_write_dir else None
 
@@ -226,25 +231,17 @@ def audit_transcript(
                 elif srv == dataset_mcp_server and allowed_dataset_mcp:
                     if tname not in allowed_dataset_mcp:
                         violations.append(f"step={step_idx} 角色 {role} 越界调用数据集 MCP 工具 {srv}.{tname}")
-                    else:
-                        if dataset_id and mcp_args.get("dataset_id") != dataset_id:
+                    elif max_cutoff is not None:
+                        raw_as_of = mcp_args.get("as_of")
+                        req_cutoff = _parse_cutoff_cst(raw_as_of)
+                        if req_cutoff is None:
                             violations.append(
-                                f"step={step_idx} 调用 {srv}.{tname} 传入未锁定 dataset_id={mcp_args.get('dataset_id')!r}",
+                                f"step={step_idx} 调用 {srv}.{tname} 缺少或传入非法时间锁 as_of={raw_as_of!r}",
                             )
-                        raw_seq = mcp_args.get("seq")
-                        if raw_seq is not None:
-                            try:
-                                req_seq = int(raw_seq)
-                                if allowed_seqs is not None and req_seq not in allowed_seqs:
-                                    violations.append(
-                                        f"step={step_idx} 调用 {srv}.{tname} 越界访问 seq={req_seq}（授权集合={sorted(allowed_seqs)}）",
-                                    )
-                                if max_seq is not None and (req_seq < 1 or req_seq > max_seq):
-                                    violations.append(
-                                        f"step={step_idx} 调用 {srv}.{tname} 越界访问 seq={req_seq}（授权上限={max_seq}）",
-                                    )
-                            except (TypeError, ValueError):
-                                violations.append(f"step={step_idx} 调用 {srv}.{tname} 传入非法 seq={raw_seq!r}")
+                        elif req_cutoff > max_cutoff:
+                            violations.append(
+                                f"step={step_idx} 调用 {srv}.{tname} 时间锁越界：as_of={req_cutoff.isoformat()} > max_as_of={max_cutoff.isoformat()}",
+                            )
                 else:
                     violations.append(f"step={step_idx} 越界调用外部 MCP 服务 {srv}.{tname}")
                 continue
@@ -361,14 +358,12 @@ def main() -> None:
         default="valkyrie-dataset",
         help="允许调用的数据集与客观背景 MCP 服务名，默认 valkyrie-dataset",
     )
-    parser.add_argument("--dataset-id", type=str, default=None, help="锁定的数据集标识（用于核验背景调用）")
     parser.add_argument(
-        "--allowed-seqs",
+        "--max-as-of",
         type=str,
         default=None,
-        help="逗号分隔的授权 seq 白名单（供 A1/B2/R1 背景越界核验）",
+        help="精确物理时间锁天花板（东八区 ISO 时间戳或日期，核验所有 valkyrie-dataset 背景/PDF 调用不越界）",
     )
-    parser.add_argument("--max-seq", type=int, default=None, help="授权最大 seq 上限（供 B1 背景越界核验）")
     parser.add_argument("--allowed-read-dir", type=Path, default=None, help="主授权只读目录")
     parser.add_argument(
         "--extra-read-dir",
@@ -393,19 +388,12 @@ def main() -> None:
         read_dirs.append(args.allowed_read_dir)
     read_dirs.extend(args.extra_read_dir)
 
-    parsed_seqs = (
-        {int(s.strip()) for s in args.allowed_seqs.split(",") if s.strip()}
-        if args.allowed_seqs
-        else None
-    )
     result = audit_transcript(
         args.log,
         args.role,
         mcp_server=args.mcp_server,
         dataset_mcp_server=args.dataset_mcp_server,
-        dataset_id=args.dataset_id,
-        allowed_seqs=parsed_seqs,
-        max_seq=args.max_seq,
+        max_as_of=args.max_as_of,
         allowed_read_dirs=read_dirs,
         allowed_write_dir=args.allowed_write_dir,
         parent_id=args.parent_id,

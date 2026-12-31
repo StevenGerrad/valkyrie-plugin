@@ -1,5 +1,6 @@
 """定义面向只读 MCP 与数据集背景导出的场景客观知识异步查询服务接口。"""
 
+from datetime import date
 from typing import Protocol
 
 from scenario.common.index import CompanyIndex, SecurityIndex
@@ -32,18 +33,29 @@ class ScenarioReadService(Protocol):
         """
         ...
 
-    async def get_company(self, company: CompanyIndex) -> CompanyDetail | None:
+    async def get_company(
+        self,
+        company: CompanyIndex,
+        *,
+        as_of: date | None = None,
+    ) -> CompanyDetail | None:
         """按公司整数索引查询完整登记详情及旗下全部上市证券列表。
 
         :param company: 公司身份索引。
+        :param as_of: 可选时间锁截止日；传入时按该日生效的历史切片投影名称与证券代码。
         :returns: 公司完整登记详情；目标公司尚未登记时返回 None。
         :raises ScenarioDataIntegrityError: 底层公司总表文件损坏。
         """
         ...
 
-    async def list_companies(self) -> list[CompanyInfo]:
+    async def list_companies(
+        self,
+        *,
+        as_of: date | None = None,
+    ) -> list[CompanyInfo]:
         """按 `company_id` 升序查询工作区内全部已登记公司精简列表。
 
+        :param as_of: 可选时间锁截止日；传入时按该日生效的历史切片投影名称与证券代码。
         :returns: 已登记公司列表；总表尚未创建或无记录时返回空列表。
         :raises ScenarioDataIntegrityError: 底层公司总表文件损坏。
         """

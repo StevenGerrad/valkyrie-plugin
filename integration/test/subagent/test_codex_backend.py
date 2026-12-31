@@ -94,13 +94,12 @@ class TestCodexBackend(unittest.TestCase):
             writable=False,
             allowed_mcp_tools={
                 "valkyrie-training-v0-1": ["get_exam_questions", "submit_exam_predictions"],
-                "valkyrie-dataset": ["get_background_overview"],
+                "valkyrie-dataset": ["resolve_background_companies"],
             },
             mcp_arg_guards={
                 "valkyrie-dataset": {
                     "locked_args": {"avatar_id": 1, "dataset_id": "dataset_v2"},
-                    "allowed_int_values": {"seq": [1, 2]},
-                    "max_int_values": {"seq": 2},
+                    "max_as_of": "2021-06-08T15:58:39+08:00",
                 },
             },
         )
@@ -113,8 +112,7 @@ class TestCodexBackend(unittest.TestCase):
         self.assertTrue(any('tools.get_exam_questions.approval_mode="approve"' in arg for arg in cmd))
         self.assertTrue(any("agent.dataset.interaction.mcp.server" in arg for arg in cmd))
         self.assertTrue(any("--dataset-id" in arg and "dataset_v2" in arg for arg in cmd))
-        self.assertTrue(any("--allowed-seqs" in arg and "1,2" in arg for arg in cmd))
-        self.assertTrue(any("--max-seq" in arg for arg in cmd))
+        self.assertTrue(any("--max-as-of" in arg and "2021-06-08T15:58:39+08:00" in arg for arg in cmd))
 
         resume_cmd = build_codex_exec_command(
             codex_exe=Path("C:/fake/codex.exe"),
@@ -164,8 +162,8 @@ class TestCodexBackend(unittest.TestCase):
                     "item": {
                         "type": "mcp_tool_call",
                         "server": "valkyrie_dataset",
-                        "tool": "get_background_overview",
-                        "arguments": {"avatar_id": 1, "dataset_id": "dataset_v2", "seq": 99},
+                        "tool": "resolve_background_companies",
+                        "arguments": {"query": "银亿", "as_of": "2021-07-02T16:00:00+08:00"},
                     },
                 },
                 {
@@ -187,12 +185,11 @@ class TestCodexBackend(unittest.TestCase):
                 ),
                 allowed_mcp_tools={
                     "valkyrie-training-v0-1": ["get_exam_questions"],
-                    "valkyrie-dataset": ["get_background_overview"],
+                    "valkyrie-dataset": ["resolve_background_companies"],
                 },
                 mcp_arg_guards={
                     "valkyrie-dataset": {
-                        "locked_args": {"avatar_id": 1, "dataset_id": "dataset_v2"},
-                        "allowed_int_values": {"seq": [4, 5]},
+                        "max_as_of": "2021-06-08T15:58:39+08:00",
                     },
                 },
             )

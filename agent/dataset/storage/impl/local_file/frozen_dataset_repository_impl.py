@@ -76,9 +76,17 @@ class LocalFrozenDatasetRepository:
             raise ValueError("数据集 steps 列表为空或结构无效")
 
         items: list[DatasetItemMetaEntity] = []
+        prev_published_at: datetime | None = None
         for expected_seq, row in enumerate(items_raw, 1):
             if row["seq"] != expected_seq:
                 raise ValueError(f"items 序号断号：期望 {expected_seq}，实际 {row['seq']}")
+            pub_dt = datetime.fromisoformat(str(row["published_at"]))
+            if prev_published_at is not None and pub_dt < prev_published_at:
+                raise ValueError(
+                    f"items 发布时间倒挂：seq={expected_seq} ({pub_dt.isoformat()}) "
+                    f"早于 seq={expected_seq - 1} ({prev_published_at.isoformat()})",
+                )
+            prev_published_at = pub_dt
             items.append(
                 DatasetItemMetaEntity(
                     seq=int(row["seq"]),
@@ -91,7 +99,7 @@ class LocalFrozenDatasetRepository:
                         else None
                     ),
                     title=str(row["title"]),
-                    published_at=datetime.fromisoformat(str(row["published_at"])),
+                    published_at=pub_dt,
                     scenario_file=str(row["scenario_file"]),
                     scenario_sha256=str(row["scenario_sha256"]),
                     dataset_file=str(row["dataset_file"]),
@@ -129,6 +137,11 @@ class LocalFrozenDatasetRepository:
             pub_to = datetime.fromisoformat(str(st["published_to"]))
             if pub_from != first_pub or pub_to != last_pub:
                 raise ValueError(f"step={expected_step} 的起止发布时间与首末条目不一致")
+            if steps and pub_from < steps[-1].published_to:
+                raise ValueError(
+                    f"steps 发布时间倒挂：step={expected_step} ({pub_from.isoformat()}) "
+                    f"早于 step={expected_step - 1} ({steps[-1].published_to.isoformat()})",
+                )
             steps.append(
                 DatasetStepEntity(
                     step=expected_step,

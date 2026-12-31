@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 import logging
 from pathlib import Path
 
@@ -43,31 +44,73 @@ from scenario.schema.entity.financial_report_entity import FinancialReportFiling
 logger = logging.getLogger("scenario.knowledge.service.scenario_read")
 
 
-def _score_company_match(company: CompanyEntity, query: str) -> float:
-    """按确定性优先级计算单个公司实体对检索关键词的匹配得分。
+def _score_company_match(
+    company: CompanyEntity,
+    query: str,
+    *,
+    as_of: date | None = None,
+) -> float:
+    """按确定性优先级计算单个公司实体对检索关键词的匹配得分（支持 CRSP 历史切片与 `as_of` 时间锁）。
 
     优先级依次为：精确证券标识/代码（100）> 去前导零数字代码匹配（95）>
     精确简称/别名匹配（90）> 简称/别名/发行人全称子串匹配（70~80）> 轻度模糊兜底（50~69）。
 
     :param company: 候选公司聚合根实体。
     :param query: 已去除首尾空白的检索关键词。
+    :param as_of: 可选时间锁截止日；传入时仅匹配截至该日已生效的证券代码与名称切片。
     :returns: 大于 0 表示命中，0 表示不匹配。
     """
     q_lower = query.lower()
     q_upper = query.upper()
     q_is_digits = query.isdigit()
 
-    # 1. 证券唯一标识或精确证券代码命中优先级最高
+    # 1. 证券唯一标识或精确证券代码命中优先级最高（包含同板块历史改号切片）
+    candidate_coords = []
+    history_names: list[str] = []
+    future_only_names: set[str] = set()
+    visible_hist_names: set[str] = set()
+
     for sec in company.securities:
-        sec_id_upper = sec.coord.get_security_id().upper()
-        code_upper = sec.coord.code.upper()
+        if as_of is None:
+            candidate_coords.append(sec.coord)
+            for entry in sec.listing_history:
+                candidate_coords.append(entry.coord)
+                history_names.append(entry.short_name)
+        else:
+            vis = sec.visible_history_on(as_of)
+            if vis:
+                for entry in vis:
+                    candidate_coords.append(entry.coord)
+                    history_names.append(entry.short_name)
+                    visible_hist_names.add(entry.short_name)
+            else:
+                candidate_coords.append(sec.coord)
+            for entry in sec.listing_history:
+                if not entry.is_visible_on(as_of):
+                    future_only_names.add(entry.short_name)
+
+    only_future = future_only_names - visible_hist_names
+
+    for coord in candidate_coords:
+        sec_id_upper = coord.get_security_id().upper()
+        code_upper = coord.code.upper()
         if q_upper in (sec_id_upper, code_upper):
             return 100.0
-        if q_is_digits and sec.coord.code.isdigit() and int(sec.coord.code) == int(query):
+        if q_is_digits and coord.code.isdigit() and int(coord.code) == int(query):
             return 95.0
 
-    # 2. 标准简称或已登记别名精确匹配
-    names = [company.canonical_name, *company.aliases]
+    # 2. 标准简称、历史切片简称或已登记别名精确匹配（在 as_of 下屏蔽仅属未来的新名）
+    filtered_aliases = [
+        alias
+        for alias in company.aliases
+        if as_of is None
+        or (alias not in only_future and not any(fn and fn in alias for fn in only_future))
+    ]
+    names = [
+        *(n for n in (company.canonical_name,) if as_of is None or n not in only_future),
+        *filtered_aliases,
+        *history_names,
+    ]
     for name in names:
         if name.lower() == q_lower:
             return 90.0
@@ -154,47 +197,59 @@ class ScenarioReadServiceImpl:
     async def resolve_company(self, param: ResolveCompanyParam) -> list[CompanyInfo]:
         """按名称、别名、全称或证券代码检索已登记公司，并按确定性优先级排序。
 
-        :param param: 检索关键词与返回上限参数。
+        :param param: 检索关键词、返回上限与可选 `as_of` 时间锁参数。
         :returns: 匹配的公司精简信息列表；无命中返回空列表。
         """
         companies = self._company_repo.list_companies()
         scored: list[tuple[float, int, CompanyEntity]] = []
         for company in companies:
-            score = _score_company_match(company, param.query)
+            score = _score_company_match(company, param.query, as_of=param.as_of)
             if score > 0.0:
                 scored.append((score, company.company_id, company))
         scored.sort(key=lambda item: (-item[0], item[1]))
         matched = [
-            CompanyInfo.from_entity(company)
+            CompanyInfo.from_entity(company, as_of=param.as_of)
             for _, _, company in scored[: param.limit]
         ]
         logger.info(
-            "resolve_company query=%r total=%d matched=%d",
+            "resolve_company query=%r as_of=%s total=%d matched=%d",
             param.query,
+            param.as_of,
             len(companies),
             len(matched),
         )
         return matched
 
-    async def get_company(self, company: CompanyIndex) -> CompanyDetail | None:
+    async def get_company(
+        self,
+        company: CompanyIndex,
+        *,
+        as_of: date | None = None,
+    ) -> CompanyDetail | None:
         """按公司整数索引查询完整登记详情。
 
         :param company: 公司身份索引。
+        :param as_of: 可选时间锁截止日；传入时按该日生效的历史切片投影名称与证券代码。
         :returns: 公司完整详情；未登记时返回 None。
         """
         entity = self._company_repo.get_company(company)
         if entity is None:
             return None
-        return CompanyDetail.from_entity(entity)
+        return CompanyDetail.from_entity(entity, as_of=as_of)
 
-    async def list_companies(self) -> list[CompanyInfo]:
+    async def list_companies(
+        self,
+        *,
+        as_of: date | None = None,
+    ) -> list[CompanyInfo]:
         """按 `company_id` 升序返回全部已登记公司精简列表。
 
+        :param as_of: 可选时间锁截止日；传入时按该日生效的历史切片投影名称与证券代码。
         :returns: 已登记公司精简信息列表。
         """
         companies = self._company_repo.list_companies()
-        logger.info("list_companies count=%d", len(companies))
-        return [CompanyInfo.from_entity(company) for company in companies]
+        logger.info("list_companies as_of=%s count=%d", as_of, len(companies))
+        return [CompanyInfo.from_entity(company, as_of=as_of) for company in companies]
 
     async def get_market_prices(
         self,
@@ -218,7 +273,7 @@ class ScenarioReadServiceImpl:
         if param.adjustment is PriceAdjustmentMode.NONE:
             raw_bars = self._market_repo.list_daily_bars(
                 company,
-                security,
+                sec_entity,
                 start_date=param.start_date,
                 end_date=param.as_of,
             )
@@ -232,11 +287,11 @@ class ScenarioReadServiceImpl:
             # 复权计算必须基于截至 as_of 的完整历史日线，避免 start_date 切片导致后复权基准或除权前收盘价丢失。
             raw_bars = self._market_repo.list_daily_bars(
                 company,
-                security,
+                sec_entity,
                 start_date=None,
                 end_date=param.as_of,
             )
-            schedule = self._market_repo.get_corporate_actions(company, security)
+            schedule = self._market_repo.get_corporate_actions(company, sec_entity)
             actions = schedule.events if schedule is not None else ()
             computed_daily = compute_adjusted_daily_bars(
                 raw_bars,
@@ -284,7 +339,7 @@ class ScenarioReadServiceImpl:
         :raises ScenarioDataIntegrityError: 底层除权文件损坏。
         """
         company, sec_entity = self._resolve_registered_security(security)
-        schedule = self._market_repo.get_corporate_actions(company, security)
+        schedule = self._market_repo.get_corporate_actions(company, sec_entity)
         if schedule is None:
             events = []
         else:
@@ -327,7 +382,7 @@ class ScenarioReadServiceImpl:
         :raises ScenarioDataIntegrityError: 目录损坏、锚点错位或关联原件 PDF 越界/损坏。
         """
         company, sec_entity = self._resolve_registered_security(security)
-        catalog = self._report_repo.get_report_catalog(company, security)
+        catalog = self._report_repo.get_report_catalog(company, sec_entity)
         if catalog is None:
             return FinancialReportListDetail.from_entity(
                 company,
@@ -348,7 +403,7 @@ class ScenarioReadServiceImpl:
         for filing in selected:
             pdf_abs = self._report_repo.resolve_report_pdf_path(
                 company,
-                security,
+                sec_entity,
                 filing.local_pdf,
             ).resolve()
             if not pdf_abs.is_relative_to(self._workspace_root):
@@ -387,7 +442,7 @@ class ScenarioReadServiceImpl:
         :raises ScenarioDataIntegrityError: 索引损坏、锚点错位或非空 `local_pdf` 对应文件缺失/越界/损坏。
         """
         company, sec_entity = self._resolve_registered_security(security)
-        catalog = self._announcement_repo.get_announcement_catalog(company, security)
+        catalog = self._announcement_repo.get_announcement_catalog(company, sec_entity)
         if catalog is None:
             return AnnouncementListDetail.from_entity(
                 company,
@@ -416,7 +471,7 @@ class ScenarioReadServiceImpl:
                 continue
             pdf_abs = self._announcement_repo.resolve_announcement_pdf_path(
                 company,
-                security,
+                sec_entity,
                 item.local_pdf,
             ).resolve()
             if not pdf_abs.is_relative_to(self._workspace_root):

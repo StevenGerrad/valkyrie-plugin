@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, time, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -67,11 +67,13 @@ def _make_exposed_name(server_name: str, tool_name: str) -> str:
     return f"mcp__{safe_srv}__{safe_tool}"[:64]
 
 
-def _parse_iso_date(raw: Any) -> date | None:
-    """尝试从日期或 ISO 时间戳字符串中解析 `YYYY-MM-DD` 日期部分。
+_CST = timezone(timedelta(hours=8))
 
-    :param raw: 待解析参数值。
-    :returns: 解析成功的日期对象或 None。
+
+def _parse_iso_cutoff_cst(raw: Any) -> datetime | None:
+    """将日期或 ISO 时间戳字符串规范解析为东八区精确截止时刻 `datetime`。
+
+    纯日期（`YYYY-MM-DD`）解释为该北京自然日末刻 `23:59:59+08:00`，带时分秒时间戳精确转换至东八区。
     """
     if not isinstance(raw, str):
         return None
@@ -79,7 +81,13 @@ def _parse_iso_date(raw: Any) -> date | None:
     if len(cleaned) < 10:
         return None
     try:
-        return date.fromisoformat(cleaned[:10])
+        if len(cleaned) == 10 and cleaned[4] == "-" and cleaned[7] == "-":
+            return datetime.combine(date.fromisoformat(cleaned), time(23, 59, 59), tzinfo=_CST)
+        norm = cleaned[:-1] + "+00:00" if cleaned.endswith("Z") else cleaned
+        dt = datetime.fromisoformat(norm)
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=_CST)
+        return dt.astimezone(_CST)
     except ValueError:
         return None
 
@@ -272,21 +280,28 @@ class DownstreamMcpBridge:
         """
         guards = mcp_arg_guards.get(server_name) or {}
         if "max_as_of" in guards:
-            max_date = _parse_iso_date(guards["max_as_of"])
-            if max_date is not None:
-                for field_name in ("as_of", "end_date"):
+            max_cutoff = _parse_iso_cutoff_cst(guards["max_as_of"])
+            if max_cutoff is not None:
+                for field_name in ("as_of", "end_date", "announcement_start_date"):
                     if field_name not in arguments or arguments[field_name] is None:
                         continue
-                    req_date = _parse_iso_date(arguments[field_name])
-                    if req_date is None:
+                    req_cutoff = _parse_iso_cutoff_cst(arguments[field_name])
+                    if req_cutoff is None:
                         return (
                             f"时间锁护栏拦截：调用 {server_name} 时参数 {field_name}={arguments[field_name]!r} "
-                            "不是合法 YYYY-MM-DD 日期"
+                            "不是合法 YYYY-MM-DD 日期或 ISO 时间戳"
                         )
-                    if req_date > max_date:
+                    # announcement_start_date 为纯起始日，仅校验不晚于截止日当天
+                    if field_name == "announcement_start_date":
+                        if req_cutoff.date() > max_cutoff.date():
+                            return (
+                                f"时间锁护栏拦截：调用 {server_name} 时传入 {field_name}={req_cutoff.date().isoformat()} "
+                                f"超过允许上限 max_as_of={max_cutoff.isoformat()}"
+                            )
+                    elif req_cutoff > max_cutoff:
                         return (
-                            f"时间锁护栏拦截：调用 {server_name} 时传入 {field_name}={req_date.isoformat()} "
-                            f"超过允许上限 max_as_of={max_date.isoformat()}"
+                            f"时间锁护栏拦截：调用 {server_name} 时传入 {field_name}={req_cutoff.isoformat()} "
+                            f"超过允许上限 max_as_of={max_cutoff.isoformat()}"
                         )
 
         # 精确锁定字段值（如锁死 avatar_id / dataset_id）

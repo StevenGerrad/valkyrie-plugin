@@ -28,13 +28,13 @@ description: 按冻结数据集（如 dataset_v2 / common_dataset）的 step 顺
 
 | 子代理角色 | 对应状态机槽位 | 唯一允许的本地目录白名单 | 允许的状态机 MCP（`valkyrie-training-v0-1`）与数据集 MCP（`valkyrie-dataset`）工具 |
 | --- | --- | --- | --- |
-| `avatar_trainer` | **`B1_TRAINER`** | **读写**：当步 `steps/step_XXXX/workspace/`（或 `workspaces/<cand_id>/`）<br>**只读**：锁定版本的 `agent/training/skill/.../distill-avatar/` | 状态机：`get_training_info`、`commit_candidate_generation`<br>`valkyrie-dataset`：6 个客观背景/PDF 工具（护栏锁死 `dataset_id` 且 `seq <= current_step.end_seq`） |
-| `avatar_actor` | **`A1_FORWARD_ACTOR`**<br>**`B2_REGRESSION_ACTOR`** | **只读**：`A1` 仅限旧版 `generations/v_{t-1}/skill/`；`B2` **仅限全新候选** `steps/step_XXXX/candidate/<cand_id>/skill/`（严禁读旧版与 `provenance*.json`！） | 状态机：`get_exam_questions`、`submit_exam_predictions`<br>`valkyrie-dataset`：6 个客观背景/PDF 工具（护栏锁死 `dataset_id` 与本分片 `allowed_seqs`） |
+| `avatar_trainer` | **`B1_TRAINER`** | **读写**：当步 `steps/step_XXXX/workspace/`（或 `workspaces/<cand_id>/`）<br>**只读**：锁定版本的 `agent/training/skill/.../distill-avatar/` | 状态机：`get_training_info`、`commit_candidate_generation`<br>`valkyrie-dataset`：6 个纯物理时间锁背景/PDF 工具（护栏锁死 `as_of <= token.max_as_of`） |
+| `avatar_actor` | **`A1_FORWARD_ACTOR`**<br>**`B2_REGRESSION_ACTOR`** | **只读**：`A1` 仅限旧版 `generations/v_{t-1}/skill/`；`B2` **仅限全新候选** `steps/step_XXXX/candidate/<cand_id>/skill/`（严禁读旧版与 `provenance*.json`！） | 状态机：`get_exam_questions`、`submit_exam_predictions`<br>`valkyrie-dataset`：6 个纯物理时间锁背景/PDF 工具（同分片按时间桶硬隔离，护栏锁死 `as_of <= token.max_as_of`） |
 | `avatar_judge` | **`A2_FORWARD_JUDGE`**<br>**`B3_REGRESSION_JUDGE`** | **0 工作区文件权限**（严禁读任何业务目录或客观背景） | 仅状态机：`get_scoring_packet`、`submit_exam_scores`（严禁挂载或调用 `valkyrie-dataset`） |
-| `avatar_repairer` *(v0.1.x+)* | **`R1_REPAIRER`** | **读写**：专属 `steps/step_XXXX/workspaces/repair_<cand_id>/`<br>**只读**：锁定版本的 `agent/training/skill/.../repair-avatar/` | 状态机：`get_repair_packet`、`commit_candidate_generation`<br>`valkyrie-dataset`：6 个客观背景/PDF 工具（护栏锁死回补包 `allowed_seqs`） |
+| `avatar_repairer` *(v0.1.x+)* | **`R1_REPAIRER`** | **读写**：专属 `steps/step_XXXX/workspaces/repair_<cand_id>/`<br>**只读**：锁定版本的 `agent/training/skill/.../repair-avatar/` | 状态机：`get_repair_packet`、`commit_candidate_generation`<br>`valkyrie-dataset`：6 个纯物理时间锁背景/PDF 工具（护栏锁死 `as_of <= token.max_as_of`） |
 | `avatar_consolidator` *(v0.1.x+)* | **`S1_CONSOLIDATOR`** | **读写**：专属 `steps/step_XXXX/workspaces/consolidate_<cand_id>/`<br>**只读**：锁定版本的 `agent/training/skill/.../consolidate-avatar/` | 仅状态机：`get_consolidation_packet`、`commit_candidate_generation`（0 `valkyrie-dataset` 权限） |
 
-> **防泄露红线**：6 个客观背景/PDF 工具由独立 MCP `valkyrie-dataset` 代理校验白名单、历史 `as_of` 时间锁与 SHA-256，外部通道由 `valkyrie-subagent` 的 `mcp_arg_guards`（`locked_args` + `allowed_int_values` / `max_int_values`）在调用前硬拦截，宿主通道由 `audit_subagent.py` 强审计；**严禁给任何子代理开放 `data/scenario/` 或 `dataset/` 的本地文件读权限**。
+> **防泄露红线**：6 个客观背景/PDF 工具由独立 MCP `valkyrie-dataset` 直连客观场景真源并按东八区精确时间戳（盘中 15:00 前自动回退 T-1 收盘、严格过滤同日盘后公告）强制拦截；DeepSeek 通道由 `mcp_bridge.py` 事前拦截 `as_of <= max_as_of`，Codex CLI 由 `valkyrie-dataset --max-as-of` 子进程事前硬拦截，宿主通道由 `audit_subagent.py --max-as-of` 强审计；**严禁给任何子代理开放 `data/scenario/` 或 `dataset/` 的本地文件读权限**。
 
 ## 2. 单实验滚动推进标准流程
 

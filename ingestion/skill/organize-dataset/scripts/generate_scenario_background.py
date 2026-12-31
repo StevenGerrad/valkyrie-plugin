@@ -16,6 +16,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scenario.knowledge.service.scenario_read.dto.scenario_read_service_dto import (
+    CompanyDetail,
     ListAnnouncementsParam,
     ListCorporateActionsParam,
     ListFinancialReportsParam,
@@ -134,10 +135,13 @@ async def generate_backgrounds(
         company_names = sorted({b["key"] for b in sc if b["key"] in ci})
 
         matched_comps = []
+        unregistered_companies: list[str] = []
         seen_cids: set[int] = set()
         for cname in company_names:
             comp = name_to_comp.get(cname)
-            assert comp is not None, f"{bvid}/{cid} 公司 '{cname}' 尚未在 data/scenario/companies.json 登记！"
+            if comp is None:
+                unregistered_companies.append(cname)
+                continue
             if comp.company_id not in seen_cids:
                 seen_cids.add(comp.company_id)
                 matched_comps.append(comp)
@@ -157,11 +161,13 @@ async def generate_backgrounds(
         total_company_bytes = 0
 
         for comp in matched_comps:
+            # 按 as_of 执行 CRSP 时间窗投影：自动屏蔽晚于 as_of 的未来更名与换号
+            projected_comp = CompanyDetail.from_entity(comp, as_of=as_of)
             markets_payload: list[dict[str, Any]] = []
             active_market_ids: list[str] = []
 
-            for sec in comp.securities:
-                sid = sec.coord.get_security_id()
+            for sec, proj_sec in zip(comp.securities, projected_comp.securities, strict=True):
+                sid = proj_sec.security_id
                 bars_up_to = mkt_repo.list_daily_bars(comp, sec, end_date=as_of)
                 ca_detail = await svc.list_corporate_actions(sec, ListCorporateActionsParam(as_of=as_of))
                 fr_detail = await svc.list_financial_reports(
@@ -256,9 +262,10 @@ async def generate_backgrounds(
                 markets_payload.append(
                     {
                         "security_id": sid,
-                        "exchange": sec.coord.exchange.value,
-                        "code": sec.coord.code,
-                        "currency": sec.currency.value,
+                        "exchange": proj_sec.exchange.value,
+                        "code": proj_sec.code,
+                        "market_segment": proj_sec.market_segment.value if proj_sec.market_segment else None,
+                        "currency": proj_sec.currency.value,
                         "market_data_ref": {
                             "earliest_trade_date": earliest_td,
                             "latest_trade_date": latest_td,
@@ -280,8 +287,8 @@ async def generate_backgrounds(
                 "as_of": as_of_str,
                 "company_id": comp.company_id,
                 "dir_name": comp.dir_name,
-                "canonical_name": comp.canonical_name,
-                "aliases": list(comp.aliases),
+                "canonical_name": projected_comp.canonical_name,
+                "aliases": list(projected_comp.aliases),
                 "markets": markets_payload,
             }
             comp_text = json.dumps(comp_payload, ensure_ascii=False, indent=2) + "\n"
@@ -295,8 +302,8 @@ async def generate_backgrounds(
                 {
                     "company_id": comp.company_id,
                     "dir_name": comp.dir_name,
-                    "canonical_name": comp.canonical_name,
-                    "aliases": list(comp.aliases),
+                    "canonical_name": projected_comp.canonical_name,
+                    "aliases": list(projected_comp.aliases),
                     "active_markets": active_market_ids,
                     "file": rel_comp_file,
                 }
@@ -315,6 +322,7 @@ async def generate_backgrounds(
             "generated_at": generated_at,
             "policy": policy,
             "companies": manifest_companies,
+            "unregistered_companies": unregistered_companies,
             "allowed_reference_files": ordered_whitelist,
         }
         manifest_text = json.dumps(manifest_payload, ensure_ascii=False, indent=2) + "\n"

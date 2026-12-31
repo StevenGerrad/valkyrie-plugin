@@ -14,6 +14,8 @@ from scenario.common.enums import (
     CorporateActionType,
     Currency,
     Exchange,
+    ListingChangeReason,
+    MarketSegment,
     PriceAdjustmentMode,
     ReportType,
 )
@@ -22,7 +24,11 @@ from scenario.schema.entity.announcement_entity import (
     AnnouncementCatalogEntity,
     AnnouncementEntity,
 )
-from scenario.schema.entity.company_entity import CompanyEntity, SecurityEntity
+from scenario.schema.entity.company_entity import (
+    CompanyEntity,
+    ListingHistoryEntry,
+    SecurityEntity,
+)
 from scenario.schema.entity.corporate_action_entity import (
     CorporateActionEntity,
     CorporateActionScheduleEntity,
@@ -66,6 +72,8 @@ class ResolveCompanyParam(BaseModel, frozen=True):
     query: Annotated[str, Field(min_length=1, max_length=128)]
     #: 最多返回的候选公司条数。
     limit: Annotated[int, Field(strict=True, ge=1, le=20)] = 10
+    #: 可选时间锁截止日；传入时严格按 CRSP 时间窗仅检索并展示截至该日生效的历史名称与代码，防止未来更名/换号剧透。
+    as_of: date | None = None
 
     @field_validator("query")
     @classmethod
@@ -193,6 +201,45 @@ class ListAnnouncementsParam(BaseModel, frozen=True):
         return self
 
 
+class ListingHistoryInfo(BaseModel, frozen=True):
+    """单段 CRSP `DSENAMES` 风格挂牌历史切片输出 DTO。"""
+
+    #: 该历史切片内生效的标准证券标识（格式 `<EXCHANGE>.<CODE>`）。
+    security_id: str
+    #: 该历史切片内生效的交易所代码枚举。
+    exchange: Exchange
+    #: 该历史切片内生效的证券代码。
+    code: str
+    #: 该历史切片内对外展示的证券简称。
+    short_name: str
+    #: 该历史切片所属市场板块枚举（ISO 10383 Segment），缺失时为空。
+    segment: MarketSegment | None = None
+    #: 生效起始日（含），为空表示自上市起。
+    effective_from: date | None = None
+    #: 生效截止日（含），为空表示持续有效至查询时点。
+    effective_to: date | None = None
+    #: 变更原因枚举，缺失时为空。
+    change_reason: ListingChangeReason | None = None
+
+    @classmethod
+    def from_entity(cls, entity: ListingHistoryEntry) -> Self:
+        """从挂牌历史切片领域实体投影为输出 DTO。
+
+        :param entity: 挂牌历史切片实体。
+        :returns: 挂牌历史切片 DTO。
+        """
+        return cls(
+            security_id=entity.coord.get_security_id(),
+            exchange=entity.coord.exchange,
+            code=entity.coord.code,
+            short_name=entity.short_name,
+            segment=entity.segment,
+            effective_from=entity.effective_from,
+            effective_to=entity.effective_to,
+            change_reason=entity.change_reason,
+        )
+
+
 class SecurityInfo(BaseModel, frozen=True):
     """交付下游定位单只上市证券的精简 DTO，实现 `SecurityIndex`。"""
 
@@ -206,6 +253,14 @@ class SecurityInfo(BaseModel, frozen=True):
     issuer_name: str
     #: 该上市市场的交易与派息计价币种枚举。
     currency: Currency
+    #: 所属市场板块枚举（ISO 10383 Segment），未标注时为空。
+    market_segment: MarketSegment | None = None
+    #: 截至查询时点可见的 CRSP 风格挂牌历史切片列表。
+    listing_history: list[ListingHistoryInfo] = Field(default_factory=list)
+    #: 跨板块转板或合并承接的前驱证券标识，无前驱时为空。
+    predecessor_security_id: str | None = None
+    #: 跨板块转板或合并承接的后继证券标识（在 `as_of` 时间锁下不提前暴露未生效转板），无后继时为空。
+    successor_security_id: str | None = None
 
     def get_security_coord(self) -> SecurityCoord:
         """读取上市证券全局唯一坐标。
@@ -215,19 +270,90 @@ class SecurityInfo(BaseModel, frozen=True):
         return SecurityCoord(exchange=self.exchange, code=self.code)
 
     @classmethod
-    def from_entity(cls, entity: SecurityEntity) -> Self:
-        """从上市证券领域实体投影为精简输出 DTO。
+    def from_entity(
+        cls,
+        entity: SecurityEntity,
+        *,
+        as_of: date | None = None,
+    ) -> Self:
+        """从上市证券领域实体投影为精简输出 DTO，支持按 `as_of` 做防泄露历史投影。
 
         :param entity: 上市证券领域实体。
+        :param as_of: 可选时间锁截止日；传入时按该日生效的历史切片展示代码、板块与切片历史。
         :returns: 上市证券信息 DTO。
         """
+        if as_of is None:
+            coord = entity.coord
+            segment = entity.market_segment
+            history = entity.listing_history
+            successor_id = entity.successor_security_id
+        else:
+            history = entity.visible_history_on(as_of)
+            active = entity.active_entry_on(as_of)
+            coord = active.coord if active is not None else entity.coord
+            segment = (
+                active.segment
+                if active is not None and active.segment is not None
+                else entity.market_segment
+            )
+            # 若存在历史切片且在 as_of 当日仍未终止，则隐藏未来才发生的转板后继指针
+            successor_id = (
+                None
+                if active is not None and active.effective_to is None
+                else entity.successor_security_id
+            )
+
         return cls(
-            security_id=entity.coord.get_security_id(),
-            exchange=entity.coord.exchange,
-            code=entity.coord.code,
+            security_id=coord.get_security_id(),
+            exchange=coord.exchange,
+            code=coord.code,
             issuer_name=entity.issuer_name,
             currency=entity.currency,
+            market_segment=segment,
+            listing_history=[ListingHistoryInfo.from_entity(item) for item in history],
+            predecessor_security_id=entity.predecessor_security_id,
+            successor_security_id=successor_id,
         )
+
+
+def _project_company_names(
+    entity: CompanyEntity,
+    *,
+    as_of: date | None,
+) -> tuple[str, list[str]]:
+    """在 `as_of` 时间锁下投影公司简称与别名，防止泄露晚于 `as_of` 的未来更名。
+
+    :param entity: 公司聚合根实体。
+    :param as_of: 可选时间锁截止日；为空时原样返回当前标准名称与全部别名。
+    :returns: `(canonical_name, aliases)` 二元组。
+    """
+    if as_of is None:
+        return entity.canonical_name, list(entity.aliases)
+
+    future_names: set[str] = set()
+    visible_names: set[str] = set()
+    active_short_name: str | None = None
+    for sec in entity.securities:
+        for entry in sec.listing_history:
+            if entry.is_visible_on(as_of):
+                visible_names.add(entry.short_name)
+            else:
+                future_names.add(entry.short_name)
+        if active_short_name is None:
+            active = sec.active_entry_on(as_of)
+            if active is not None:
+                active_short_name = active.short_name
+
+    # 剔除仅出现在未来切片中的新名称，避免历史回测/实验剧透未来更名
+    only_future = future_names - visible_names
+    projected_canonical = active_short_name or entity.canonical_name
+    projected_aliases = [
+        alias
+        for alias in entity.aliases
+        if alias not in only_future
+        and not any(fn and fn in alias for fn in only_future)
+    ]
+    return projected_canonical, projected_aliases
 
 
 class CompanyInfo(BaseModel, frozen=True):
@@ -235,9 +361,9 @@ class CompanyInfo(BaseModel, frozen=True):
 
     #: 全局唯一的正整数公司 ID。
     company_id: int
-    #: 标准中文简称。
+    #: 标准中文简称（传入 `as_of` 时自动投影为截至该日生效的历史简称）。
     canonical_name: str
-    #: 别名、繁体名与英文名列表。
+    #: 别名、繁体名与英文名列表（传入 `as_of` 时自动过滤未来更名）。
     aliases: list[str]
     #: 该公司旗下已登记的全部上市证券列表。
     securities: list[SecurityInfo]
@@ -250,17 +376,27 @@ class CompanyInfo(BaseModel, frozen=True):
         return self.company_id
 
     @classmethod
-    def from_entity(cls, entity: CompanyEntity) -> Self:
+    def from_entity(
+        cls,
+        entity: CompanyEntity,
+        *,
+        as_of: date | None = None,
+    ) -> Self:
         """从公司聚合根实体投影为精简信息 DTO。
 
         :param entity: 公司领域实体。
+        :param as_of: 可选时间锁截止日。
         :returns: 公司精简信息 DTO。
         """
+        canonical_name, aliases = _project_company_names(entity, as_of=as_of)
         return cls(
             company_id=entity.company_id,
-            canonical_name=entity.canonical_name,
-            aliases=list(entity.aliases),
-            securities=[SecurityInfo.from_entity(sec) for sec in entity.securities],
+            canonical_name=canonical_name,
+            aliases=aliases,
+            securities=[
+                SecurityInfo.from_entity(sec, as_of=as_of)
+                for sec in entity.securities
+            ],
         )
 
 
@@ -278,18 +414,28 @@ class CompanyDetail(CompanyInfo, frozen=True):
         return self.dir_name
 
     @classmethod
-    def from_entity(cls, entity: CompanyEntity) -> Self:
+    def from_entity(
+        cls,
+        entity: CompanyEntity,
+        *,
+        as_of: date | None = None,
+    ) -> Self:
         """从公司聚合根实体构造完整登记详情 DTO。
 
         :param entity: 公司领域实体。
+        :param as_of: 可选时间锁截止日。
         :returns: 公司完整详情 DTO。
         """
+        canonical_name, aliases = _project_company_names(entity, as_of=as_of)
         return cls(
             company_id=entity.company_id,
             dir_name=entity.dir_name,
-            canonical_name=entity.canonical_name,
-            aliases=list(entity.aliases),
-            securities=[SecurityInfo.from_entity(sec) for sec in entity.securities],
+            canonical_name=canonical_name,
+            aliases=aliases,
+            securities=[
+                SecurityInfo.from_entity(sec, as_of=as_of)
+                for sec in entity.securities
+            ],
         )
 
 

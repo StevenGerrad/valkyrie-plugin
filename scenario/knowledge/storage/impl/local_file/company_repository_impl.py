@@ -7,14 +7,24 @@ from pathlib import Path
 from typing import Any
 
 from core.file import read_json
-from scenario.common.enums import Currency, Exchange
+from scenario.common.enums import (
+    Currency,
+    Exchange,
+    ListingChangeReason,
+    MarketSegment,
+)
 from scenario.common.errors import ScenarioDataIntegrityError, SecurityNotFoundError
 from scenario.common.index import CompanyIndex, SecurityCoord, SecurityIndex
 from scenario.knowledge.storage.impl.local_file.scenario_paths import (
     companies_registry_path,
+    parse_date_field,
     validate_company_dir_name,
 )
-from scenario.schema.entity.company_entity import CompanyEntity, SecurityEntity
+from scenario.schema.entity.company_entity import (
+    CompanyEntity,
+    ListingHistoryEntry,
+    SecurityEntity,
+)
 
 logger = logging.getLogger("scenario.knowledge.storage.company")
 
@@ -87,12 +97,123 @@ class LocalCompanyRepository:
                 f"证券 {coord.get_security_id()} hkex_stock_id 必须为字符串或空",
             )
 
+        raw_segment = raw.get("market_segment")
+        market_segment: MarketSegment | None = None
+        if raw_segment is not None:
+            if not isinstance(raw_segment, str):
+                raise ScenarioDataIntegrityError(
+                    f"证券 {coord.get_security_id()} market_segment 必须为字符串或空",
+                )
+            try:
+                market_segment = MarketSegment(raw_segment)
+            except ValueError as exc:
+                raise ScenarioDataIntegrityError(
+                    f"证券 {coord.get_security_id()} market_segment 枚举非法：{raw_segment!r}",
+                ) from exc
+
+        predecessor_id = raw.get("predecessor_security_id")
+        if predecessor_id is not None:
+            if not isinstance(predecessor_id, str):
+                raise ScenarioDataIntegrityError(
+                    f"证券 {coord.get_security_id()} predecessor_security_id 必须为字符串或空",
+                )
+            try:
+                SecurityCoord.parse(predecessor_id)
+            except SecurityNotFoundError as exc:
+                raise ScenarioDataIntegrityError(
+                    f"证券 {coord.get_security_id()} predecessor_security_id 格式非法：{predecessor_id!r}",
+                ) from exc
+
+        successor_id = raw.get("successor_security_id")
+        if successor_id is not None:
+            if not isinstance(successor_id, str):
+                raise ScenarioDataIntegrityError(
+                    f"证券 {coord.get_security_id()} successor_security_id 必须为字符串或空",
+                )
+            try:
+                SecurityCoord.parse(successor_id)
+            except SecurityNotFoundError as exc:
+                raise ScenarioDataIntegrityError(
+                    f"证券 {coord.get_security_id()} successor_security_id 格式非法：{successor_id!r}",
+                ) from exc
+
+        raw_history = raw.get("listing_history", [])
+        if not isinstance(raw_history, list):
+            raise ScenarioDataIntegrityError(
+                f"证券 {coord.get_security_id()} listing_history 必须为列表",
+            )
+        history_entries: list[ListingHistoryEntry] = []
+        for idx, item in enumerate(raw_history):
+            if not isinstance(item, dict):
+                raise ScenarioDataIntegrityError(
+                    f"证券 {coord.get_security_id()} listing_history[{idx}] 必须为 JSON 对象",
+                )
+            h_ex_raw = item.get("exchange", coord.exchange.value)
+            h_code_raw = item.get("code", coord.code)
+            try:
+                h_coord = SecurityCoord(exchange=Exchange(h_ex_raw), code=str(h_code_raw))
+            except (ValueError, SecurityNotFoundError) as exc:
+                raise ScenarioDataIntegrityError(
+                    f"证券 {coord.get_security_id()} listing_history[{idx}] 证券坐标非法：{item!r}",
+                ) from exc
+            h_short_name = item.get("short_name")
+            if not isinstance(h_short_name, str) or not h_short_name.strip():
+                raise ScenarioDataIntegrityError(
+                    f"证券 {coord.get_security_id()} listing_history[{idx}] 缺少有效 short_name",
+                )
+            h_seg_raw = item.get("segment")
+            h_seg: MarketSegment | None = None
+            if h_seg_raw is not None:
+                try:
+                    h_seg = MarketSegment(str(h_seg_raw))
+                except ValueError as exc:
+                    raise ScenarioDataIntegrityError(
+                        f"证券 {coord.get_security_id()} listing_history[{idx}] segment 非法：{h_seg_raw!r}",
+                    ) from exc
+            eff_from = parse_date_field(
+                item.get("effective_from"),
+                field_name="effective_from",
+                allow_none=True,
+            )
+            eff_to = parse_date_field(
+                item.get("effective_to"),
+                field_name="effective_to",
+                allow_none=True,
+            )
+            if eff_from is not None and eff_to is not None and eff_from > eff_to:
+                raise ScenarioDataIntegrityError(
+                    f"证券 {coord.get_security_id()} listing_history[{idx}] 日期区间非法：{eff_from} > {eff_to}",
+                )
+            h_reason_raw = item.get("change_reason")
+            h_reason: ListingChangeReason | None = None
+            if h_reason_raw is not None:
+                try:
+                    h_reason = ListingChangeReason(str(h_reason_raw))
+                except ValueError as exc:
+                    raise ScenarioDataIntegrityError(
+                        f"证券 {coord.get_security_id()} listing_history[{idx}] change_reason 非法：{h_reason_raw!r}",
+                    ) from exc
+            history_entries.append(
+                ListingHistoryEntry(
+                    coord=h_coord,
+                    short_name=h_short_name.strip(),
+                    segment=h_seg,
+                    effective_from=eff_from,
+                    effective_to=eff_to,
+                    change_reason=h_reason,
+                ),
+            )
+
         return SecurityEntity(
             coord=coord,
             issuer_name=issuer_name.strip(),
             currency=currency,
             cninfo_org_id=cninfo_org_id,
             hkex_stock_id=hkex_stock_id,
+            market_segment=market_segment,
+            listing_history=tuple(history_entries),
+            predecessor_security_id=predecessor_id,
+            successor_security_id=successor_id,
         )
 
     @classmethod

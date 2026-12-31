@@ -140,7 +140,7 @@ def _build_mcp_server_overrides(
         server_args = list(base_args)
         safe_key = _SAFE_TOML_KEY_RE.sub("_", norm_name)
 
-        # 将 valkyrie-dataset 的会话级参数护栏下沉为子进程启动 CLI 硬开关，实现调用前物理拦截
+        # 将 valkyrie-dataset 的会话级物理时间锁护栏下沉为子进程启动 CLI 硬开关，实现调用前物理拦截
         if norm_name == "valkyrie-dataset":
             ds_guards = guards_map.get("valkyrie-dataset") or guards_map.get(safe_key) or {}
             locked = ds_guards.get("locked_args") or {}
@@ -149,13 +149,8 @@ def _build_mcp_server_overrides(
                     server_args.extend(["--avatar-id", str(int(locked["avatar_id"]))])
                 if locked.get("dataset_id") is not None:
                     server_args.extend(["--dataset-id", str(locked["dataset_id"])])
-            allowed_ints = ds_guards.get("allowed_int_values") or {}
-            if isinstance(allowed_ints, dict) and allowed_ints.get("seq"):
-                seq_csv = ",".join(str(int(v)) for v in sorted({int(x) for x in allowed_ints["seq"]}))
-                server_args.extend(["--allowed-seqs", seq_csv])
-            max_ints = ds_guards.get("max_int_values") or {}
-            if isinstance(max_ints, dict) and max_ints.get("seq") is not None:
-                server_args.extend(["--max-seq", str(int(max_ints["seq"]))])
+            if ds_guards.get("max_as_of"):
+                server_args.extend(["--max-as-of", str(ds_guards["max_as_of"])])
 
         overrides.extend([
             "-c", f"mcp_servers.{safe_key}.command={_toml_quote(python_posix)}",

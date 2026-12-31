@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from agent.common.index import ResolvedAvatarIndex
+from agent.common.time_lock import is_announcement_visible, parse_as_of_cutoff
 from agent.dataset.entity.background_entity import (
     BackgroundAllowedDocEntity,
     BackgroundAnnouncementMetaEntity,
@@ -231,6 +232,7 @@ class LocalScenarioBackgroundRepository:
                     )
 
                 anns: list[BackgroundAnnouncementMetaEntity] = []
+                cutoff_cst = parse_as_of_cutoff(manifest.published_at)
                 for ann in mkt.get("announcements", []):
                     did = str(ann["doc_id"]) if ann.get("doc_id") else None
                     if did is not None and did not in manifest.allowed_docs:
@@ -238,16 +240,20 @@ class LocalScenarioBackgroundRepository:
                     pub_d = date.fromisoformat(str(ann["published_at"])[:10])
                     if pub_d > manifest.as_of:
                         raise ValueError(f"公告披露日 {pub_d} 晚于时间锁 {manifest.as_of}")
+                    pub_dt_str = (
+                        str(ann["published_datetime"])
+                        if ann.get("published_datetime")
+                        else None
+                    )
+                    # 运行时精确过滤当日盘后晚于视频发布时刻的公告，兜底消除静态快照同日泄露
+                    if not is_announcement_visible(pub_d, pub_dt_str, cutoff_cst):
+                        continue
                     anns.append(
                         BackgroundAnnouncementMetaEntity(
                             doc_id=did,
                             announcement_id=str(ann["announcement_id"]),
                             published_at=pub_d,
-                            published_datetime=(
-                                str(ann["published_datetime"])
-                                if ann.get("published_datetime")
-                                else None
-                            ),
+                            published_datetime=pub_dt_str,
                             category=str(ann.get("category", "other")),
                             title=str(ann["title"]),
                             source=str(ann.get("source", "")),

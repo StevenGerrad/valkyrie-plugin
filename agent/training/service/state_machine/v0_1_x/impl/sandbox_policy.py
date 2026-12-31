@@ -1,10 +1,12 @@
-"""定义 `0.1.x` 七角色与多候选沙箱路径解析策略及轻量共享辅助函数。"""
+"""定义 `0.1.x` 七角色与多候选沙箱路径解析、时间桶无泄露分片切分与物理时间锁 `max_as_of` 计算。"""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 
 from agent.common.index import QuestionCoord, ResolvedAvatarIndex
+from agent.common.time_lock import format_cst_iso
+from agent.dataset.entity.dataset_entity import FrozenDatasetEntity
 from agent.training.entity.experiment_entity import (
     ExperimentEntity,
     ShardTokenEntity,
@@ -44,9 +46,100 @@ def next_generation_id(active_generation_id: str | None) -> str:
 def chunk_coords(
     coords: tuple[QuestionCoord, ...], chunk_size: int,
 ) -> list[tuple[QuestionCoord, ...]]:
-    """按固定上限切分有序题目坐标元组。"""
+    """按固定上限切分有序题目坐标元组（用于无客观背景权限的裁判分片）。"""
     size = max(1, chunk_size)
     return [coords[i : i + size] for i in range(0, len(coords), size)]
+
+
+def chunk_coords_by_time_bucket(
+    coords: tuple[QuestionCoord, ...],
+    catalog: FrozenDatasetEntity,
+    chunk_size: int,
+) -> list[tuple[QuestionCoord, ...]]:
+    """按每道题对应的物理发布时刻（东八区精确时间戳）先分桶再切分，杜绝同分片跨日时间穿越泄露。
+
+    所有落入同一作答分片的题目必然共享完全相同的 `published_at` 时间戳，
+    使该作答子代理会话具备唯一且严丝合缝的物理时间锁上限 `max_as_of`。
+
+    :param coords: 待分片的有序题目坐标元组。
+    :param catalog: 当前冻结数据集聚合根实体。
+    :param chunk_size: 单分片最大题数上限。
+    :returns: 按时间桶隔离后的题目坐标分片列表。
+    """
+    if not coords:
+        return []
+    size = max(1, chunk_size)
+    buckets: dict[str, list[QuestionCoord]] = {}
+    for coord in coords:
+        item = catalog.get_item_by_seq(coord.seq)
+        bucket_key = (
+            format_cst_iso(item.published_at)
+            if item is not None
+            else f"unknown_seq_{coord.seq}"
+        )
+        buckets.setdefault(bucket_key, []).append(coord)
+
+    chunks: list[tuple[QuestionCoord, ...]] = []
+    for bucket_coords in buckets.values():
+        tup = tuple(bucket_coords)
+        for idx in range(0, len(tup), size):
+            chunks.append(tup[idx : idx + size])
+    return chunks
+
+
+def resolve_token_max_as_of(
+    catalog: FrozenDatasetEntity | None,
+    step_state: StepStateEntity,
+    token: ShardTokenEntity,
+) -> str | None:
+    """按角色槽位计算该令牌在 `valkyrie-dataset` 中唯一合法的精确物理时间锁上限（东八区 ISO 8601）。
+
+    - `A2/B3/S1`：零客观背景权限，返回 `None`；
+    - `A1/B2`（含回补复测与整理验收）：严格等于该时间桶分片内题目共同的 `published_at`；
+    - `B1`：严格等于当前训练步末条资料的 `published_to`；
+    - `R1`：严格等于回补包关联历史题目的最大 `published_at`（且不超过当前步 `published_to`）。
+    """
+    if catalog is None:
+        return None
+    if token.role in (
+        WorkerRole.A2_FORWARD_JUDGE,
+        WorkerRole.B3_REGRESSION_JUDGE,
+        WorkerRole.S1_CONSOLIDATOR,
+    ):
+        return None
+
+    step_entity = catalog.get_step(step_state.step)
+    step_ceiling = step_entity.published_to if step_entity is not None else None
+
+    if token.role == WorkerRole.B1_TRAINER:
+        return format_cst_iso(step_ceiling) if step_ceiling is not None else None
+
+    if token.role == WorkerRole.R1_REPAIRER:
+        coords = (*step_state.repair_failed_coords, *step_state.repair_anchor_coords)
+        dts = [
+            it.published_at
+            for c in coords
+            if (it := catalog.get_item_by_seq(c.seq)) is not None
+        ]
+        if not dts:
+            return format_cst_iso(step_ceiling) if step_ceiling is not None else None
+        latest = max(dts)
+        if step_ceiling is not None and latest > step_ceiling:
+            latest = step_ceiling
+        return format_cst_iso(latest)
+
+    if token.role in (WorkerRole.A1_FORWARD_ACTOR, WorkerRole.B2_REGRESSION_ACTOR):
+        dts = [
+            it.published_at
+            for c in token.keys
+            if (it := catalog.get_item_by_seq(c.seq)) is not None
+        ]
+        if not dts:
+            return None
+        # 时间桶分片保证了同分片内所有题目共享相同 published_at；取 min 进一步防御任何意外混装
+        return format_cst_iso(min(dts))
+
+    return None
 
 
 def resolve_v01_sandbox_dirs(
@@ -56,15 +149,7 @@ def resolve_v01_sandbox_dirs(
     step_state: StepStateEntity,
     token: ShardTokenEntity,
 ) -> tuple[str | None, str | None]:
-    """按 `0.1.x` 七类角色槽位与候选标识实时解析 `(allowed_read_dir, allowed_write_dir)`。
-
-    :param snapshot_repo: 数字人代际版本快照仓储。
-    :param avatar: 已核验数字人身份索引。
-    :param experiment: 实验主实体。
-    :param step_state: 当前步状态实体。
-    :param token: 派工令牌实体。
-    :returns: `(唯一只读目录或 None, 唯一可写目录或 None)`。
-    """
+    """按 `0.1.x` 七类角色槽位与候选标识实时解析 `(allowed_read_dir, allowed_write_dir)`。"""
     if token.role in (WorkerRole.A2_FORWARD_JUDGE, WorkerRole.B3_REGRESSION_JUDGE):
         return None, None
     if token.role in (

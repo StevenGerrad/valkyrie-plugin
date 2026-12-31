@@ -55,8 +55,9 @@ from agent.training.service.state_machine.v0_1_x.dto.training_control_service_dt
 )
 from agent.training.service.state_machine.v0_1_x.impl.sandbox_policy import (
     GenRef as _GenRef,
-    chunk_coords as _chunk_coords,
+    chunk_coords_by_time_bucket as _chunk_coords_by_time_bucket,
     next_generation_id as _next_generation_id,
+    resolve_token_max_as_of,
     resolve_v01_sandbox_dirs,
     utc_now as _utc_now,
 )
@@ -203,6 +204,7 @@ class TrainingControlServiceImpl:
         wdir = self._snapshot_repo.step_workspace_dir(
             avatar, experiment, step_state.step, candidate_id=step_state.selected_candidate_id,
         )
+        catalog = self._dataset_repo.get_dataset(avatar, experiment)
         return ExperimentStatusDetail.from_entity(
             experiment,
             ledger,
@@ -210,6 +212,9 @@ class TrainingControlServiceImpl:
             workspace_dir=wdir,
             sandbox_resolver=lambda tok: resolve_v01_sandbox_dirs(
                 self._snapshot_repo, avatar, experiment, step_state, tok,
+            ),
+            max_as_of_resolver=lambda tok: resolve_token_max_as_of(
+                catalog, step_state, tok,
             ),
             regression_verdict=verdict,
         )
@@ -380,7 +385,9 @@ class TrainingControlServiceImpl:
                 )
                 fwd_gen = parent_gen or "v0000"
                 for plan in pass_plans:
-                    chunks = _chunk_coords(plan.coords, policy.actor_shard_size)
+                    chunks = _chunk_coords_by_time_bucket(
+                        plan.coords, catalog, policy.actor_shard_size,
+                    )
                     for idx, ch in enumerate(chunks, 1):
                         sid = f"fwd_a_p{plan.pass_index}_{idx:02d}"
                         t_str = ShardTokenEntity.mint_token(
@@ -530,12 +537,16 @@ class TrainingControlServiceImpl:
         r_dir, w_dir = resolve_v01_sandbox_dirs(
             self._snapshot_repo, avatar, updated, step_state, new_tok,
         )
+        catalog = self._dataset_repo.get_dataset(avatar, updated)
         return ViolationResolutionDetail(
             action=ViolationAction.RETRY_SHARD,
             experiment_status=updated.status,
             revision=updated.revision,
             replacement_token=ActiveTokenInfo.from_entity(
-                new_tok, allowed_read_dir=r_dir, allowed_write_dir=w_dir,
+                new_tok,
+                allowed_read_dir=r_dir,
+                allowed_write_dir=w_dir,
+                max_as_of=resolve_token_max_as_of(catalog, step_state, new_tok),
             ),
             reason=f"分片 {orig.shard_id} 首次越界已核销重签 attempt={new_tok.attempt}",
         )

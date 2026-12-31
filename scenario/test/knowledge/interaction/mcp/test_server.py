@@ -72,20 +72,29 @@ class _FakeScenarioReadService:
         self.calls.append(("resolve_company", (param,)))
         return [self._company]
 
-    async def get_company(self, company: CompanyIndex) -> CompanyDetail | None:
+    async def get_company(
+        self,
+        company: CompanyIndex,
+        *,
+        as_of: date | None = None,
+    ) -> CompanyDetail | None:
         """保留协议兼容的占位实现。
 
         :param company: 公司索引。
+        :param as_of: 可选时间锁。
         :returns: None。
         """
+        _ = as_of
         self.calls.append(("get_company", (company.get_company_index(),)))
         return None
 
-    async def list_companies(self) -> list[CompanyInfo]:
+    async def list_companies(self, *, as_of: date | None = None) -> list[CompanyInfo]:
         """记录调用并返回预设公司列表。
 
+        :param as_of: 可选时间锁。
         :returns: 预设公司列表。
         """
+        _ = as_of
         self.calls.append(("list_companies", ()))
         return [self._company]
 

@@ -1,18 +1,32 @@
-"""实现冻结数据集伴生客观背景只读组合服务（实时行情指标计算 + 三道铁闸 PDF 代理）。"""
+"""实现纯物理时间锁 `as_of` 驱动的客观背景与 PDF 只读服务（直连 `ScenarioReadService`，彻底去 `seq` 化）。"""
 
 from __future__ import annotations
 
 import asyncio
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import logging
+from pathlib import Path
 
 from agent.common.index import ResolvedAvatarIndex
-from agent.dataset.entity.background_entity import BackgroundManifestEntity
+from agent.common.time_lock import (
+    effective_market_as_of_date,
+    is_announcement_visible,
+    is_report_visible,
+    parse_as_of_cutoff,
+)
+from agent.dataset.entity.background_entity import (
+    PdfInfoEntity,
+    PdfPageContentEntity,
+    PdfPagesEntity,
+    PdfSearchHitEntity,
+    PdfSearchResultEntity,
+    PdfTocEntryEntity,
+)
 from agent.dataset.service.background_read.dto.background_read_service_dto import (
     BackgroundAnnouncementInfo,
     BackgroundCompanyCatalogItem,
+    BackgroundCompanySearchDetail,
     BackgroundMarketPricesDetail,
-    BackgroundOverviewDetail,
     BackgroundPdfInfoDetail,
     BackgroundPdfPagesDetail,
     BackgroundPdfSearchDetail,
@@ -21,18 +35,25 @@ from agent.dataset.service.background_read.dto.background_read_service_dto impor
     CompanyMarketBackgroundInfo,
     GetBackgroundMarketPricesParam,
     LivePriceTechnicalSummary,
-    MarketDataRefInfo,
+)
+from agent.dataset.storage.impl.local_file.scenario_background_repository_impl import (
+    MAX_BACKGROUND_PDF_CHARS_PER_READ,
+    MAX_BACKGROUND_PDF_PAGES_PER_READ,
 )
 from agent.dataset.storage.scenario_background_repository import (
     ScenarioBackgroundRepository,
 )
+from core.file import contained_path
 from scenario.common.enums import BarPeriod, PriceAdjustmentMode
 from scenario.common.index import SecurityCoord
 from scenario.knowledge.service.scenario_read.dto.scenario_read_service_dto import (
     CorporateActionInfo,
     GetMarketPricesParam,
+    ListAnnouncementsParam,
     ListCorporateActionsParam,
+    ListFinancialReportsParam,
     PriceBarInfo,
+    ResolveCompanyParam,
 )
 from scenario.knowledge.service.scenario_read.scenario_read_service import (
     ScenarioReadService,
@@ -51,16 +72,25 @@ def _to_float(raw: object) -> float | None:
         return None
 
 
+def make_report_doc_id(
+    security_id: str, published_at: date, period_end: date, report_type: str,
+) -> str:
+    """生成财报 PDF 的确定性受控文档句柄。"""
+    return f"fr:{security_id}:{published_at.isoformat()}:{period_end.isoformat()}_{report_type}"
+
+
+def make_announcement_doc_id(
+    security_id: str, published_at: date, announcement_id: str,
+) -> str:
+    """生成法定公告 PDF 的确定性受控文档句柄（携带披露日期以支持任意历史跨度 O(1) 定位）。"""
+    return f"ann:{security_id}:{published_at.isoformat()}:{announcement_id}"
+
+
 def _compute_live_price_summary(
     fwd_bars: list[PriceBarInfo],
     raw_latest: PriceBarInfo | None,
 ) -> LivePriceTechnicalSummary | None:
-    """在内存中由定点前复权日线与当日原始 bar 实时计算高信息密度技术摘要。
-
-    :param fwd_bars: 按 `trade_date` 升序排列的 `forward_as_of` 日线列表（最多 260 根）。
-    :param raw_latest: 最新交易日的不复权原始日线 bar。
-    :returns: 实时技术摘要 DTO；无行情数据时返回 None。
-    """
+    """在内存中由定点前复权日线与当日原始 bar 实时计算高信息密度技术摘要。"""
     if not fwd_bars:
         return None
 
@@ -134,68 +164,100 @@ def _compute_live_price_summary(
     )
 
 
+def _open_verified_pdf(
+    workspace_root: Path,
+    scenario_root: Path,
+    rel_pdf_path: str,
+    doc_id: str,
+):
+    """校验 PDF 严格落在受控 `data/scenario/` 内、后缀合法且具备 `%PDF` 魔数后以 `pymupdf` 打开。"""
+    try:
+        full_path = contained_path(workspace_root, *Path(rel_pdf_path).parts)
+    except ValueError as exc:
+        raise OSError(f"PDF 路径越界或存在非法跳转：{doc_id}") from exc
+    if not full_path.is_relative_to(scenario_root) or full_path.suffix.lower() != ".pdf":
+        raise OSError(f"PDF 路径不在受控场景目录内：{doc_id}")
+    if not full_path.is_file():
+        raise OSError(f"本地 PDF 原件缺失：{doc_id}")
+
+    raw_bytes = full_path.read_bytes()
+    if not raw_bytes.startswith(b"%PDF"):
+        raise OSError(f"目标文件不是合法 PDF 原件：{doc_id}")
+    try:
+        import pymupdf
+    except ImportError as exc:
+        raise OSError("未安装 pymupdf 依赖，无法按需读取本地 PDF 原件") from exc
+    return pymupdf.open(stream=raw_bytes, filetype="pdf")
+
+
 class BackgroundReadServiceImpl:
-    """组合客观背景仓储与 `ScenarioReadService`，向上交付零泄露、零冗余的按需背景查询服务。"""
+    """直连 `ScenarioReadService` 真源，以精确东八区物理时间锁交付公司背景、行情与全历史受控 PDF。"""
 
     def __init__(
         self,
         bg_repo: ScenarioBackgroundRepository,
         scenario_service: ScenarioReadService,
+        *,
+        workspace_root: Path | None = None,
     ) -> None:
-        """注入伴生背景只读仓储与场景客观行情只读服务。
+        """注入可选历史快照仓储与场景客观知识真源服务。
 
-        :param bg_repo: 本地 `scenario_background/` 只读仓储。
-        :param scenario_service: `scenario` 模块提供的 `as_of` 时间锁行情与除权只读服务。
+        :param bg_repo: 历史 `scenario_background/` 只读仓储（仅用于兼容 `has_background` 概览统计）。
+        :param scenario_service: `scenario` 模块提供的客观知识只读服务真源。
+        :param workspace_root: 本地工作区根目录（用于校验受控 `data/scenario/` PDF 边界）。
         """
-        #: 客观背景只读仓储。
+        #: 历史伴生背景仓储（兼容 `has_background`）。
         self._bg_repo = bg_repo
-        #: 跨模块场景客观知识只读服务。
+        #: 跨模块场景客观知识只读服务真源。
         self._scenario_service = scenario_service
+        ws = workspace_root
+        if ws is None:
+            ws = getattr(bg_repo, "_workspace_root", None) or getattr(
+                scenario_service, "_workspace_root", Path.cwd(),
+            )
+        self._workspace_root = Path(ws).resolve()
+        self._scenario_root = (self._workspace_root / "data" / "scenario").resolve()
 
     def has_background(
         self, avatar: ResolvedAvatarIndex, bvid: str, cid: str,
     ) -> bool:
-        """轻量检查指定 `(bvid, cid)` 是否已存在背景快照。"""
+        """轻量探测指定视频是否具备已登记伴生背景快照（兼容旧版数据集概览统计）。"""
         return self._bg_repo.has_background(avatar, bvid, cid)
 
-    async def _require_manifest(
-        self, avatar: ResolvedAvatarIndex, bvid: str, cid: str,
-    ) -> BackgroundManifestEntity:
-        """异步加载并校验单期背景总表；缺失时抛出 `LookupError`。"""
-        manifest = await asyncio.to_thread(self._bg_repo.get_manifest, avatar, bvid, cid)
-        if manifest is None:
-            raise LookupError(f"视频 ({bvid}, {cid}) 尚未生成客观背景快照")
-        return manifest
-
-    async def get_overview(
-        self, avatar: ResolvedAvatarIndex, bvid: str, cid: str,
-    ) -> BackgroundOverviewDetail:
-        """读取单期视频的客观背景轻概览（无背景时优雅返回 `available=False`）。"""
-        manifest = await asyncio.to_thread(self._bg_repo.get_manifest, avatar, bvid, cid)
-        if manifest is None:
-            return BackgroundOverviewDetail(available=False)
-        return BackgroundOverviewDetail(
-            available=True,
-            as_of=manifest.as_of,
+    async def resolve_companies(
+        self,
+        query: str,
+        as_of: str | date | datetime,
+        *,
+        limit: int = 10,
+    ) -> BackgroundCompanySearchDetail:
+        """按公司名称、别名或证券代码检索客观场景库中已登记公司。"""
+        cutoff_cst = parse_as_of_cutoff(as_of)
+        capped = max(1, min(30, limit))
+        matched = await self._scenario_service.resolve_company(
+            ResolveCompanyParam(query=query, limit=capped),
+        )
+        return BackgroundCompanySearchDetail(
+            as_of_cutoff=cutoff_cst,
+            query=query.strip(),
             companies=[
-                BackgroundCompanyCatalogItem.from_entity(item)
-                for item in manifest.companies
+                BackgroundCompanyCatalogItem.from_company_info(item)
+                for item in matched
             ],
-            allowed_pdf_count=len(manifest.allowed_docs),
         )
 
     async def _fetch_market_live_context(
         self,
         security_id: str,
-        as_of: date,
+        market_as_of: date,
         *,
         include_price_summary: bool,
     ) -> tuple[LivePriceTechnicalSummary | None, list[CorporateActionInfo]]:
-        """在硬锁 `as_of` 下从 `ScenarioReadService` 实时计算单只证券行情摘要与近一年除权。"""
+        """在无盘中泄露的截止日 `market_as_of` 下实时计算单只证券行情摘要与近一年除权。"""
         coord = SecurityCoord.parse(security_id)
         actions_param = ListCorporateActionsParam(
-            as_of=as_of,
-            start_date=as_of - timedelta(days=365),
+            as_of=market_as_of,
+            start_date=market_as_of - timedelta(days=365),
         )
         try:
             actions_detail = await self._scenario_service.list_corporate_actions(
@@ -203,7 +265,7 @@ class BackgroundReadServiceImpl:
             )
             recent_actions = list(actions_detail.events)
         except Exception as exc:
-            logger.warning("读取除权事件失败 security=%s as_of=%s err=%s", security_id, as_of, exc)
+            logger.warning("读取除权事件失败 security=%s as_of=%s err=%s", security_id, market_as_of, exc)
             recent_actions = []
 
         if not include_price_summary:
@@ -214,7 +276,7 @@ class BackgroundReadServiceImpl:
                 self._scenario_service.get_market_prices(
                     coord,
                     GetMarketPricesParam(
-                        as_of=as_of,
+                        as_of=market_as_of,
                         adjustment=PriceAdjustmentMode.FORWARD_AS_OF,
                         period=BarPeriod.DAILY,
                         limit=260,
@@ -223,7 +285,7 @@ class BackgroundReadServiceImpl:
                 self._scenario_service.get_market_prices(
                     coord,
                     GetMarketPricesParam(
-                        as_of=as_of,
+                        as_of=market_as_of,
                         adjustment=PriceAdjustmentMode.NONE,
                         period=BarPeriod.DAILY,
                         limit=1,
@@ -234,96 +296,134 @@ class BackgroundReadServiceImpl:
             summary = _compute_live_price_summary(fwd_series.bars, raw_latest)
             return summary, recent_actions
         except Exception as exc:
-            logger.warning("实时计算行情摘要失败 security=%s as_of=%s err=%s", security_id, as_of, exc)
+            logger.warning("实时计算行情摘要失败 security=%s as_of=%s err=%s", security_id, market_as_of, exc)
             return None, recent_actions
 
     async def get_company_background(
         self,
-        avatar: ResolvedAvatarIndex,
-        bvid: str,
-        cid: str,
         company_query: str,
+        as_of: str | date | datetime,
         *,
         include_price_summary: bool = True,
+        report_limit: int = 12,
+        announcement_limit: int = 30,
+        announcement_start_date: date | None = None,
+        announcement_keyword: str | None = None,
     ) -> CompanyBackgroundDetail:
-        """按公司查询词加载单家公司背景索引，并实时计算行情技术摘要与近一年除权。"""
-        manifest = await self._require_manifest(avatar, bvid, cid)
-        entry = manifest.find_company(company_query)
-        if entry is None:
-            names = ", ".join(c.canonical_name for c in manifest.companies)
-            raise LookupError(
-                f"未在当期客观背景白名单中找到公司 '{company_query}'（本期可选：{names}）",
+        """在精确物理时间锁 `as_of` 下查询单家公司的行情技术摘要、全历史财报与可检索历史公告。"""
+        cutoff_cst = parse_as_of_cutoff(as_of)
+        market_as_of = effective_market_as_of_date(cutoff_cst)
+        doc_as_of_date = cutoff_cst.date()
+
+        if announcement_start_date is not None and announcement_start_date > doc_as_of_date:
+            raise ValueError(
+                f"announcement_start_date ({announcement_start_date}) 不能晚于 as_of 日期 ({doc_as_of_date})",
             )
 
-        company_bg = await asyncio.to_thread(
-            self._bg_repo.get_company_background, avatar, manifest, entry.file,
+        matched = await self._scenario_service.resolve_company(
+            ResolveCompanyParam(query=company_query, limit=3),
         )
+        if not matched:
+            raise LookupError(f"未在客观场景库中找到匹配公司：{company_query!r}")
+        company = matched[0]
 
-        # 并发为该公司所有活跃上市市场（如 A+H）实时拉取行情摘要与除权。
-        live_results = await asyncio.gather(
-            *(
+        rep_cap = max(1, min(50, report_limit))
+        ann_cap = max(1, min(100, announcement_limit))
+        # 默认回溯 180 天；若用户指定关键词或显式起始日则按指定起点查更早全量历史
+        effective_ann_start = announcement_start_date
+        if effective_ann_start is None and announcement_keyword is None:
+            effective_ann_start = doc_as_of_date - timedelta(days=180)
+
+        async def _load_one_market(sec) -> CompanyMarketBackgroundInfo:
+            sec_id = sec.security_id
+            coord = SecurityCoord.parse(sec_id)
+            (summary, actions), rep_detail, ann_detail = await asyncio.gather(
                 self._fetch_market_live_context(
-                    mkt.security_id,
-                    manifest.as_of,
+                    sec_id,
+                    market_as_of,
                     include_price_summary=include_price_summary,
-                )
-                for mkt in company_bg.markets
-            ),
-        )
-
-        markets_out: list[CompanyMarketBackgroundInfo] = []
-        for mkt, (summary, actions) in zip(company_bg.markets, live_results):
-            markets_out.append(
-                CompanyMarketBackgroundInfo(
-                    security_id=mkt.security_id,
-                    exchange=mkt.exchange,
-                    code=mkt.code,
-                    currency=mkt.currency,
-                    market_data_ref=MarketDataRefInfo.from_entity(mkt.market_data_ref),
-                    price_summary=summary,
-                    recent_corporate_actions=actions,
-                    financial_reports=[
-                        BackgroundReportInfo.from_entity(r) for r in mkt.financial_reports
-                    ],
-                    announcements=[
-                        BackgroundAnnouncementInfo.from_entity(a) for a in mkt.announcements
-                    ],
+                ),
+                self._scenario_service.list_financial_reports(
+                    coord,
+                    ListFinancialReportsParam(as_of=doc_as_of_date, limit=rep_cap),
+                ),
+                self._scenario_service.list_announcements(
+                    coord,
+                    ListAnnouncementsParam(
+                        as_of=doc_as_of_date,
+                        start_date=effective_ann_start,
+                        keyword=announcement_keyword,
+                        limit=min(100, ann_cap + 20),
+                    ),
                 ),
             )
 
+            reports_out = [
+                BackgroundReportInfo(
+                    doc_id=make_report_doc_id(
+                        sec_id, r.published_at, r.period_end, r.report_type.value,
+                    ),
+                    published_at=r.published_at,
+                    period_end=r.period_end,
+                    report_type=r.report_type.value,
+                    title=r.title,
+                )
+                for r in rep_detail.reports
+                if is_report_visible(r.published_at, cutoff_cst, r.published_datetime)
+            ][:rep_cap]
+
+            anns_out = [
+                BackgroundAnnouncementInfo(
+                    doc_id=(
+                        make_announcement_doc_id(sec_id, a.published_at, a.announcement_id)
+                        if a.local_pdf_path
+                        else None
+                    ),
+                    announcement_id=a.announcement_id,
+                    published_at=a.published_at,
+                    published_datetime=a.published_datetime,
+                    category=a.category.value,
+                    title=a.title,
+                )
+                for a in ann_detail.announcements
+                if is_announcement_visible(a.published_at, a.published_datetime, cutoff_cst)
+            ][:ann_cap]
+
+            return CompanyMarketBackgroundInfo(
+                security_id=sec_id,
+                exchange=sec.exchange.value,
+                code=sec.code,
+                currency=sec.currency.value,
+                price_summary=summary,
+                recent_corporate_actions=actions,
+                financial_reports=reports_out,
+                announcements=anns_out,
+            )
+
+        markets_out = await asyncio.gather(
+            *(_load_one_market(sec) for sec in company.securities),
+        )
         return CompanyBackgroundDetail(
-            as_of=manifest.as_of,
-            company_id=company_bg.company_id,
-            canonical_name=company_bg.canonical_name,
-            aliases=list(company_bg.aliases),
-            markets=markets_out,
+            as_of_cutoff=cutoff_cst,
+            market_as_of=market_as_of,
+            company_id=company.company_id,
+            canonical_name=company.canonical_name,
+            aliases=list(company.aliases),
+            markets=list(markets_out),
         )
 
     async def get_market_prices(
         self,
-        avatar: ResolvedAvatarIndex,
-        bvid: str,
-        cid: str,
         param: GetBackgroundMarketPricesParam,
     ) -> BackgroundMarketPricesDetail:
-        """校验目标证券属于当期白名单公司后，在硬锁 `as_of` 下实时返回 K 线明细。"""
-        manifest = await self._require_manifest(avatar, bvid, cid)
-        allowed_securities = {
-            sec.upper(): sec
-            for comp in manifest.companies
-            for sec in comp.active_markets
-        }
-        canonical_sec = allowed_securities.get(param.security_id.strip().upper())
-        if canonical_sec is None:
-            raise LookupError(
-                f"证券 '{param.security_id}' 不在当期客观背景白名单市场内",
-            )
-
-        coord = SecurityCoord.parse(canonical_sec)
+        """在无盘中泄露的物理时间锁下实时返回指定证券的 K 线明细。"""
+        cutoff_cst = parse_as_of_cutoff(param.as_of)
+        market_as_of = effective_market_as_of_date(cutoff_cst)
+        coord = SecurityCoord.parse(param.security_id.strip().upper())
         series = await self._scenario_service.get_market_prices(
             coord,
             GetMarketPricesParam(
-                as_of=manifest.as_of,
+                as_of=market_as_of,
                 adjustment=param.adjustment,
                 period=param.period,
                 limit=param.lookback_bars,
@@ -333,54 +433,228 @@ class BackgroundReadServiceImpl:
             security_id=series.security_id,
             canonical_name=series.canonical_name,
             currency=series.currency.value,
-            as_of=series.as_of,
+            as_of_cutoff=cutoff_cst,
+            market_as_of=market_as_of,
             adjustment=series.adjustment,
             period=series.period,
             bars=series.bars,
         )
 
+    async def _resolve_verified_pdf_rel_path(
+        self,
+        doc_id: str,
+        cutoff_cst: datetime,
+    ) -> str:
+        """依据 `doc_id` 向 `ScenarioReadService` 反查原件路径，并强制校验披露时刻 `<= cutoff_cst`。"""
+        cleaned = doc_id.strip()
+        parts = cleaned.split(":")
+        if len(parts) < 3:
+            raise LookupError(f"非法文档句柄格式：{doc_id!r}")
+
+        prefix = parts[0].lower()
+        security_id = parts[1].strip().upper()
+        try:
+            coord = SecurityCoord.parse(security_id)
+        except ValueError as exc:
+            raise LookupError(f"文档句柄中的证券标识非法：{doc_id!r}") from exc
+
+        if prefix == "fr":
+            if len(parts) != 4:
+                raise LookupError(f"非法财报文档句柄格式：{doc_id!r}")
+            pub_date = date.fromisoformat(parts[2])
+            if not is_report_visible(pub_date, cutoff_cst):
+                raise LookupError(
+                    f"时间锁拦截：财报 {doc_id} 披露日 {pub_date.isoformat()} 晚于当前观测时刻 {cutoff_cst.isoformat()}",
+                )
+            period_type_tag = parts[3]
+            rep_list = await self._scenario_service.list_financial_reports(
+                coord,
+                ListFinancialReportsParam(as_of=pub_date, limit=50),
+            )
+            for item in rep_list.reports:
+                tag = f"{item.period_end.isoformat()}_{item.report_type.value}"
+                if item.published_at == pub_date and tag == period_type_tag:
+                    if not is_report_visible(item.published_at, cutoff_cst, item.published_datetime):
+                        raise LookupError(
+                            f"精确时间锁拦截：财报 {doc_id} 披露时间 ({item.published_datetime or item.published_at}) "
+                            f"晚于当前观测时刻 {cutoff_cst.isoformat()}",
+                        )
+                    return item.local_pdf_path
+            raise LookupError(f"未在客观场景库中找到截至 {cutoff_cst.isoformat()} 已披露的财报：{doc_id}")
+
+        if prefix == "ann":
+            if len(parts) == 4:
+                pub_date = date.fromisoformat(parts[2])
+                ann_id = parts[3]
+                if pub_date > cutoff_cst.date():
+                    raise LookupError(
+                        f"时间锁拦截：公告 {doc_id} 披露日 {pub_date.isoformat()} 晚于当前观测时刻 {cutoff_cst.isoformat()}",
+                    )
+                ann_list = await self._scenario_service.list_announcements(
+                    coord,
+                    ListAnnouncementsParam(
+                        as_of=pub_date,
+                        start_date=pub_date,
+                        only_with_local_pdf=True,
+                        limit=100,
+                    ),
+                )
+            elif len(parts) == 3:
+                # 兼容旧版 3 段式 ann:<security_id>:<announcement_id>
+                ann_id = parts[2]
+                ann_list = await self._scenario_service.list_announcements(
+                    coord,
+                    ListAnnouncementsParam(
+                        as_of=cutoff_cst.date(),
+                        only_with_local_pdf=True,
+                        limit=100,
+                    ),
+                )
+            else:
+                raise LookupError(f"非法公告文档句柄格式：{doc_id!r}")
+
+            for item in ann_list.announcements:
+                if item.announcement_id != ann_id:
+                    continue
+                if not is_announcement_visible(item.published_at, item.published_datetime, cutoff_cst):
+                    raise LookupError(
+                        f"精确时间锁拦截：公告 {doc_id} 披露时间 ({item.published_datetime or item.published_at}) "
+                        f"晚于当前观测时刻 {cutoff_cst.isoformat()}",
+                    )
+                if not item.local_pdf_path:
+                    raise LookupError(f"公告 {doc_id} 无本地 PDF 原件")
+                return item.local_pdf_path
+            raise LookupError(
+                f"未找到截至 {cutoff_cst.isoformat()} 已公开披露的公告 PDF：{doc_id}（不存在或晚于当前时间锁）",
+            )
+
+        raise LookupError(f"不支持的文档句柄前缀：{doc_id!r}")
+
+    def _get_pdf_info_sync(self, rel_pdf_path: str, doc_id: str) -> PdfInfoEntity:
+        doc = _open_verified_pdf(self._workspace_root, self._scenario_root, rel_pdf_path, doc_id)
+        try:
+            toc = tuple(
+                PdfTocEntryEntity(level=int(lv), title=str(title).strip(), page=int(pg))
+                for lv, title, pg in doc.get_toc()[:200]
+            )
+            cover_preview = ""
+            if not toc and len(doc) > 0:
+                cover_preview = doc[0].get_text("text").strip()[:400]
+            return PdfInfoEntity(
+                doc_id=doc_id,
+                total_pages=len(doc),
+                toc=toc,
+                cover_preview=cover_preview,
+            )
+        finally:
+            doc.close()
+
+    def _search_pdf_sync(
+        self, rel_pdf_path: str, doc_id: str, query: str, max_hits: int,
+    ) -> PdfSearchResultEntity:
+        cleaned_q = query.strip()
+        if not cleaned_q:
+            raise ValueError("检索关键词 query 不能为空")
+        capped = max(1, min(30, max_hits))
+        doc = _open_verified_pdf(self._workspace_root, self._scenario_root, rel_pdf_path, doc_id)
+        try:
+            hits: list[PdfSearchHitEntity] = []
+            lower_q = cleaned_q.lower()
+            for idx in range(len(doc)):
+                text = doc[idx].get_text("text")
+                pos = text.lower().find(lower_q)
+                if pos == -1:
+                    continue
+                left = max(0, pos - 80)
+                right = min(len(text), pos + len(cleaned_q) + 140)
+                snippet = text[left:right].replace("\n", " ").strip()
+                hits.append(PdfSearchHitEntity(page=idx + 1, snippet=snippet))
+                if len(hits) >= capped:
+                    break
+            return PdfSearchResultEntity(
+                doc_id=doc_id,
+                query=cleaned_q,
+                total_pages=len(doc),
+                hits=tuple(hits),
+            )
+        finally:
+            doc.close()
+
+    def _read_pdf_pages_sync(
+        self, rel_pdf_path: str, doc_id: str, start_page: int, end_page: int,
+    ) -> PdfPagesEntity:
+        if start_page < 1 or end_page < start_page:
+            raise ValueError(f"非法页码区间：{start_page}..{end_page}")
+        if end_page - start_page + 1 > MAX_BACKGROUND_PDF_PAGES_PER_READ:
+            raise ValueError(
+                f"单次最多读取 {MAX_BACKGROUND_PDF_PAGES_PER_READ} 页 PDF（当前请求 {start_page}..{end_page}），"
+                "请先用 get_background_pdf_info 或 search_background_pdf 定位页码后再分页读取",
+            )
+        doc = _open_verified_pdf(self._workspace_root, self._scenario_root, rel_pdf_path, doc_id)
+        try:
+            total = len(doc)
+            if start_page > total:
+                raise ValueError(f"起始页 {start_page} 超过文档总页数 {total}")
+            actual_end = min(total, end_page)
+            pages_out: list[PdfPageContentEntity] = []
+            acc_chars = 0
+            truncated = False
+            for page_no in range(start_page, actual_end + 1):
+                text = doc[page_no - 1].get_text("text").strip()
+                if acc_chars + len(text) > MAX_BACKGROUND_PDF_CHARS_PER_READ:
+                    remain = max(0, MAX_BACKGROUND_PDF_CHARS_PER_READ - acc_chars)
+                    text = text[:remain] + "\n...[达到单次字符上限，请缩小页码范围续读]"
+                    pages_out.append(PdfPageContentEntity(page=page_no, text=text))
+                    truncated = True
+                    break
+                pages_out.append(PdfPageContentEntity(page=page_no, text=text))
+                acc_chars += len(text)
+            return PdfPagesEntity(
+                doc_id=doc_id,
+                total_pages=total,
+                start_page=start_page,
+                end_page=actual_end,
+                truncated=truncated,
+                pages=tuple(pages_out),
+            )
+        finally:
+            doc.close()
+
     async def get_pdf_info(
-        self, avatar: ResolvedAvatarIndex, bvid: str, cid: str, doc_id: str,
+        self, doc_id: str, as_of: str | date | datetime,
     ) -> BackgroundPdfInfoDetail:
-        """读取当期白名单 PDF 元信息与书签大纲。"""
-        manifest = await self._require_manifest(avatar, bvid, cid)
-        entity = await asyncio.to_thread(self._bg_repo.get_pdf_info, manifest, doc_id)
+        """读取经物理时间锁校验后的受控 PDF 元信息与书签大纲。"""
+        cutoff_cst = parse_as_of_cutoff(as_of)
+        rel_path = await self._resolve_verified_pdf_rel_path(doc_id, cutoff_cst)
+        entity = await asyncio.to_thread(self._get_pdf_info_sync, rel_path, doc_id)
         return BackgroundPdfInfoDetail.from_entity(entity)
 
     async def search_pdf(
         self,
-        avatar: ResolvedAvatarIndex,
-        bvid: str,
-        cid: str,
         doc_id: str,
+        as_of: str | date | datetime,
         query: str,
         *,
         max_hits: int = 15,
     ) -> BackgroundPdfSearchDetail:
-        """在当期白名单 PDF 内按关键词检索命中页码与局部上下文摘录。"""
-        manifest = await self._require_manifest(avatar, bvid, cid)
-        entity = await asyncio.to_thread(
-            self._bg_repo.search_pdf, manifest, doc_id, query, max_hits=max_hits,
-        )
+        """在经物理时间锁校验后的受控 PDF 内按关键词检索命中页码与上下文摘录。"""
+        cutoff_cst = parse_as_of_cutoff(as_of)
+        rel_path = await self._resolve_verified_pdf_rel_path(doc_id, cutoff_cst)
+        entity = await asyncio.to_thread(self._search_pdf_sync, rel_path, doc_id, query, max_hits)
         return BackgroundPdfSearchDetail.from_entity(entity)
 
     async def read_pdf_pages(
         self,
-        avatar: ResolvedAvatarIndex,
-        bvid: str,
-        cid: str,
         doc_id: str,
+        as_of: str | date | datetime,
         *,
         start_page: int,
         end_page: int,
     ) -> BackgroundPdfPagesDetail:
-        """按页码区间分页读取当期白名单 PDF 正文（硬上限 10 页）。"""
-        manifest = await self._require_manifest(avatar, bvid, cid)
+        """按页码区间分页读取经物理时间锁校验后的受控 PDF 正文（硬上限 10 页）。"""
+        cutoff_cst = parse_as_of_cutoff(as_of)
+        rel_path = await self._resolve_verified_pdf_rel_path(doc_id, cutoff_cst)
         entity = await asyncio.to_thread(
-            self._bg_repo.read_pdf_pages,
-            manifest,
-            doc_id,
-            start_page=start_page,
-            end_page=end_page,
+            self._read_pdf_pages_sync, rel_path, doc_id, start_page, end_page,
         )
         return BackgroundPdfPagesDetail.from_entity(entity)

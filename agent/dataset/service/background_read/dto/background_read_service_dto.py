@@ -1,17 +1,13 @@
-"""定义冻结数据集伴生客观背景只读服务（`BackgroundReadService`）的输入与输出 DTO。"""
+"""定义面向纯物理时间锁 `as_of` 的客观背景与 PDF 只读服务（`BackgroundReadService`）输入/输出 DTO。"""
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated, Self
 
 from pydantic import BaseModel, Field
 
 from agent.dataset.entity.background_entity import (
-    BackgroundAnnouncementMetaEntity,
-    BackgroundCompanyEntryEntity,
-    BackgroundReportMetaEntity,
-    MarketDataRefEntity,
     PdfInfoEntity,
     PdfPageContentEntity,
     PdfPagesEntity,
@@ -21,13 +17,14 @@ from agent.dataset.entity.background_entity import (
 )
 from scenario.common.enums import BarPeriod, PriceAdjustmentMode
 from scenario.knowledge.service.scenario_read.dto.scenario_read_service_dto import (
+    CompanyInfo,
     CorporateActionInfo,
     PriceBarInfo,
 )
 
 
 class BackgroundCompanyCatalogItem(BaseModel, frozen=True):
-    """单期背景概览中的单家公司精简目录项（不含任何本地路径或视频标题）。"""
+    """客观背景检索返回的单家公司精简目录项（不含任何本地路径或视频标题）。"""
 
     #: 场景库全局唯一公司整数 ID。
     company_id: int
@@ -35,66 +32,33 @@ class BackgroundCompanyCatalogItem(BaseModel, frozen=True):
     canonical_name: str
     #: 公司别名列表。
     aliases: list[str]
-    #: 截至观测日活跃上市的证券标识列表（如 `["SZSE.000002", "HKEX.02202"]`）。
+    #: 已登记上市证券标识列表（如 `["SZSE.000002", "HKEX.02202"]`）。
     active_markets: list[str]
 
     @classmethod
-    def from_entity(cls, entity: BackgroundCompanyEntryEntity) -> Self:
-        """从背景总表公司条目实体构造输出 DTO。
-
-        :param entity: 公司目录项实体。
-        :returns: 精简公司目录项 DTO。
-        """
+    def from_company_info(cls, info: CompanyInfo) -> Self:
+        """从场景只读服务的 `CompanyInfo` 构造精简公司目录项 DTO。"""
         return cls(
-            company_id=entity.company_id,
-            canonical_name=entity.canonical_name,
-            aliases=list(entity.aliases),
-            active_markets=list(entity.active_markets),
+            company_id=info.company_id,
+            canonical_name=info.canonical_name,
+            aliases=list(info.aliases),
+            active_markets=[sec.security_id for sec in info.securities],
         )
 
 
-class BackgroundOverviewDetail(BaseModel, frozen=True):
-    """单期视频的客观背景轻概览 DTO（缺失背景时以 `available=False` 优雅降级）。"""
+class BackgroundCompanySearchDetail(BaseModel, frozen=True):
+    """在物理时间锁 `as_of` 下按关键词检索已登记公司的结果 DTO。"""
 
-    #: 该期视频是否已落盘客观背景快照。
-    available: bool
-    #: 客观背景观测截止日（时间锁上限）；无背景时为空。
-    as_of: date | None = None
-    #: 本期涉及的公司精简目录列表。
+    #: 生效的精确观测截止时刻（东八区 ISO 8601）。
+    as_of_cutoff: datetime
+    #: 检索关键词。
+    query: str
+    #: 匹配的公司列表。
     companies: list[BackgroundCompanyCatalogItem] = Field(default_factory=list)
-    #: 本期已授权可按需分页读取的本地 PDF 总数。
-    allowed_pdf_count: int = 0
-
-
-class MarketDataRefInfo(BaseModel, frozen=True):
-    """单只证券在本地行情真源中的可用范围提示 DTO。"""
-
-    #: 最早可用交易日。
-    earliest_trade_date: date | None
-    #: 截至观测日最晚可用交易日。
-    latest_trade_date: date | None
-    #: 截至观测日可用日线根数。
-    bars_count_up_to_as_of: int
-    #: 截至观测日已生效除权事件数。
-    corporate_actions_count_up_to_as_of: int
-
-    @classmethod
-    def from_entity(cls, entity: MarketDataRefEntity) -> Self:
-        """从行情范围索引实体构造输出 DTO。
-
-        :param entity: 行情范围索引实体。
-        :returns: 行情范围提示 DTO。
-        """
-        return cls(
-            earliest_trade_date=entity.earliest_trade_date,
-            latest_trade_date=entity.latest_trade_date,
-            bars_count_up_to_as_of=entity.bars_count_up_to_as_of,
-            corporate_actions_count_up_to_as_of=entity.corporate_actions_count_up_to_as_of,
-        )
 
 
 class LivePriceTechnicalSummary(BaseModel, frozen=True):
-    """在 `as_of` 时间锁下由原始日线实时计算的高信息密度行情技术摘要（零磁盘冗余）。"""
+    """在无盘中泄露的日线截止日下由原始日线实时计算的高信息密度行情技术摘要（零磁盘冗余）。"""
 
     #: 最新交易日。
     latest_trade_date: date
@@ -147,11 +111,11 @@ class LivePriceTechnicalSummary(BaseModel, frozen=True):
 
 
 class BackgroundReportInfo(BaseModel, frozen=True):
-    """单条财报目录信息 DTO（以 `doc_id` 代理 PDF，绝不暴露硬盘路径）。"""
+    """单条历史财报目录信息 DTO（以确定性 `doc_id` 代理本地 PDF，绝不暴露硬盘路径）。"""
 
-    #: 本地 PDF 句柄（非空时可传给 PDF 工具按需分页读）。
+    #: 本地 PDF 句柄（`fr:<security_id>:<published_at>:<period_end>_<report_type>`）。
     doc_id: str | None
-    #: 披露日期。
+    #: 法定披露日期。
     published_at: date
     #: 报告期截止日。
     period_end: date
@@ -160,46 +124,26 @@ class BackgroundReportInfo(BaseModel, frozen=True):
     #: 官方标题。
     title: str
 
-    @classmethod
-    def from_entity(cls, entity: BackgroundReportMetaEntity) -> Self:
-        """从财报元数据实体构造输出 DTO。"""
-        return cls(
-            doc_id=entity.doc_id,
-            published_at=entity.published_at,
-            period_end=entity.period_end,
-            report_type=entity.report_type,
-            title=entity.title,
-        )
-
 
 class BackgroundAnnouncementInfo(BaseModel, frozen=True):
-    """单条法定公告目录信息 DTO（以 `doc_id` 代理 PDF，绝不暴露硬盘路径）。"""
+    """单条历史法定公告目录信息 DTO（以确定性 `doc_id` 代理本地 PDF，绝不暴露硬盘路径）。"""
 
-    #: 本地 PDF 句柄（无本地 PDF 原件时为 None）。
+    #: 本地 PDF 句柄（`ann:<security_id>:<published_at>:<announcement_id>`，无本地原件时为空）。
     doc_id: str | None
     #: 公告唯一标识。
     announcement_id: str
     #: 披露日期。
     published_at: date
+    #: 精确披露时间字符串（如有）。
+    published_datetime: str | None = None
     #: 公告分类编码。
     category: str
     #: 官方标题。
     title: str
 
-    @classmethod
-    def from_entity(cls, entity: BackgroundAnnouncementMetaEntity) -> Self:
-        """从公告元数据实体构造输出 DTO。"""
-        return cls(
-            doc_id=entity.doc_id,
-            announcement_id=entity.announcement_id,
-            published_at=entity.published_at,
-            category=entity.category,
-            title=entity.title,
-        )
-
 
 class CompanyMarketBackgroundInfo(BaseModel, frozen=True):
-    """单家公司在单个上市市场下的客观背景与实时行情摘要 DTO。"""
+    """单家公司在单个上市市场下的实时客观背景与历史文档目录 DTO。"""
 
     #: 标准上市证券标识。
     security_id: str
@@ -209,23 +153,23 @@ class CompanyMarketBackgroundInfo(BaseModel, frozen=True):
     code: str
     #: 交易币种。
     currency: str
-    #: 本地行情真源可用范围。
-    market_data_ref: MarketDataRefInfo
     #: 实时计算的行情技术摘要（当 `include_price_summary=False` 或无行情时为空）。
     price_summary: LivePriceTechnicalSummary | None = None
     #: 近一年已生效的除权除息事件列表。
     recent_corporate_actions: list[CorporateActionInfo] = Field(default_factory=list)
-    #: 截至观测日的近期财报目录列表。
+    #: 截至观测时刻的历史财报目录列表（倒序，支持多年度历史回查）。
     financial_reports: list[BackgroundReportInfo] = Field(default_factory=list)
-    #: 截至观测日的近期法定公告目录列表。
+    #: 截至观测时刻的法定公告目录列表（严格过滤同日盘后未披露公告，支持按日期与关键词回查）。
     announcements: list[BackgroundAnnouncementInfo] = Field(default_factory=list)
 
 
 class CompanyBackgroundDetail(BaseModel, frozen=True):
-    """单家公司在指定观测时点下的完整按需客观背景详情 DTO。"""
+    """单家公司在精确物理时间锁 `as_of_cutoff` 下的完整客观背景详情 DTO。"""
 
-    #: 观测截止日期（时间锁上限）。
-    as_of: date
+    #: 生效的精确观测截止时刻（东八区 ISO 8601）。
+    as_of_cutoff: datetime
+    #: 日线行情实际采用的截止交易日（15:00 前盘中观测自动回退至 T-1 收盘）。
+    market_as_of: date
     #: 场景库全局唯一公司整数 ID。
     company_id: int
     #: 公司标准中文简称。
@@ -237,7 +181,7 @@ class CompanyBackgroundDetail(BaseModel, frozen=True):
 
 
 class BackgroundMarketPricesDetail(BaseModel, frozen=True):
-    """在硬锁 `as_of` 下按需实时返回的证券 K 线序列详情 DTO。"""
+    """在精确物理时间锁下实时返回的证券 K 线序列详情 DTO。"""
 
     #: 标准上市证券标识。
     security_id: str
@@ -245,8 +189,10 @@ class BackgroundMarketPricesDetail(BaseModel, frozen=True):
     canonical_name: str
     #: 计价币种。
     currency: str
-    #: 硬锁生效的观测截止日。
-    as_of: date
+    #: 生效的精确观测截止时刻（东八区 ISO 8601）。
+    as_of_cutoff: datetime
+    #: 日线行情实际采用的截止日（15:00 前自动回退 T-1）。
+    market_as_of: date
     #: 生效复权口径。
     adjustment: PriceAdjustmentMode
     #: 生效 K 线周期。
@@ -378,13 +324,15 @@ class BackgroundPdfPagesDetail(BaseModel, frozen=True):
 
 
 class GetBackgroundMarketPricesParam(BaseModel, frozen=True):
-    """按需实时查询背景白名单证券 K 线明细的参数 DTO（`as_of` 由服务端强制锁定，不开放传入）。"""
+    """在精确物理时间锁下按需实时查询证券 K 线明细的参数 DTO。"""
 
-    #: 目标上市证券标识（必须属于当期背景白名单公司）。
+    #: 目标上市证券标识（如 `SZSE.000002`、`HKEX.02202`）。
     security_id: Annotated[str, Field(min_length=3, max_length=48)]
+    #: 精确物理时间锁（ISO 日期 `YYYY-MM-DD` 或带时区时间戳，15:00 前盘中自动回退 T-1）。
+    as_of: str | date | datetime
     #: K 线周期枚举（默认日线）。
     period: BarPeriod = BarPeriod.DAILY
-    #: 复权口径枚举（默认以观测日为锚点的定点前复权，可选 `none` 查看当时真实不复权价）。
+    #: 复权口径枚举（默认以截止日为锚点的定点前复权，可选 `none` 查看当时真实不复权价）。
     adjustment: PriceAdjustmentMode = PriceAdjustmentMode.FORWARD_AS_OF
     #: 返回最近 N 根 K 线（硬上限 120 根防止撑爆上下文）。
     lookback_bars: Annotated[int, Field(strict=True, ge=1, le=120)] = 60
