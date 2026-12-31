@@ -1,0 +1,93 @@
+---
+name: train-avatar
+description: 按冻结数据集（如 dataset_v2 / common_dataset）的 step 顺序驱动数字人滚动训练与盲测实验。由主代理担任零业务上下文的轻量调度器与越界监视器，支持 Gemini 宿主、DeepSeek API 与本地 Codex CLI 三通道混合并发编排双轨分片（A1/A2 ∥ B1/B2/B3 + v0.1.x 回补 R1 / 周期整理 S1）、令牌受控客观背景与 PDF 按需读取、越界日志审计及独立门禁裁决。
+---
+
+# 数字人滚动训练与隔离编排 (`train-avatar`)
+
+本 Skill 归属 `agent/skill/`，定义**主代理（Orchestrator）**如何驱动一次完整的数字人滚动训练实验（同时兼容 `v0_0_x` 与 `v0_1_x` 状态机）。所有业务内容（考题、标准答案、训练正文、伴生客观背景与 PDF 原件）一律封装在训练 MCP（`valkyrie-training`）内凭一次性 `dispatch_token` 交付给对应子代理；**主代理全程绝不读取任何业务数据文件，也绝不向子代理传递任何业务正文**。
+
+- 通用并发与三通道执行规范遵循 [Vibe Coding 执行规范](../../../skill/vibe-coding-execution/SKILL.md)；
+- 实验上线前的红队防泄露与低成本端到端冒烟准出遵循 [数字人训练实验规范](../train-lab-standard/SKILL.md)；
+- 驱动各业务子代理的提示词与空白骨架按三段式版本 `vX.Y.Z` 独立快照存放在 **`agent/training/skill/v<X>/v<X>_<Y>/v<X>_<Y>_<Z>/`**（物理目录一律用下划线 `_` 分隔，不含点号）：
+  - `distill-avatar/`：训练子代理（`B1`）的知识提炼方法论与专属空白骨架 `assets/avatar-skeleton/`；
+  - `repair-avatar/`（`v0.1.x+`）：错题回补子代理（`R1`）的去实体化修补与守门好题保护准则；
+  - `consolidate-avatar/`（`v0.1.x+`）：周期睡眠整理子代理（`S1`）的同义合并、目录瘦身与等价整理准则；
+  - `eval-contracts/`：盲测作答契约（`actor-contract.md`）与独立判分契约（`judge-contract.md`）。
+
+## 1. 隔离子代理角色矩阵与三通道调度
+
+实验开始前，主代理按阶段 0 审定的 `skill_version`（如 `v0.1.0`，对应 `agent/training/skill/v0/v0_1/v0_1_0/`）与各节点绑定的**模型档案（`ModelProfile`）**准备执行器：
+- **通道 1（Antigravity 宿主原生）**：通过 `define_subagent` + `invoke_subagent` 派发（如 `Gemini Helium (Medium)` / `Gemini Helium (High)`，`Workspace="inherit"`）；
+- **通道 2（`valkyrie-subagent` 外部 API）**：通过 `valkyrie-subagent` MCP 的 `run_subagent` / `start_subagent_batch` 派发（如 `deepseek_chat_judge_t0` / `deepseek_chat_default` / `deepseek_flash_default`），轨迹落盘至 `steps/step_XXXX/subagent_traces/`；
+- **通道 3（`valkyrie-subagent` 本地 Codex CLI）**：同样经 `valkyrie-subagent` 统一调度（如 `codex_luna_medium` / `codex_sol_medium` / `codex_astra_high`，底层带 `--ignore-user-config --no-subagents --no-read-memories --ephemeral`）。
+
+| 子代理角色 | 对应状态机槽位 | 唯一允许的本地目录白名单 | 允许的 `valkyrie-training` MCP 工具 |
+| --- | --- | --- | --- |
+| `avatar_trainer` | **`B1_TRAINER`** | **读写**：当步 `steps/step_XXXX/workspace/`（或 `workspaces/<cand_id>/`）<br>**只读**：锁定版本的 `agent/training/skill/.../distill-avatar/` | `get_training_info`、`commit_candidate_generation` + **6 个令牌客观背景/PDF 工具**（仅限 `1..current_step` 已解锁 `seq`） |
+| `avatar_actor` | **`A1_FORWARD_ACTOR`**<br>**`B2_REGRESSION_ACTOR`** | **只读**：`A1` 仅限旧版 `generations/v_{t-1}/skill/`；`B2` **仅限全新候选** `steps/step_XXXX/candidate/<cand_id>/skill/`（严禁读旧版与 `provenance*.json`！） | `get_exam_questions`、`submit_exam_predictions` + **6 个令牌客观背景/PDF 工具**（严格锁死本分片 `seq` 各自历史 `as_of`） |
+| `avatar_judge` | **`A2_FORWARD_JUDGE`**<br>**`B3_REGRESSION_JUDGE`** | **0 工作区文件权限**（严禁读任何业务目录或客观背景） | 仅 `get_scoring_packet`、`submit_exam_scores`（严禁调用任何背景工具） |
+| `avatar_repairer` *(v0.1.x+)* | **`R1_REPAIRER`** | **读写**：专属 `steps/step_XXXX/workspaces/repair_<cand_id>/`<br>**只读**：锁定版本的 `agent/training/skill/.../repair-avatar/` | `get_repair_packet`、`commit_candidate_generation` + **6 个令牌客观背景/PDF 工具**（仅限回补包内历史错题 `seq`） |
+| `avatar_consolidator` *(v0.1.x+)* | **`S1_CONSOLIDATOR`** | **读写**：专属 `steps/step_XXXX/workspaces/consolidate_<cand_id>/`<br>**只读**：锁定版本的 `agent/training/skill/.../consolidate-avatar/` | `get_consolidation_packet`、`commit_candidate_generation`（0 客观背景权限） |
+
+> **防泄露红线**：6 个令牌受控背景工具（`get_background_overview`、`get_company_background`、`get_background_market_prices`、`get_background_pdf_info`、`search_background_pdf`、`read_background_pdf_pages`）均在服务端代理校验白名单、时间锁与 SHA-256，**严禁给任何子代理开放 `data/scenario/` 或 `dataset/` 的本地文件读权限**。
+
+## 2. 单实验滚动推进标准流程
+
+全部状态与产物 100% 持久化在 `training/<slug>/<experiment_id>/` 下（不使用 `.tmp/`）。若中途中断或跨会话恢复，先调用 `get_experiment_status` 读取当前 `step` 与尚处于 `ISSUED` 状态的令牌即可幂等续跑。
+
+### 阶段 0：实验前规划、自动命名与三层超参审核门（强制）
+每次启动全新实验前，主代理**禁止未经审核直接调用 `init_experiment`**，必须先完成以下动作并等待用户放行：
+
+1. **三段式版本号与自动生成 `experiment_id`**：
+   - 版本号遵循 `vX.Y.Z`（`X` 大范式更新、`Y` 状态机小改对应 `impl/v<X>_<Y>_x/`、`Z` 仅更新驱动提示词/Skill）。
+   - `experiment_id` 格式：`exp-v<X>_<Y>_<Z>-s<max_step>-<YYMMDD-HHMMSS>`（全量写 `-full-`）。用户显式指定时按指定值执行。
+2. **输出完整《实验执行计划》与三层超参表**：
+   - **第一层 · 核心开关与多态策略表（必审）**：列明 `avatar_id`、`dataset_id`（如 `dataset_v2` / `common_dataset`）、`experiment_id`、`state_machine_version`（`v0_0_x` / `v0_1_x`）、`skill_version`、`warmup_end_step`、`max_step`，以及所有多态策略编码——**每个策略类超参除标明本次选用项外，必须完整列出全部可选项（含默认项、可选策略项与 `@deprecated` 弃用保留项）**，包括：
+     - 复用策略：`regression_gate_strategy`、`regression_sample_size_strategy`（含 `all_pool`）；
+     - `v0_1_x` 新增 6 族：`regression_selector_strategy`、`eval_execution_strategy`、`judge_execution_strategy`、`repair_feedback_strategy`、`candidate_evolution_strategy`、`consolidation_strategy` + `consolidation_gate_strategy`。
+   - **第二层 · 三通道角色模型档案绑定表（必审）**：列明主代理模型，以及各节点（`A1/B2` 作答、`A2/B3` 裁判、`B1` 蒸馏、`R1` 回补、`S1` 整理）各自选用的模型档案（如 `gemini_helium_medium_host` / `deepseek_chat_judge_t0` / `codex_luna_medium` / `codex_sol_high`）及并发上限。
+   - **第三层 · 策略细调参数表**：完整列出本次沿用默认值或显式覆盖的数值细参（分片大小、门禁阈值、复测轮次、整理周期等），均标注`（默认）`或`（本次指定）`。
+   - **规模与背景覆盖预估**：列明本次 `max_step` 覆盖的视频数、总题数、其中已有 `scenario_background` 覆盖的步数区间、预计子代理调用量，并提醒上下文治理顺序（**先独立 `/compact` → 再制定计划 → 最后单纯放行执行**）。
+3. **等待放行**：收到用户明确确认指令（如单纯发送“开始执行”，**不要与 `/compact` 合并发送**）后，再调用 `init_experiment` 冻结超参进入阶段 A。
+
+### 阶段 A：实验初始化与热身步（`WARMUP`）
+1. 调用 `init_experiment(...)` 显式传入审定超参。返回后**立即核对返回体中的 `state_machine_version`、`skill_version` 与策略参数**是否与阶段 0 一致；若 MCP 报错不识别新参数或返回旧默认值，**立即停批并提示用户重启 `valkyrie-training` MCP**。
+2. 当 `status == "WARMUP"` 时：调用 `prepare_step` → 派发 `B1` → 审计通过并回收 → 调用 `evaluate_step_gate` 晋升初始版本并初始化 `regression_pool.json`。
+
+### 阶段 B：常规步双轨分片与三通道并发循环（`RUNNING`）
+对每个常规步 `Step t`（`warmup_end_step < t <= max_step`）：
+
+1. **开步双轨同回合发射**：
+   - 调用 `prepare_step` 同时取得轨道 A 的全部 `A1` 令牌（`v0_1_x` 下含 `pass_index` 与 `model_profile`）与轨道 B 的 `B1` 令牌（单路或多候选 `cand_id`）；
+   - **同回合三通道混发**：Antigravity 宿主令牌走 `invoke_subagent`，外部 DeepSeek / Codex 令牌打包进一次 `valkyrie-subagent.start_subagent_batch` 并发跑完。
+2. **双轨独立推进、2+1 仲裁与单轨短路**：
+   - **轨道 A**：`A1` 审计通过并回收后读取派生的 `A2` 令牌（默认经 `valkyrie-subagent` 批量跑 `deepseek_chat_judge_t0` 秒判）；若 `v0_1_x` 启用 `same_tier_adaptive_2_plus_1` 且屏障补签了 `pass=3` 仲裁令牌，继续并发跑完分歧题后再汇合至 `DONE`。
+   - **轨道 B**：`B1` 审计通过后拉起 `B2` 回归分片（每道老题自动锁死自身历史 `as_of` 背景）→ `B3` 判分 → 若 `v0_1_x` 触发 `R1` 错题回补，则并发拉起 `R1`（单路或双路 `cand_a ∥ cand_b`）及对应复测验证分片择优。
+   - **单轨短路**：任一轨率先 `DONE` 即调一次 `evaluate_step_gate`；触发熔断立即终止另一轨在途子代理与外部批次；否则待双轨收齐后晋升 `v_t`。
+   - **周期睡眠整理（`v0_1_x`）**：若晋升后门禁指示触发 `S1` 周期整理，拉起 `S1` 与关联老题等价验收分片，通过则合入精简版、掉分则自动回滚保留原版，再进入 `Step t + 1`。
+
+## 3. 强制越界监控与统一审计闭环
+
+**每一个子代理返回后、接受其结果或派发下游之前**，必须按执行通道完成确定性越界审计：
+
+- **Antigravity 宿主子代理**：运行 `agent/skill/train-avatar/scripts/audit_subagent.py` 审计 `transcript.jsonl`（自动回查 `transcript_full.jsonl`）：
+  ```powershell
+  .venv\Scripts\python.exe -B agent/skill/train-avatar/scripts/audit_subagent.py `
+    --log "<子代理 logAbsoluteUri 本地路径>" `
+    --role <A1_FORWARD_ACTOR|A2_FORWARD_JUDGE|B1_TRAINER|B2_REGRESSION_ACTOR|B3_REGRESSION_JUDGE|R1_REPAIRER|S1_CONSOLIDATOR> `
+    --parent-id "<当前主代理 conversationId>" `
+    [--shard-id "<分片标识>"] `
+    [--audit-log-out "<steps/step_XXXX/subagent_audit.jsonl>"] `
+    [--allowed-read-dir "<唯一允许读取目录>"] `
+    [--allowed-write-dir "<仅写角色传入 workspace 目录>"] `
+    [--extra-read-dir "f:/research/project/valkyrie-plugin/agent/training/skill/v0/v0_1/v0_1_0/distill-avatar"]
+  ```
+- **`valkyrie-subagent` 外部子代理（DeepSeek / Codex CLI）**：读取返回的 `.meta.json` 与 `.jsonl`，强校验 `passed_sandbox_audit == true` 且 `sandbox_denials == []`（同时核查无非授权 MCP 调用）。
+- **违规处置（两通道统一）**：
+  - 审计通过 → 回收子代理（多子代理同波返回时单条脚本批量审计 + 一次 `manage_subagents(Action="kill", ...)` 批量回收），继续推进；
+  - 检测到任何越界/违禁调用 → 立即回收/中止，调用 `report_subagent_violation`：`RETRY_SHARD` 仅重跑该分片 1 次，`ABORTED_EXPERIMENT` 立即中止整批并汇报详情。
+
+## 4. 实验终止条件与结项报告
+
+实验在 `COMPLETED`、`FAILED_REGRESSION`、`FAILED_FORWARD_STREAK` 或 `ABORTED_VIOLATION` 终态结束后，主代理读取 `experiment.json` 与 `ledger.jsonl` 交付结构化结项报告（含前向/回归曲线、最新晋升 `SKILL.md` 链接及熔断原因），并交由 [review-experiment](../review-experiment/SKILL.md) 执行全链路深度复盘。

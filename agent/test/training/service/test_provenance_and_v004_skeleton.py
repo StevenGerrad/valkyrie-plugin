@@ -56,7 +56,7 @@ from ingestion.storage.impl.local_file.avatar_repository_impl import (
     LocalAvatarRepository,
 )
 
-_REAL_SKILL_ROOT = (Path(__file__).resolve().parents[3] / "skill").resolve()
+_REAL_SKILL_ROOT = (Path(__file__).resolve().parents[3] / "training" / "skill").resolve()
 
 
 @dataclass(frozen=True)
@@ -315,14 +315,14 @@ class TestProvenanceMergerAndV004Workflow(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             build_synthetic_workspace(root)
-            shutil.copytree(_REAL_SKILL_ROOT, root / "agent" / "skill", dirs_exist_ok=True)
+            shutil.copytree(_REAL_SKILL_ROOT, root / "agent" / "training" / "skill", dirs_exist_ok=True)
 
             avatar_service = AvatarReadServiceImpl(LocalAvatarRepository(root / "data"))
             dataset_repo = LocalFrozenDatasetRepository(root / "dataset")
             state_repo = LocalExperimentStateRepository(root / "training")
             eval_repo = LocalEvaluationShardRepository(root / "training")
             snapshot_repo = LocalGenerationSnapshotRepository(
-                root / "training", root / "agent" / "skill",
+                root / "training", root / "agent" / "training" / "skill",
             )
             ctrl = TrainingControlServiceImpl(
                 avatar_service, dataset_repo, state_repo, eval_repo, snapshot_repo,

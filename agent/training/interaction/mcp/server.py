@@ -752,14 +752,14 @@ def main() -> None:
         "--skeleton-dir",
         type=Path,
         default=None,
-        help="可选：显式覆盖冷启动首步复制的空白数字人骨架目录（默认按实验 skill_version 从 agent/skill/ 动态寻址）",
+        help="可选：显式覆盖冷启动首步复制的空白数字人骨架目录（默认按实验 skill_version 从 agent/training/skill/ 动态寻址）",
     )
     args = parser.parse_args()
     if args.avatar_id is not None and args.avatar_id <= 0:
         parser.error("--avatar-id 必须是正整数")
 
     workspace = args.workspace.resolve()
-    skill_root = (workspace / "agent" / "skill").resolve()
+    skill_root = (workspace / "agent" / "training" / "skill").resolve()
     skeleton_override = args.skeleton_dir.resolve() if args.skeleton_dir is not None else None
     training_root = workspace / "training"
     avatar_repo = LocalAvatarRepository(workspace / "data")

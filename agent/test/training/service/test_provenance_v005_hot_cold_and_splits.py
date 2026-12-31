@@ -60,7 +60,7 @@ from ingestion.storage.impl.local_file.avatar_repository_impl import (
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
-_REAL_SKILL_ROOT = (_REPO_ROOT / "agent" / "skill").resolve()
+_REAL_SKILL_ROOT = (_REPO_ROOT / "agent" / "training" / "skill").resolve()
 
 
 @dataclass(frozen=True)
@@ -359,14 +359,14 @@ class TestProvenanceV005HotColdAndSplits(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             build_synthetic_workspace(root)
-            shutil.copytree(_REAL_SKILL_ROOT, root / "agent" / "skill", dirs_exist_ok=True)
+            shutil.copytree(_REAL_SKILL_ROOT, root / "agent" / "training" / "skill", dirs_exist_ok=True)
 
             avatar_service = AvatarReadServiceImpl(LocalAvatarRepository(root / "data"))
             dataset_repo = LocalFrozenDatasetRepository(root / "dataset")
             state_repo = LocalExperimentStateRepository(root / "training")
             eval_repo = LocalEvaluationShardRepository(root / "training")
             snapshot_repo = LocalGenerationSnapshotRepository(
-                root / "training", root / "agent" / "skill",
+                root / "training", root / "agent" / "training" / "skill",
             )
             ctrl = TrainingControlServiceImpl(
                 avatar_service, dataset_repo, state_repo, eval_repo, snapshot_repo,
@@ -537,7 +537,7 @@ class TestProvenanceV005HotColdAndSplits(unittest.TestCase):
                 encoding="utf-8",
             )
             audit_out = root / "steps" / "step_0001" / "subagent_audit.jsonl"
-            audit_script = _REPO_ROOT / "skill" / "train-avatar" / "scripts" / "audit_subagent.py"
+            audit_script = _REPO_ROOT / "agent" / "skill" / "train-avatar" / "scripts" / "audit_subagent.py"
             proc = subprocess.run(
                 [
                     sys.executable,

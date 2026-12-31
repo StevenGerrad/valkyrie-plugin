@@ -37,7 +37,7 @@ def build_synthetic_workspace(root: Path) -> Path:
     )
 
     skeleton_v1 = (
-        root / "agent" / "skill" / "v0" / "v0_0" / "v0_0_1"
+        root / "agent" / "training" / "skill" / "v0" / "v0_0" / "v0_0_1"
         / "distill-avatar" / "assets" / "avatar-skeleton"
     )
     (skeleton_v1 / "references" / "companies").mkdir(parents=True, exist_ok=True)
@@ -50,7 +50,7 @@ def build_synthetic_workspace(root: Path) -> Path:
     (skeleton_v1 / "references" / "companies" / "_README.md").write_text("# 公司卡说明\n", encoding="utf-8")
 
     skeleton_v2 = (
-        root / "agent" / "skill" / "v0" / "v0_0" / "v0_0_2"
+        root / "agent" / "training" / "skill" / "v0" / "v0_0" / "v0_0_2"
         / "distill-avatar" / "assets" / "avatar-skeleton"
     )
     (skeleton_v2 / "references").mkdir(parents=True, exist_ok=True)

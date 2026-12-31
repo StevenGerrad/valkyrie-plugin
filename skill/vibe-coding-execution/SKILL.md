@@ -37,6 +37,8 @@ description: 用本地 Vibe Coding 工具（如 Codex、Antigravity、WorkBuddy�
 
 - 默认选用当前宿主子流程约定的轻量生产档；宿主不提供模型选择参数时按宿主子流程记为宿主默认；用户显式指定其他模型或显式要求继承主代理模型时，按用户选择派工。具体参见对应宿主子流程（[Codex](references/codex.md#创建与模型) / [Antigravity](references/antigravity.md#模型策略与档位对照表) / [WorkBuddy](references/workbuddy.md#创建与模型)）。
 - **纯确定性本地批处理不派子代理**：零语义加工、本地确定性脚本数秒可完成的批量转换/索引生成（如生成 `scenario_background`、索引重建、哈希校验）直接运行脚本完成（0 大模型生成 Token），不为了形式并行额外启动子代理浪费上下文；仅在需要并发网络 IO 排障或语义理解加工的批次才启用子代理。
+- **三通道异构执行器与成本分工（Antigravity ∥ DeepSeek API ∥ 本地 Codex CLI）**：当任务支持外部隔离沙箱子代理（`valkyrie-subagent`）时，按场景合理匹配执行通道——高交互/长上下文主力任务走宿主原生子代理（Gemini）；零方差批量判分（`T=0`）与低成本开发冒烟优先走 `valkyrie-subagent`（DeepSeek API）；多模型交叉验证或复杂独立编码/重构可经 `valkyrie-subagent` 调用本机非交互 `codex exec`（详见 [Codex 外部被调规范](references/codex.md#作为外部被调子代理运行非交互-codex-exec-隔离调用规范)）。
+- **本地 MCP 代码改动后的验活与重启门**：修改任何本地 MCP 服务代码（如 `valkyrie-training`、`valkyrie-scenario`、`valkyrie-subagent`）后，必须先用真实 stdio `Client` 单测验证工具注册与完整参数 Schema（兼容 MCP SDK v2 `input_schema` / `is_error` / `structured_content`），并在进入正式批次前提示用户重启常驻 MCP、首调核对参数回显，杜绝旧进程缓存导致的隐性漂移。
 - 使用独立上下文启动子代理时，在派工消息中给足任务指令、工作目录和输入。若宿主拒绝请求的模型，记录原因，由主代理显式决定替代方案。
 - 每次派工记录选择方式（默认轻量档、宿主默认、显式指定或显式继承）、目标模型及宿主实际模型。实际模型以宿主返回值或会话运行日志为准，无法核实填“未取得”。
 

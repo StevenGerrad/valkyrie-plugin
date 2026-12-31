@@ -332,7 +332,7 @@ class TestRegressionGateStrategies(unittest.TestCase):
         workspace_root = Path(__file__).resolve().parents[5]
         snapshot_repo = LocalGenerationSnapshotRepository(
             training_root=workspace_root / "training",
-            skill_root=workspace_root / "agent" / "skill",
+            skill_root=workspace_root / "agent" / "training" / "skill",
         )
         skeleton_dir = Path(snapshot_repo.skeleton_skill_dir("v0.0.3"))
         self.assertTrue(skeleton_dir.is_dir(), f"v0.0.3 骨架目录不存在: {skeleton_dir}")

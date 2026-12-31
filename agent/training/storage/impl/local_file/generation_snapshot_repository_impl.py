@@ -47,15 +47,15 @@ class LocalGenerationSnapshotRepository:
         *,
         skeleton_dir_override: Path | None = None,
     ) -> None:
-        """绑定本地训练目录与版本化驱动 Skill 根目录（`workspace / "agent" / "skill"`）。
+        """绑定本地训练目录与版本化驱动 Skill 根目录（`workspace / "agent" / "training" / "skill"`）。
 
         :param training_root: 一级 `training/` 目录路径。
-        :param skill_root: 存放各版本驱动 Skill 包的 `agent/skill/` 根目录路径。
+        :param skill_root: 存放各版本驱动 Skill 包的 `agent/training/skill/` 根目录路径。
         :param skeleton_dir_override: 可选的空白骨架目录覆盖路径（供显式命令行参数或测试夹具使用）。
         """
         #: 已解析的 `training/` 根目录。
         self._training_root = training_root.resolve()
-        #: 已解析的 `agent/skill/` 根目录。
+        #: 已解析的 `agent/training/skill/` 根目录。
         self._skill_root = skill_root.resolve()
         #: 可选的显式空白骨架覆盖目录。
         self._skeleton_dir_override = (

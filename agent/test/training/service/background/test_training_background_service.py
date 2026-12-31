@@ -239,7 +239,7 @@ class TrainingBackgroundServiceTests(unittest.IsolatedAsyncioTestCase):
             state_repo = LocalExperimentStateRepository(ws / "training")
             eval_repo = LocalEvaluationShardRepository(ws / "training")
             snapshot_repo = LocalGenerationSnapshotRepository(
-                ws / "training", ws / "agent" / "skill",
+                ws / "training", ws / "agent" / "training" / "skill",
             )
             bg_read = BackgroundReadServiceImpl(
                 LocalScenarioBackgroundRepository(ws),

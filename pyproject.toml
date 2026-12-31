@@ -39,7 +39,7 @@ valkyrie-subagent-mcp = "integration.subagent.mcp_server:main"
 
 [tool.setuptools.packages.find]
 include = ["agent", "agent.*", "core", "core.*", "ingestion", "ingestion.*", "integration", "integration.*", "scenario", "scenario.*"]
-exclude = ["agent.docs*", "agent.test*", "ingestion.docs*", "ingestion.skill*", "ingestion.test*", "integration.test*", "scenario.docs*", "scenario.skill*", "scenario.test*"]
+exclude = ["agent.docs*", "agent.skill*", "agent.test*", "agent.training.docs*", "agent.training.skill*", "ingestion.docs*", "ingestion.skill*", "ingestion.test*", "integration.test*", "scenario.docs*", "scenario.skill*", "scenario.test*"]
 
 [tool.setuptools.package-data]
 core = ["config.toml"]

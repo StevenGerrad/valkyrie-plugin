@@ -141,7 +141,7 @@ class TrainingWorkflowServiceTest(unittest.IsolatedAsyncioTestCase):
         :returns: `(control_service, worker_service, state_repo, eval_repo)`。
         """
         training_root = ws / "training"
-        skill_root = ws / "agent" / "skill"
+        skill_root = ws / "agent" / "training" / "skill"
         avatar_svc = AvatarReadServiceImpl(LocalAvatarRepository(ws / "data"))
         ds_repo = LocalFrozenDatasetRepository(ws / "dataset")
         state_repo = LocalExperimentStateRepository(training_root)

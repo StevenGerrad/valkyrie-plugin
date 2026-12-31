@@ -40,3 +40,18 @@
 
 - 优先采用宿主直接返回的 usage。
 - 仅能读取 Codex 会话累计快照时，在每次派工或返工前保留基线，在该次交回或失败时读取终值并按差值归属到本次尝试（`usage.scope: "attempt"`）；无法核实时如实记“未取得”。
+
+## 作为外部被调子代理运行（非交互 `codex exec` 隔离调用规范）
+
+当主代理运行在 Antigravity 等其他宿主中、需要借助本机已登录的 Codex Desktop 能力作为多模型执行通道（如经 `integration/subagent` 调度或开发冒烟测试）时，遵守以下实测验证过的调用规范：
+
+1. **可执行程序定位（Windows）**：WindowsApps 目录禁止通配符枚举，优先从 `~/.codex/config.toml` 解析 `CODEX_CLI_PATH`（指向 `OpenAI.Codex_*\app\resources\codex.exe`），缺失时再回退 `PATH` 中的 `codex`。
+2. **已核验模型与思考强度（`--model` + `--effort`）**：
+   - 轻量高速档：`gpt-6-luna`（支持 `low` / `medium` / `high` / `xhigh` / `max`，上下文 `272k`）；
+   - 均衡主力档：`gpt-6.2-sol`（支持 `low` / `medium` / `high` / `xhigh` / `max` / `ultra`，上下文 `500k`）；
+   - 旗舰推理档：`gpt-6.3-astra`（支持 `low` ~ `ultra` / `persistent`，上下文 `272k`）。
+3. **强制防污染与隔离启动参数（通过 `subprocess` 参数列表传递，避免 PowerShell 引号转义破坏 TOML 数组）**：
+   - 隔离身份与防递归：`--ignore-user-config`（屏蔽宿主无关插件如 browser/computer-use/node_repl，仍自动复用 `~/.codex/auth.json` 登录态）、`--no-subagents`、`--no-read-memories`、`--ephemeral`、`--skip-git-repo-check`、`-c approval_policy="never"`；
+   - 沙箱与目录：只读角色传 `-s read-only -C <唯一允许目录>`，可写角色传 `-s workspace-write -C <专属沙箱目录>`；
+   - 结构化输出与续聊：加 `--json` 从标准输出解析 `thread_id`、`agent_message` 与精确 `turn.completed.usage`（含 `input_tokens`、`cached_input_tokens`、`output_tokens`、`reasoning_output_tokens`）；同会话续聊使用 `codex exec resume <thread_id>`；
+   - 动态按需挂载单一 MCP：通过 `-c mcp_servers.<name>.command="..."`、`-c mcp_servers.<name>.args=[...]`、`-c mcp_servers.<name>.env.PYTHONPATH="..."` 仅挂载当前任务白名单 MCP。
