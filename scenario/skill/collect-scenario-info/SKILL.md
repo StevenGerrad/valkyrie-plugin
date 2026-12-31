@@ -29,7 +29,18 @@ description: 按需采集或核验证券投资场景的客观背景资料，涵�
 | 直连交易所拉取定期财报原件 PDF（巨潮、披露易、SEC EDGAR） | [定期财报原件拉取手册](references/financial-reports-and-filings.md) |
 | 直连交易所拉取非财报、非纯复权的其他强制法定公告与原件 PDF（回购注销、重整、增减持、业绩预告等） | [其他法定公告拉取手册](references/statutory-announcements.md) |
 | 拉取大盘指数、一手宏观政策、利率汇率，以及二期期货大宗商品 | [宏观、利率汇率与大宗商品手册](references/macro-rates-fx-and-commodities.md) |
+| 批量并发扩库治理、分波限流与实测边界处理（退市股/B 股/未来港股/快速降级） | [批量并发采集与边界手册](references/batch-collection-and-edge-cases.md) |
 | 速查全部免费/申 Key/付费补盲接口状态、申请路径与避坑清单 | [数据源总账与补盲指南](references/api-catalog-and-fallback.md) |
+
+## 内置可复用脚本（`scripts/`）
+
+优先直接调用以下经过 65 家公司 / 81 市场实测验证的通用脚本，无需每次在 `.tmp/` 重写抓取逻辑：
+
+| 脚本 | 职责 | 典型用法 |
+| --- | --- | --- |
+| [register_companies.py](scripts/register_companies.py) | 扫描数据集缺口、解析巨潮（含退市股兜底）与港交所官方 ID、去重并过滤 B 股、原子更新 `companies.json` 并输出分片清单 | `.venv/Scripts/python.exe scenario/skill/collect-scenario-info/scripts/register_companies.py --slug shi_shi_jiu_cai --max-step 20 --dry-run` |
+| [fetch_scenario_worker.py](scripts/fetch_scenario_worker.py) | 分片拉取纯不复权日线（东财单次快探自动降级腾讯/Yahoo）、ISO 20022 除权、财报原件 PDF 与 10+2 法定公告（15 MB 上限），支持断点续传与正式仓储读回验收 | `.venv/Scripts/python.exe scenario/skill/collect-scenario-info/scripts/fetch_scenario_worker.py --shards-file .tmp/<batch>/shards.json --shard 1 --reports-dir .tmp/<batch>/reports` |
+| [verify_scenario_store.py](scripts/verify_scenario_store.py) | 通过正式 `ScenarioReadServiceImpl` 对 `data/scenario/` 全库做服务层读回冒烟校验并统计磁盘占用（剔除/包含财报 PDF） | `.venv/Scripts/python.exe scenario/skill/collect-scenario-info/scripts/verify_scenario_store.py` |
 
 ## 通用拉取与验收流程（5 步 SOP）
 

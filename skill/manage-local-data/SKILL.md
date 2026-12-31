@@ -14,8 +14,14 @@ description: Valkyrie 本地资料存储结构、各层数据契约、处理跳�
 ```text
 data/
 ├── avatar.json                     # 全局博主登记表：next_id、avatar_id、slug、name、source_urls
-├── scenario/
-│   └── company_info.json           # 跨博主共享的已核实公司档案（标准中文名 → 上市记录数组）
+├── scenario/                       # 跨博主共享的客观证券投资场景底库（唯一 PDF 原件真源）
+│   ├── company_info.json           # 历史跨博主核验公司名称表（标准中文名 → 上市记录数组）
+│   ├── companies.json              # 场景公司与上市证券总表（递增 company_id、冻结 dir_name、交易所官方 ID）
+│   └── companies/<0001_slug>/markets/<EXCHANGE>.<CODE>/
+│       ├── daily_bars.jsonl        # 上市首日至今纯不复权日线（成交量统一“股”）
+│       ├── corporate_actions.json  # ISO 20022 标准除权除息事件（每 1 股口径）
+│       ├── financial_reports/      # 交易所一手定期财报原件 PDF 与 index.json
+│       └── announcements/          # 交易所一手其他法定公告（10+2 分级，15 MB 单文件上限）与 index.json
 └── <slug>/
     └── <platform>/                 # 来源渠道目录（如 bilibili、youzhiyouxing）
         ├── material.json           # 该渠道的正式已入库资料平铺索引（material_id 在渠道内分配）
@@ -24,7 +30,9 @@ data/
 
 - **索引与指针**：`material.json` 仅登记**已生成正式内容文件**的资料，其 `raw_file`、`processed_file` 等文件路径均相对所属渠道目录（`data/<slug>/<platform>/`）。
 - **只读与写入边界**：只读查询已有正式资料时，使用 `valkyrie-mcp --avatar-id <ID>` 的 `list_materials`、`list_series_materials`、`get_material`；任何修改正式资料、索引或目录快照的写操作均须持工作区写锁并原子落盘后读回核验。
-- **冻结数据集目录 (`dataset/`)**：与 `data/` 同级独立存放，按 `dataset/<slug>/<dataset_id>.json` + `dataset/<slug>/<dataset_id>/<BV>/<CID>/{chunk_by_scenario.json, dataset.json}` 组织（如 `common_dataset`），按视频发布时间正序、分 P 升序展平为连续 `seq`。一经导出即为不可变冻结副本，供后续 `agent` 模块训练与滚动评测专用。
+- **冻结数据集与场景背景目录 (`dataset/`)**：与 `data/` 同级独立存放，按博主 `<slug>` 组织：
+  - 冻结数据集：`dataset/<slug>/<dataset_id>.json` + `dataset/<slug>/<dataset_id>/<BV>/<CID>/{chunk_by_scenario.json, dataset.json}`（如 `common_dataset`、`dataset_v2`），一经导出即为不可变冻结副本；
+  - 配套客观场景背景索引（与具体数据集版本平级解耦）：`dataset/<slug>/scenario_background/{index.json, <BV>/<CID>/manifest.json, <BV>/<CID>/companies/<dir_name>.json}`，严格以 `(bvid, cid)` 为主键（无 `seq`），PDF 零拷贝仅通过 `doc_id` 与 `manifest.json` 服务端白名单指向 `data/scenario/`，详见 [场景背景索引规范](../../ingestion/skill/organize-dataset/references/scenario_background.md)；`data/scenario/` 底层契约详见 [场景存储格式契约](../../scenario/skill/collect-scenario-info/references/storage-schema.md)。
 
 ## 按内容形态查阅数据规范
 

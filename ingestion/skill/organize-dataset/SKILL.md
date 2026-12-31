@@ -9,4 +9,5 @@ description: 整理证券投资博主的 Bilibili 视频资料。按已校对的
 
 - [整理或迁移场景稿](references/scenario.md)。按话题分段并标记公司，为旧稿补齐时间区间，或在加工稿修订后同步场景稿。交付同一分 P 的 `chunk_by_scenario.json`。
 - [制作判断数据集 v2（当前推荐）](references/dataset_v2.md)。读取 `data/` 中用户指定的四字段场景稿，按三层信息边界与防泄露防过拟合准则提取实战决策题面、博主判断、原话和结构化评分点，直接发布至 `dataset/<slug>/dataset_v2/<BV>/<CID>/` 并装配全局索引 `dataset/<slug>/dataset_v2.json`。
+- [生成视频场景背景索引（`scenario_background` v2）](references/scenario_background.md)。调用确定性脚本 [generate_scenario_background.py](scripts/generate_scenario_background.py)（0 语义加工、0 大模型 Token），基于 `data/scenario/` 为指定范围的视频生成与数据集版本平级解耦的 `dataset/<slug>/scenario_background/{index.json, <BV>/<CID>/manifest.json, <BV>/<CID>/companies/<dir_name>.json}`（股价仅存索引锚点由实验 MCP 实时计算，财报/公告通过 `doc_id` 与服务端 PDF 白名单隔离防泄露）。
 - [制作判断数据集 v1（已弃用 · 历史留档）](references/dataset_v1.md)。保留原向 `data/` 同目录写入 `dataset.json` 再拷贝导出快照的历史流程，仅用于回溯核查存量 v1 产物，新任务禁止使用。
