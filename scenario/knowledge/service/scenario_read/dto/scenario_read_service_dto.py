@@ -350,7 +350,8 @@ def _project_company_names(
     projected_aliases = [
         alias
         for alias in entity.aliases
-        if alias not in only_future
+        if alias != projected_canonical
+        and alias not in only_future
         and not any(fn and fn in alias for fn in only_future)
     ]
     return projected_canonical, projected_aliases

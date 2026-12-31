@@ -259,6 +259,27 @@ async def generate_backgrounds(
                 if latest_td is not None:
                     assert latest_td <= as_of_str, f"Bar leak: {latest_td} > {as_of_str}"
 
+                lh_payload: list[dict[str, Any]] = []
+                for h in proj_sec.listing_history:
+                    ef_s = h.effective_from.isoformat() if h.effective_from else None
+                    et_s = h.effective_to.isoformat() if h.effective_to else None
+                    if ef_s is not None:
+                        assert ef_s <= as_of_str, f"LH effective_from leak: {ef_s} > {as_of_str}"
+                    if et_s is not None:
+                        assert et_s <= as_of_str, f"LH effective_to leak: {et_s} > {as_of_str}"
+                    lh_payload.append(
+                        {
+                            "security_id": h.security_id,
+                            "exchange": h.exchange.value,
+                            "code": h.code,
+                            "short_name": h.short_name,
+                            "segment": h.segment.value if h.segment else None,
+                            "effective_from": ef_s,
+                            "effective_to": et_s,
+                            "change_reason": h.change_reason.value if h.change_reason else None,
+                        }
+                    )
+
                 markets_payload.append(
                     {
                         "security_id": sid,
@@ -266,6 +287,9 @@ async def generate_backgrounds(
                         "code": proj_sec.code,
                         "market_segment": proj_sec.market_segment.value if proj_sec.market_segment else None,
                         "currency": proj_sec.currency.value,
+                        "listing_history": lh_payload,
+                        "predecessor_security_id": proj_sec.predecessor_security_id,
+                        "successor_security_id": proj_sec.successor_security_id,
                         "market_data_ref": {
                             "earliest_trade_date": earliest_td,
                             "latest_trade_date": latest_td,

@@ -27,7 +27,7 @@ dataset/<slug>/scenario_background/
    - `companies/<dir_name>.json` 仅挂 `doc_id`（无本地 PDF 时为 `null`），**严禁出现 `local_pdf_path` 或 `pdf_sha256`**；
    - `manifest.json` 的 `allowed_reference_files` 统一维护 `doc_id → {company_id, security_id, doc_type, published_at, local_pdf_path, pdf_sha256}`（仅服务端校验与分页代读用，不暴露给模型）。
 5. **CRSP 时间窗投影与未登记海外股优雅降级**：
-   - 生成每期文件时调用 `CompanyDetail.from_entity(comp, as_of=as_of)`，自动按 `as_of` 展示历史简称、历史证券代码与 `market_segment`，彻底遮蔽晚于 `as_of` 的更名与换号；
+   - 生成每期文件时调用 `CompanyDetail.from_entity(comp, as_of=as_of)`，自动按 `as_of` 展示历史简称、历史证券代码与 `market_segment`，并在每个 `markets[]` 节点中写入已按 `as_of` 裁切且遮蔽未来终止日的 `listing_history`、`predecessor_security_id`、`successor_security_id`，彻底屏蔽晚于 `as_of` 的更名、换号、退市与跨板转板剧透；
    - 对暂未入库的美股/海外公司自动记入 `manifest.json["unregistered_companies"]` 并跳过，不阻断 A/H 股背景生成。
 
 ## 2. 执行命令与前置条件
