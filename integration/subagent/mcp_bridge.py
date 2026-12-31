@@ -17,7 +17,13 @@ from mcp.client.stdio import stdio_client
 
 #: 下游可桥接的本机内置 MCP 服务默认启动映射（严禁包含 valkyrie-subagent 自身）。
 BUILTIN_DOWNSTREAM_SERVERS: dict[str, tuple[str, ...]] = {
-    "valkyrie-training": ("-m", "agent.training.interaction.mcp.server", "--workspace"),
+    "valkyrie-dataset": ("-m", "agent.dataset.interaction.mcp.server", "--workspace"),
+    "valkyrie-training-v0-0": (
+        "-m", "agent.training.interaction.mcp.v0_0_x.server", "--mode", "worker", "--workspace",
+    ),
+    "valkyrie-training-v0-1": (
+        "-m", "agent.training.interaction.mcp.v0_1_x.server", "--mode", "worker", "--workspace",
+    ),
     "valkyrie-scenario": ("-m", "scenario.knowledge.interaction.mcp.server", "--workspace"),
     "valkyrie-ingestion": ("-m", "ingestion.interaction.mcp.server", "--workspace"),
 }
@@ -251,8 +257,8 @@ class DownstreamMcpBridge:
                 )
         return bindings
 
+    @staticmethod
     def check_arg_guards(
-        self,
         server_name: str,
         arguments: dict[str, Any],
         mcp_arg_guards: dict[str, dict[str, Any]],
@@ -282,6 +288,53 @@ class DownstreamMcpBridge:
                             f"时间锁护栏拦截：调用 {server_name} 时传入 {field_name}={req_date.isoformat()} "
                             f"超过允许上限 max_as_of={max_date.isoformat()}"
                         )
+
+        # 精确锁定字段值（如锁死 avatar_id / dataset_id）
+        locked_args = guards.get("locked_args")
+        if isinstance(locked_args, dict):
+            for field_name, expected_val in locked_args.items():
+                if field_name in arguments and arguments[field_name] != expected_val:
+                    return (
+                        f"参数锁护栏拦截：调用 {server_name} 时 {field_name}={arguments[field_name]!r} "
+                        f"与锁定值 {expected_val!r} 不符"
+                    )
+
+        # 允许的离散整数集合（如 A1/B2/R1 锁死允许查询的 seq 白名单）
+        allowed_ints = guards.get("allowed_int_values")
+        if isinstance(allowed_ints, dict):
+            for field_name, allowed_list in allowed_ints.items():
+                if field_name not in arguments or arguments[field_name] is None:
+                    continue
+                try:
+                    req_int = int(arguments[field_name])
+                except (TypeError, ValueError):
+                    return (
+                        f"白名单护栏拦截：调用 {server_name} 时 {field_name}={arguments[field_name]!r} 不是合法整数"
+                    )
+                allowed_set = {int(v) for v in allowed_list}
+                if req_int not in allowed_set:
+                    return (
+                        f"白名单护栏拦截：调用 {server_name} 时 {field_name}={req_int} "
+                        f"不在授权集合 {sorted(allowed_set)} 内"
+                    )
+
+        # 整数上限护栏（如 B1 锁死 seq <= current_step.end_seq）
+        max_ints = guards.get("max_int_values")
+        if isinstance(max_ints, dict):
+            for field_name, max_val in max_ints.items():
+                if field_name not in arguments or arguments[field_name] is None:
+                    continue
+                try:
+                    req_int = int(arguments[field_name])
+                except (TypeError, ValueError):
+                    return (
+                        f"上限护栏拦截：调用 {server_name} 时 {field_name}={arguments[field_name]!r} 不是合法整数"
+                    )
+                if req_int < 1 or req_int > int(max_val):
+                    return (
+                        f"上限护栏拦截：调用 {server_name} 时 {field_name}={req_int} "
+                        f"超出合法区间 [1, {int(max_val)}]"
+                    )
         return None
 
     async def call_tool(

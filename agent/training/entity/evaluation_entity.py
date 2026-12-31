@@ -48,6 +48,10 @@ class GateDecisionKind(StrEnum):
     WAIT_PENDING = "WAIT_PENDING"
     #: 已完结单轨预检未触发熔断，继续等待另一轨完结。
     WAIT_OTHER_TRACK = "WAIT_OTHER_TRACK"
+    #: v0.1.x 已触发 R1 错题回补，等待回补及复测完成。
+    WAIT_REPAIR = "WAIT_REPAIR"
+    #: v0.1.x 已触发 S1 周期睡眠整理，等待整理及等价验收完成。
+    WAIT_CONSOLIDATION = "WAIT_CONSOLIDATION"
     #: 训后历史回归跌破底线或超额回撤，短路熔断停批。
     HALT_REGRESSION = "HALT_REGRESSION"
     #: 前向盲测连续未达标步数触及上限，短路熔断停批。
@@ -101,6 +105,12 @@ class PredictionShardEntity:
     submitted_at: datetime
     #: 按题号顺序排列的单题答卷元组。
     answers: tuple[QuestionAnswerEntity, ...]
+    #: 所属候选沙箱标识（单路时为 `"main"`）。
+    candidate_id: str = "main"
+    #: 评测遍次（1 基）。
+    pass_index: int = 1
+    #: 执行该作答分片的模型档案编码。
+    model_profile: str = ""
 
 
 @dataclass(frozen=True)
@@ -177,6 +187,12 @@ class ScoreShardEntity:
     submitted_at: datetime
     #: 本分片逐题判分结果元组。
     scores: tuple[QuestionScoreEntity, ...]
+    #: 所属候选沙箱标识（单路时为 `"main"`）。
+    candidate_id: str = "main"
+    #: 对应被评答卷的评测遍次（1 基）。
+    pass_index: int = 1
+    #: 对应被评答卷或裁判的模型档案编码。
+    model_profile: str = ""
 
 
 @dataclass(frozen=True)

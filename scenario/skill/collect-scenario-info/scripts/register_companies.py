@@ -115,26 +115,29 @@ def _resolve_cninfo_fallback(client: httpx.Client, code: str, exchange: str) -> 
 
 
 def _resolve_hkex_stock_id(client: httpx.Client, code: str) -> str:
-    url = f"https://www1.hkexnews.hk/search/prefix.do?callback=callback&lang=ZH&type=A&name={code}&market=SEHK"
-    resp = client.get(
-        url,
-        headers={
-            "User-Agent": UA,
-            "Referer": "https://www1.hkexnews.hk/search/titlesearch.xhtml?lang=zh",
-            "Connection": "close",
-        },
-    )
-    resp.raise_for_status()
-    m = re.search(r"callback\((.*)\)\s*;?\s*$", resp.text.strip(), flags=re.DOTALL)
-    if not m:
-        raise RuntimeError(f"无法解析港交所 prefix.do 响应 ({code}): {resp.text[:160]}")
-    info = json.loads(m.group(1)).get("stockInfo") or []
-    for item in info:
-        if str(item.get("code", "")).zfill(5) == code.zfill(5):
-            return str(item["stockId"])
-    if info:
-        return str(info[0]["stockId"])
-    raise RuntimeError(f"未在港交所找到代码 {code} 的 stockId")
+    """解析港交所内部 stockId：先查在市 type=A，未命中（如已退市股 03333）自动回退 type=I。"""
+    headers = {
+        "User-Agent": UA,
+        "Referer": "https://www1.hkexnews.hk/search/titlesearch.xhtml?lang=zh",
+        "Connection": "close",
+    }
+    for query_type in ("A", "I"):
+        url = (
+            f"https://www1.hkexnews.hk/search/prefix.do?callback=callback&lang=ZH"
+            f"&type={query_type}&name={code}&market=SEHK"
+        )
+        resp = client.get(url, headers=headers)
+        resp.raise_for_status()
+        m = re.search(r"callback\((.*)\)\s*;?\s*$", resp.text.strip(), flags=re.DOTALL)
+        if not m:
+            continue
+        info = json.loads(m.group(1)).get("stockInfo") or []
+        for item in info:
+            if str(item.get("code", "")).zfill(5) == code.zfill(5):
+                return str(item["stockId"])
+        if info:
+            return str(info[0]["stockId"])
+    raise RuntimeError(f"未在港交所（type=A/I）找到代码 {code} 的 stockId")
 
 
 def _collect_target_names(

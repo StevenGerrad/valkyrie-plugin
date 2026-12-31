@@ -85,22 +85,23 @@ class LocalGenerationSnapshotRepository:
         """
         return self._resolve_skeleton_path(skill_version).as_posix()
 
+    @staticmethod
+    def _is_default_candidate(candidate_id: str | None) -> bool:
+        """判断是否沿用默认单路 `workspace/` 与 `candidate/<gen_id>` 目录布局。"""
+        return candidate_id is None or candidate_id in ("", "main")
+
     def _workspace_path(
         self,
         avatar: ResolvedAvatarIndex,
         experiment: ExperimentIndex,
         step: int,
+        candidate_id: str | None = None,
     ) -> Path:
-        """计算指定步 `workspace` 绝对路径。
-
-        :param avatar: 数字人身份索引。
-        :param experiment: 实验身份索引。
-        :param step: 1 基步号。
-        :returns: `workspace` 绝对路径。
-        """
-        return contained_path(
-            step_dir(self._training_root, avatar, experiment, step), "workspace",
-        )
+        """计算指定步草稿沙箱绝对路径。"""
+        sdir = step_dir(self._training_root, avatar, experiment, step)
+        if self._is_default_candidate(candidate_id):
+            return contained_path(sdir, "workspace")
+        return contained_path(sdir, "workspaces", str(candidate_id))
 
     def _candidate_gen_path(
         self,
@@ -108,20 +109,15 @@ class LocalGenerationSnapshotRepository:
         experiment: ExperimentIndex,
         step: int,
         generation: GenerationIndex,
+        candidate_id: str | None = None,
     ) -> Path:
-        """计算指定步候选版本根目录绝对路径。
-
-        :param avatar: 数字人身份索引。
-        :param experiment: 实验身份索引。
-        :param step: 1 基步号。
-        :param generation: 候选版本身份索引。
-        :returns: `candidate/<gen_id>` 绝对路径。
-        """
+        """计算指定步候选版本根目录绝对路径。"""
         gen_id = require_generation_id(generation)
+        folder = gen_id if self._is_default_candidate(candidate_id) else f"{gen_id}__{candidate_id}"
         return contained_path(
             step_dir(self._training_root, avatar, experiment, step),
             "candidate",
-            gen_id,
+            folder,
         )
 
     def _generation_path(
@@ -149,15 +145,11 @@ class LocalGenerationSnapshotRepository:
         avatar: ResolvedAvatarIndex,
         experiment: ExperimentIndex,
         step: int,
+        *,
+        candidate_id: str | None = None,
     ) -> str:
-        """实时计算指定步 `workspace` 规范路径字符串。
-
-        :param avatar: 数字人身份索引。
-        :param experiment: 实验身份索引。
-        :param step: 1 基步号。
-        :returns: 规范路径字符串。
-        """
-        return self._workspace_path(avatar, experiment, step).as_posix()
+        """实时计算指定步草稿沙箱规范路径字符串。"""
+        return self._workspace_path(avatar, experiment, step, candidate_id).as_posix()
 
     def candidate_skill_dir(
         self,
@@ -165,17 +157,13 @@ class LocalGenerationSnapshotRepository:
         experiment: ExperimentIndex,
         step: int,
         generation: GenerationIndex,
+        *,
+        candidate_id: str | None = None,
     ) -> str:
-        """实时计算指定步只读候选 `skill/` 规范路径字符串。
-
-        :param avatar: 数字人身份索引。
-        :param experiment: 实验身份索引。
-        :param step: 1 基步号。
-        :param generation: 候选版本身份索引。
-        :returns: 规范路径字符串。
-        """
+        """实时计算指定步只读候选 `skill/` 规范路径字符串。"""
         return contained_path(
-            self._candidate_gen_path(avatar, experiment, step, generation), "skill",
+            self._candidate_gen_path(avatar, experiment, step, generation, candidate_id),
+            "skill",
         ).as_posix()
 
     def generation_skill_dir(
@@ -203,35 +191,34 @@ class LocalGenerationSnapshotRepository:
         parent_generation: GenerationIndex | None,
         *,
         skill_version: str,
+        candidate_id: str | None = None,
+        source_skill_dir: str | None = None,
     ) -> str:
-        """初始化或重置指定训练步的 `workspace/` 草稿沙箱并清理残留 `candidate/`。
-
-        :param avatar: 数字人身份索引。
-        :param experiment: 实验身份索引。
-        :param step: 1 基步号。
-        :param parent_generation: 父代正式版本索引，首步为空。
-        :param skill_version: 实验绑定的三段式驱动 Skill 版本号。
-        :returns: 初始化完成的 `workspace` 规范路径字符串。
-        """
+        """初始化或重置指定训练步的草稿沙箱。"""
         with self._lock.acquire():
             sdir = step_dir(self._training_root, avatar, experiment, step)
-            workspace_dir = contained_path(sdir, "workspace")
-            candidate_root = contained_path(sdir, "candidate")
+            workspace_dir = self._workspace_path(avatar, experiment, step, candidate_id)
             if workspace_dir.exists():
                 shutil.rmtree(workspace_dir)
-            if candidate_root.exists():
-                shutil.rmtree(candidate_root)
 
-            source_dir = (
-                contained_path(
+            if self._is_default_candidate(candidate_id) and source_skill_dir is None:
+                candidate_root = contained_path(sdir, "candidate")
+                if candidate_root.exists():
+                    shutil.rmtree(candidate_root)
+
+            if source_skill_dir is not None:
+                source_dir = Path(source_skill_dir).resolve()
+            elif parent_generation is not None:
+                source_dir = contained_path(
                     self._generation_path(avatar, experiment, parent_generation),
                     "skill",
                 )
-                if parent_generation is not None
-                else self._resolve_skeleton_path(skill_version)
-            )
+            else:
+                source_dir = self._resolve_skeleton_path(skill_version)
+
             if not source_dir.exists():
                 raise OSError(f"数字人基线或骨架目录不存在：{source_dir}")
+            workspace_dir.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(source_dir, workspace_dir)
             return workspace_dir.as_posix()
 
@@ -240,16 +227,14 @@ class LocalGenerationSnapshotRepository:
         avatar: ResolvedAvatarIndex,
         experiment: ExperimentIndex,
         version: GenerationVersionEntity,
+        *,
+        candidate_id: str | None = None,
     ) -> str:
-        """校验 `workspace/SKILL.md` 后写入版本实体元数据与哈希清单，并同盘原子封存为只读候选。
-
-        :param avatar: 数字人身份索引。
-        :param experiment: 实验身份索引。
-        :param version: 待封存的数字人代际版本实体。
-        :returns: 封存后的只读候选 `skill/` 规范路径字符串。
-        """
+        """校验 `SKILL.md` 后写入版本实体元数据与哈希清单，并同盘原子封存为只读候选。"""
         with self._lock.acquire():
-            workspace_dir = self._workspace_path(avatar, experiment, version.trained_step)
+            workspace_dir = self._workspace_path(
+                avatar, experiment, version.trained_step, candidate_id,
+            )
             skill_md = workspace_dir / "SKILL.md"
             if not skill_md.exists() or not skill_md.read_text(encoding="utf-8").strip():
                 raise SubmissionValidationError(
@@ -257,19 +242,23 @@ class LocalGenerationSnapshotRepository:
                 )
 
             cand_gen_dir = self._candidate_gen_path(
-                avatar, experiment, version.trained_step, version,
+                avatar, experiment, version.trained_step, version, candidate_id,
             )
             if cand_gen_dir.exists():
                 shutil.rmtree(cand_gen_dir)
             cand_gen_dir.mkdir(parents=True, exist_ok=True)
             cand_skill_dir = cand_gen_dir / "skill"
 
-            shutil.move(str(workspace_dir), str(cand_skill_dir))
+            # 先完整复制到只读候选目录，再尽力清理草稿目录；
+            # 兼容 Windows 下 Codex 子进程以 -C 占用草稿目录 CWD 句柄导致 shutil.move 报 WinError 5 的场景。
+            shutil.copytree(workspace_dir, cand_skill_dir)
+            shutil.rmtree(workspace_dir, ignore_errors=True)
 
             save(
                 cand_gen_dir / "version.json",
                 {
                     "generation_id": version.generation_id,
+                    "candidate_id": candidate_id or "main",
                     "parent_ids": list(version.parent_ids),
                     "trained_step": version.trained_step,
                     "change_summary": version.change_summary,
@@ -285,22 +274,40 @@ class LocalGenerationSnapshotRepository:
         experiment: ExperimentIndex,
         step: int,
         generation: GenerationIndex,
+        *,
+        candidate_id: str | None = None,
+        replace_existing: bool = False,
     ) -> str:
-        """将指定步的候选快照同盘原子移入正式 `generations/` 库。
-
-        :param avatar: 数字人身份索引。
-        :param experiment: 实验身份索引。
-        :param step: 1 基步号。
-        :param generation: 待晋升的候选版本身份索引。
-        :returns: 正式晋升后的 `generations/<gen_id>/skill` 规范路径字符串。
-        """
+        """将指定步的候选快照同盘原子移入正式 `generations/` 库。"""
         with self._lock.acquire():
-            src_gen_dir = self._candidate_gen_path(avatar, experiment, step, generation)
+            src_gen_dir = self._candidate_gen_path(
+                avatar, experiment, step, generation, candidate_id,
+            )
             if not src_gen_dir.exists():
                 raise OSError(f"待晋升的候选版本目录不存在：{src_gen_dir}")
             dst_gen_dir = self._generation_path(avatar, experiment, generation)
             if dst_gen_dir.exists():
-                raise FileExistsError(f"正式版本目录已存在，禁止覆盖：{dst_gen_dir}")
+                if not replace_existing:
+                    raise FileExistsError(f"正式版本目录已存在，禁止覆盖：{dst_gen_dir}")
+                shutil.rmtree(dst_gen_dir)
             dst_gen_dir.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(src_gen_dir), str(dst_gen_dir))
             return (dst_gen_dir / "skill").as_posix()
+
+    def cleanup_candidate(
+        self,
+        avatar: ResolvedAvatarIndex,
+        experiment: ExperimentIndex,
+        step: int,
+        generation: GenerationIndex,
+        *,
+        candidate_id: str | None = None,
+    ) -> None:
+        """清理落选或已作废的候选草稿沙箱与只读候选目录。"""
+        with self._lock.acquire():
+            wpath = self._workspace_path(avatar, experiment, step, candidate_id)
+            if wpath.exists():
+                shutil.rmtree(wpath)
+            cpath = self._candidate_gen_path(avatar, experiment, step, generation, candidate_id)
+            if cpath.exists():
+                shutil.rmtree(cpath)

@@ -5,9 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
+from agent.common.constants import GENERIC_TOPIC_KEYS
 from agent.common.index import QuestionCoord
-
-GENERIC_TOPIC_KEYS = frozenset({"其他", "其他内容", "账户复盘", ""})
 
 
 @dataclass(frozen=True)
@@ -24,6 +23,10 @@ class PoolQuestionRefEntity:
     published_at: datetime
     #: 该题关联的全部规范命名主体元组（含多标的对比或综合段落题干提及主体）。
     related_topics: tuple[str, ...] = ()
+    #: 最近一次回归/前向作答中数字人引用过的知识节点编码元组（用于影响范围精准反查）。
+    last_cited_refs: tuple[str, ...] = ()
+    #: 最近一次有效评测得分（用于守门好题筛选与整理前后逐题对比）。
+    last_score: float | None = None
 
     def get_question_coord(self) -> QuestionCoord:
         """读取题目全局唯一坐标。

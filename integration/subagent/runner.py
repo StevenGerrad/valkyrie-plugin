@@ -17,6 +17,7 @@ from integration.llm import (
     list_chat_models,
 )
 
+from .codex_backend import CODEX_REGISTERED_MODELS, CodexCliSubagentBackend
 from .compactor import build_compacted_active_messages
 from .mcp_bridge import DownstreamMcpBridge, extract_local_file_paths
 from .models import (
@@ -84,16 +85,19 @@ class SubagentRunner:
         *,
         backend_factory: ToolBackendFactory | None = None,
         mcp_bridge: DownstreamMcpBridge | None = None,
+        codex_backend: CodexCliSubagentBackend | None = None,
     ) -> None:
         """初始化通用沙箱子代理运行时。
 
         :param workspace_root: 本地工作区根目录。
         :param backend_factory: 可选自定义异步模型后端构造器（默认调用 `integration.llm`）。
         :param mcp_bridge: 可选下游 MCP 桥接管理器。
+        :param codex_backend: 可选本地 Codex CLI 子代理后端（默认按工作区自动构建）。
         """
         self._workspace_root = workspace_root.resolve()
         self._backend_factory = backend_factory or self._default_backend_factory
         self._mcp_bridge = mcp_bridge or DownstreamMcpBridge(self._workspace_root)
+        self._codex_backend = codex_backend or CodexCliSubagentBackend(self._workspace_root)
         self._batches: dict[str, _BatchTracker] = {}
 
     def _default_backend_factory(
@@ -119,6 +123,8 @@ class SubagentRunner:
             {"provider": item.provider, "model": item.model}
             for item in list_chat_models()
         ]
+        for codex_model in CODEX_REGISTERED_MODELS:
+            registered.append({"provider": "codex", "model": codex_model})
         return RegisteredModelCatalogDetail(
             models=registered,
             profiles=list(DEFAULT_MODEL_PROFILES.values()),
@@ -139,6 +145,22 @@ class SubagentRunner:
             context_limit_tokens=spec.context_limit_tokens,
         )
         store = SubagentSessionStore(self._workspace_root, spec.output_dir, session_id)
+        if (provider or "").strip().lower() == "codex":
+            return await self._codex_backend.execute(
+                store=store,
+                system_prompt=spec.system_prompt,
+                user_prompt=spec.task_prompt,
+                model=model or "gpt-6-sol",
+                params=params,
+                context_limit=context_limit,
+                fs_policy=spec.fs_policy,
+                allowed_mcp_tools=spec.allowed_mcp_tools,
+                mcp_arg_guards=spec.mcp_arg_guards,
+                max_turns=spec.max_turns,
+                timeout_seconds=spec.timeout_seconds,
+                profile=spec.profile,
+            )
+
         sandbox = WorkspaceSandbox(self._workspace_root, spec.fs_policy)
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": spec.system_prompt},
@@ -228,6 +250,27 @@ class SubagentRunner:
             for item in (meta.get("sandbox_denials") or [])
         ]
         prior_turns = int(meta.get("turns_used", 0))
+
+        if str(meta.get("provider", "")).strip().lower() == "codex":
+            return await self._codex_backend.execute(
+                store=store,
+                system_prompt="",
+                user_prompt=user_message,
+                model=str(meta.get("model") or "gpt-6-sol"),
+                params=params,
+                context_limit=context_limit,
+                fs_policy=fs_policy,
+                allowed_mcp_tools=allowed_mcp,
+                mcp_arg_guards=arg_guards,
+                max_turns=effective_max_turns,
+                timeout_seconds=effective_timeout,
+                profile=meta.get("profile"),
+                resume_thread_id=meta.get("codex_thread_id"),
+                prior_usage=prior_usage,
+                prior_tool_counts=prior_tool_counts,
+                prior_denials=prior_denials,
+                prior_turns=prior_turns,
+            )
 
         return await self._execute_loop(
             store=store,

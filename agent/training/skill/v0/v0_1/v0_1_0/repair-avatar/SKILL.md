@@ -10,9 +10,8 @@ description: "v0.1.0 回归错题回补规范：供错题回补子代理（R1_RE
 ## 1. 物理隔离与零未来泄露红线
 
 1. **唯一授权 MCP 工具**：
-   - `get_repair_packet(avatar_id, dispatch_token)`：拉取本批已学历史错题的扣分摘要、对应已学旧视频原始切片、同轨已答对的“守门好题”摘要，以及本路候选指定的修补算子指令；
-   - **6 个令牌客观背景/PDF 工具**（仅限回补包内历史错题对应的已解锁 `seq`，服务端自动锁死各自历史 `as_of`）；
-   - `commit_candidate_generation(avatar_id, dispatch_token, change_summary, provenance_patch=...)`：封存修补候选进入复测验证。
+   - **状态机 MCP（`valkyrie-training-v0-1`）**：`get_repair_packet(avatar_id, dispatch_token)` 与 `commit_candidate_generation(avatar_id, dispatch_token, change_summary, provenance_patch=...)`；
+   - **数据集客观背景 MCP（`valkyrie-dataset`）**：6 个客观背景/PDF 工具（凭 `avatar_id, dataset_id, seq` 调用，严格仅限回补包内历史错题对应的已解锁 `seq`，服务端自动锁死各自历史 `as_of`）。
 2. **唯一可写目录**：仅限专属回补沙箱 `workspace_dir`（如 `steps/step_XXXX/workspaces/repair_cand_a/`），严禁触碰其他候选沙箱、`generations/`、`data/` 或 `dataset/`。
 3. **绝对去实体化红线（严防定向背错题！）**：
    - **严禁**把错题里的具体公司名、单股价格或题目原句硬塞进知识库；

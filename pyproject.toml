@@ -33,7 +33,9 @@ subagent = ["httpx==0.28.1", "openai==2.38.0", "pymupdf>=1.24,<2"]
 
 [project.scripts]
 valkyrie-mcp = "ingestion.interaction.mcp.server:main"
-valkyrie-training-mcp = "agent.training.interaction.mcp.server:main"
+valkyrie-dataset-mcp = "agent.dataset.interaction.mcp.server:main"
+valkyrie-training-v0-0-mcp = "agent.training.interaction.mcp.v0_0_x.server:main"
+valkyrie-training-v0-1-mcp = "agent.training.interaction.mcp.v0_1_x.server:main"
 valkyrie-scenario-mcp = "scenario.knowledge.interaction.mcp.server:main"
 valkyrie-subagent-mcp = "integration.subagent.mcp_server:main"
 

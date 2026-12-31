@@ -10,8 +10,8 @@ description: "v0.1.0 增量知识提炼规范：供训练子代理（B1）在专
 ## 1. 物理隔离与读写边界
 
 1. **唯一授权 MCP 工具**：
-   - 训练数据与提交：`get_training_info(avatar_id, dispatch_token)`、`commit_candidate_generation(avatar_id, dispatch_token, change_summary, provenance_patch=...)`；
-   - **客观世界背景（按需调用，仅限 `1..current_step` 已解锁 `seq`）**：当 `unit.has_background == true` 且视频正文提及关键股价位置、均线支撑、财报或重整/分红公告条款时，可按需调用 `get_background_overview` → `get_company_background` → `get_background_market_prices` / `get_background_pdf_info` / `search_background_pdf` / `read_background_pdf_pages` 核实客观条件，从而提炼出更精准的通用因果判据（例如核清博主口中“回踩半年线”对应当时的真实均线结构，但**落盘规则时严禁写入具体公司名或单股绝对股价**）。
+   - **状态机 MCP（`valkyrie-training-v0-1`）**：`get_training_info(avatar_id, dispatch_token)`、`commit_candidate_generation(avatar_id, dispatch_token, change_summary, provenance_patch=...)`；
+   - **数据集客观背景 MCP（`valkyrie-dataset`，按需调用，仅限本实验 `dataset_id` 且 `1..current_step` 已解锁 `seq`）**：当 `unit.has_background == true` 且视频正文提及关键股价位置、均线支撑、财报或重整/分红公告条款时，可按需调用 `get_background_overview` → `get_company_background` → `get_background_market_prices` / `get_background_pdf_info` / `search_background_pdf` / `read_background_pdf_pages`（入参为 `avatar_id, dataset_id, seq`）核实客观条件，从而提炼出更精准的通用因果判据（但**落盘规则时严禁写入具体公司名或单股绝对股价**）。
 2. **唯一可写目录**：严格限定在主代理传入的专属沙箱 `workspace_dir`（`steps/step_XXXX/workspace/` 或多候选 `workspaces/<cand_id>/`）。
 3. **绝对禁止**：严禁读取 `data/`、`dataset/`、`generations/` 或其他候选沙箱目录；严禁读取 `references/provenance.json` 与 `references/provenance_archive.json`；严禁在 `.md` 文本中写入具体公司名、股票代码、私账金额或 `[bilibili:...]` 哈希串。
 

@@ -26,13 +26,16 @@ class GenerationSnapshotRepository(Protocol):
         avatar: ResolvedAvatarIndex,
         experiment: ExperimentIndex,
         step: int,
+        *,
+        candidate_id: str | None = None,
     ) -> str:
-        """实时计算指定训练步供 B1 读写的草稿沙箱目录路径。
+        """实时计算指定训练步供写角色读写的草稿沙箱目录路径。
 
         :param avatar: 已核验携带 `slug` 的数字人身份索引。
         :param experiment: 实验身份索引。
         :param step: 1 基训练步号。
-        :returns: `steps/step_XXXX/workspace` 规范路径字符串。
+        :param candidate_id: 可选多候选沙箱标识；为空或 `"main"` 时使用默认 `workspace/`。
+        :returns: 规范路径字符串。
         """
         ...
 
@@ -42,6 +45,8 @@ class GenerationSnapshotRepository(Protocol):
         experiment: ExperimentIndex,
         step: int,
         generation: GenerationIndex,
+        *,
+        candidate_id: str | None = None,
     ) -> str:
         """实时计算指定步已封存候选数字人的只读 `skill/` 目录路径。
 
@@ -49,7 +54,8 @@ class GenerationSnapshotRepository(Protocol):
         :param experiment: 实验身份索引。
         :param step: 1 基训练步号。
         :param generation: 候选版本身份索引。
-        :returns: `steps/step_XXXX/candidate/<gen_id>/skill` 规范路径字符串。
+        :param candidate_id: 可选多候选标识；为空或 `"main"` 时沿用 `candidate/<gen_id>/skill`。
+        :returns: 规范路径字符串。
         """
         ...
 
@@ -76,18 +82,20 @@ class GenerationSnapshotRepository(Protocol):
         parent_generation: GenerationIndex | None,
         *,
         skill_version: str,
+        candidate_id: str | None = None,
+        source_skill_dir: str | None = None,
     ) -> str:
-        """初始化或重置指定训练步的 `workspace/` 草稿沙箱并清理残留候选。
-
-        `parent_generation` 为空时按 `skill_version` 复制对应版本的初始空白骨架；非空时复制父代正式快照。
+        """初始化或重置指定训练步的草稿沙箱。
 
         :param avatar: 已核验携带 `slug` 的数字人身份索引。
         :param experiment: 实验身份索引。
         :param step: 1 基训练步号。
         :param parent_generation: 父代正式版本索引，首步为空。
         :param skill_version: 实验绑定的三段式驱动 Skill 版本号。
-        :returns: 初始化完成的 `workspace` 规范路径字符串。
-        :raises OSError: 父代快照或对应版本的初始骨架目录不存在。
+        :param candidate_id: 可选多候选沙箱标识（如 `"cand_a"`、`"cand_b"`、`"consolidate"`）。
+        :param source_skill_dir: 可选显式源目录覆盖（供 R1 从当前候选快照派生双路沙箱）。
+        :returns: 初始化完成的草稿沙箱规范路径字符串。
+        :raises OSError: 源目录或对应版本的初始骨架目录不存在。
         """
         ...
 
@@ -96,14 +104,17 @@ class GenerationSnapshotRepository(Protocol):
         avatar: ResolvedAvatarIndex,
         experiment: ExperimentIndex,
         version: GenerationVersionEntity,
+        *,
+        candidate_id: str | None = None,
     ) -> str:
-        """校验 `workspace/SKILL.md` 后写入版本实体元数据与文件哈希清单，并将草稿沙箱原子封存为只读候选。
+        """校验 `SKILL.md` 后写入版本实体元数据与文件哈希清单，并将草稿沙箱原子封存为只读候选。
 
         :param avatar: 已核验携带 `slug` 的数字人身份索引。
         :param experiment: 实验身份索引。
         :param version: 待封存的数字人代际版本实体。
+        :param candidate_id: 可选多候选沙箱标识。
         :returns: 封存后的只读候选 `skill` 目录规范路径字符串。
-        :raises SubmissionValidationError: `workspace/SKILL.md` 缺失或内容为空。
+        :raises SubmissionValidationError: `SKILL.md` 缺失或内容为空。
         """
         ...
 
@@ -113,6 +124,9 @@ class GenerationSnapshotRepository(Protocol):
         experiment: ExperimentIndex,
         step: int,
         generation: GenerationIndex,
+        *,
+        candidate_id: str | None = None,
+        replace_existing: bool = False,
     ) -> str:
         """在门禁裁决通过后将指定步的候选快照原子晋升至实验正式 `generations/` 库。
 
@@ -120,8 +134,29 @@ class GenerationSnapshotRepository(Protocol):
         :param experiment: 实验身份索引。
         :param step: 1 基训练步号。
         :param generation: 待晋升的候选版本身份索引。
+        :param candidate_id: 可选多候选沙箱标识。
+        :param replace_existing: True 时允许覆盖同号正式代际（供 S1 周期整理验收通过后合入精简版）。
         :returns: 正式晋升后的 `generations/<gen_id>/skill` 规范路径字符串。
         :raises OSError: 待晋升的候选快照目录不存在。
-        :raises FileExistsError: 目标正式版本已存在。
+        :raises FileExistsError: 目标正式版本已存在且未允许覆盖。
+        """
+        ...
+
+    def cleanup_candidate(
+        self,
+        avatar: ResolvedAvatarIndex,
+        experiment: ExperimentIndex,
+        step: int,
+        generation: GenerationIndex,
+        *,
+        candidate_id: str | None = None,
+    ) -> None:
+        """清理落选或已作废的候选工作区与只读候选目录。
+
+        :param avatar: 已核验携带 `slug` 的数字人身份索引。
+        :param experiment: 实验身份索引。
+        :param step: 1 基训练步号。
+        :param generation: 候选版本身份索引。
+        :param candidate_id: 可选多候选标识。
         """
         ...

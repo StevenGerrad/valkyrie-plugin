@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from agent.common.constants import GENERIC_TOPIC_KEYS
 from agent.common.enums import ScoringPointType
 from agent.common.index import DatasetIndex, QuestionCoord, ResolvedAvatarIndex
 from agent.dataset.entity.dataset_entity import (
@@ -23,7 +24,6 @@ from agent.dataset.entity.dataset_entity import (
     SourceVideoAnchor,
     TrainingSectionEntity,
 )
-from agent.training.entity.regression_pool_entity import GENERIC_TOPIC_KEYS
 from core.file import contained_path, read_json
 from ingestion.entity.platform import Platform
 

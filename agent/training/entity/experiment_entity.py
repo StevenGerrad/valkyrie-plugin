@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 import re
 import secrets
+from typing import Any
 
 from agent.common.index import QuestionCoord
 
@@ -66,12 +67,31 @@ class ExperimentStatus(StrEnum):
 
 
 class EvalTrack(StrEnum):
-    """单步双轨盲测中的评测轨道枚举。"""
+    """单步双轨及回补/整理验收评测轨道枚举。"""
 
     #: 轨道 A：旧版数字人对当步未见新题的前向盲测。
     FORWARD = "forward"
     #: 轨道 B：当步全新候选数字人对历史累积题池的回归盲测。
     REGRESSION = "regression"
+    #: 回补验证轨：R1 回补候选在历史错题与守门好题上的复测。
+    REPAIR_VERIFY = "repair_verify"
+    #: 整理验收轨：S1 周期整理候选在关联老题上的等价性验收。
+    CONSOLIDATION_VERIFY = "consolidation_verify"
+
+
+class StepSubPhase(StrEnum):
+    """v0.1.x 单步内部子阶段流转枚举。"""
+
+    #: 常规双轨执行阶段（A1/A2 ∥ B1/B2/B3）。
+    NORMAL = "NORMAL"
+    #: 正在执行 R1 错题回补（单路或双路并发）。
+    REPAIRING = "REPAIRING"
+    #: 正在执行 R1 回补候选的复测与判分（REPAIR_VERIFY）。
+    REPAIR_VERIFYING = "REPAIR_VERIFYING"
+    #: 正在执行 S1 周期睡眠整理。
+    CONSOLIDATING = "CONSOLIDATING"
+    #: 正在执行 S1 整理候选的等价性验收（CONSOLIDATION_VERIFY）。
+    CONSOLIDATION_VERIFYING = "CONSOLIDATION_VERIFYING"
 
 
 class TrackAStatus(StrEnum):
@@ -103,7 +123,7 @@ class TrackBStatus(StrEnum):
 
 
 class WorkerRole(StrEnum):
-    """五类上下文隔离的子代理执行槽位枚举。"""
+    """上下文隔离的子代理执行槽位枚举（含 v0.1.x 新增 R1 回补与 S1 整理角色）。"""
 
     #: 轨道 A 前向新题盲测作答者。
     A1_FORWARD_ACTOR = "A1_FORWARD_ACTOR"
@@ -115,12 +135,16 @@ class WorkerRole(StrEnum):
     B2_REGRESSION_ACTOR = "B2_REGRESSION_ACTOR"
     #: 轨道 B 训后历史回归独立判分者。
     B3_REGRESSION_JUDGE = "B3_REGRESSION_JUDGE"
+    #: 错题回补迭代者（仅基于已学历史错题与守门好题修补候选知识）。
+    R1_REPAIRER = "R1_REPAIRER"
+    #: 周期睡眠整理者（脱离新视频对已晋升知识树执行合并瘦身与重整）。
+    S1_CONSOLIDATOR = "S1_CONSOLIDATOR"
 
     def eval_track(self) -> EvalTrack:
-        """返回作答或裁判角色所属的评测轨道。
+        """返回作答或裁判角色所属的默认评测轨道。
 
         :returns: 对应的评测轨道枚举。
-        :raises ValueError: 对 `B1_TRAINER` 调用时抛出。
+        :raises ValueError: 对训练/回补/整理写角色调用时抛出。
         """
         if self in (WorkerRole.A1_FORWARD_ACTOR, WorkerRole.A2_FORWARD_JUDGE):
             return EvalTrack.FORWARD
@@ -163,6 +187,8 @@ class RegressionGateStrategyCode(StrEnum):
 class RegressionSampleSizeStrategyCode(StrEnum):
     """训后历史回归抽样题数动态计算策略唯一编码枚举。"""
 
+    #: 最简全量基线策略：不抽样，直接取全部可用题池。
+    ALL_POOL = "all_pool"
     #: 【已弃用】固定常数抽样上限策略（仅保留用于 v0.0.1~v0.0.3 历史实验复现）。
     FIXED_CAP = "fixed_cap"
     #: 无人工上限的对数增长抽样策略（随可用题池扩大按自然对数平缓爬升）。
@@ -173,7 +199,7 @@ class RegressionSampleSizeStrategyCode(StrEnum):
 
 @dataclass(frozen=True)
 class GatePolicyEntity:
-    """实验创建时冻结的分片粒度与确定性熔断门禁超参。"""
+    """实验创建时冻结的跨版本核心分片粒度、门禁与回归抽样超参。"""
 
     #: 作答子代理（A1/B2）单分片最大题数。
     actor_shard_size: int
@@ -257,6 +283,8 @@ class ExperimentEntity:
     created_at: datetime
     #: 最近一次状态更新时间。
     updated_at: datetime
+    #: 版本专属策略扩展配置字典（0.0.x 为空，0.1.x 及未来版本按自身类型解析）。
+    strategy_config: dict[str, Any] = field(default_factory=dict)
 
     def get_avatar_index(self) -> int:
         """读取所属数字人的整数标识。
@@ -312,6 +340,22 @@ class ShardTokenEntity:
     consumed_at: datetime | None = None
     #: 令牌因越界或熔断被吊销时的原因记录。
     violation_reason: str | None = None
+    #: 所属候选沙箱标识（单路时为 `"main"`，多候选并发时为 `"cand_a"` / `"cand_b"` / `"consolidate"` 等）。
+    candidate_id: str = "main"
+    #: 同一分片的重复评测遍次（1 基；`2+1` 仲裁补签时为 3）。
+    pass_index: int = 1
+    #: 建议/绑定的模型档案编码（如 `deepseek_flash_default`、`codex_sol_low`）。
+    model_profile: str = ""
+    #: 多候选回补时的算子提示（如 `"refine_exception"` / `"generalize_merge"`）。
+    repair_operator: str = ""
+    #: 可选覆盖的评测轨道（供 `REPAIR_VERIFY` / `CONSOLIDATION_VERIFY` 复用 B2/B3 令牌机制）。
+    eval_track_override: EvalTrack | None = None
+
+    def effective_eval_track(self) -> EvalTrack:
+        """返回本令牌生效的评测轨道（优先使用覆盖轨道，否则按角色默认推导）。"""
+        if self.eval_track_override is not None:
+            return self.eval_track_override
+        return self.role.eval_track()
 
     def get_dispatch_token_index(self) -> str:
         """读取派工令牌标识。
@@ -343,6 +387,8 @@ class ShardTokenEntity:
             WorkerRole.B1_TRAINER: "b1",
             WorkerRole.B2_REGRESSION_ACTOR: "b2",
             WorkerRole.B3_REGRESSION_JUDGE: "b3",
+            WorkerRole.R1_REPAIRER: "r1",
+            WorkerRole.S1_CONSOLIDATOR: "s1",
         }
         return f"tk_{prefix_map[role]}_s{step:04d}_{shard_id}_try{attempt}_{secrets.token_hex(6)}"
 
@@ -365,6 +411,22 @@ class StepStateEntity:
     tokens: dict[str, ShardTokenEntity]
     #: 本步状态初始化时间。
     created_at: datetime
+    #: v0.1.x 步内子阶段状态（常规 / 回补 / 回补验证 / 整理 / 整理验收）。
+    sub_phase: StepSubPhase = StepSubPhase.NORMAL
+    #: 本步活跃候选沙箱标识元组（单路为 `("main",)`，双路回补为 `("cand_a", "cand_b")` 等）。
+    candidate_ids: tuple[str, ...] = ("main",)
+    #: 经单路或帕累托择优后最终选定用于晋升的候选标识。
+    selected_candidate_id: str = "main"
+    #: 本步是否已执行过一次 R1 错题回补（防止无限循环回补）。
+    repair_attempted: bool = False
+    #: 本步是否已执行过一次 S1 周期整理（防止重复整理）。
+    consolidation_attempted: bool = False
+    #: R1 回补包锁定的历史错题坐标元组。
+    repair_failed_coords: tuple[QuestionCoord, ...] = ()
+    #: R1 回补包锁定的同轨守门好题坐标元组。
+    repair_anchor_coords: tuple[QuestionCoord, ...] = ()
+    #: S1 周期整理等价性验收锁定的抽样老题坐标元组。
+    consolidation_verify_coords: tuple[QuestionCoord, ...] = ()
 
     def list_issued_tokens(self) -> list[ShardTokenEntity]:
         """筛选当前仍处于待执行（`ISSUED`）状态的全部活跃令牌。

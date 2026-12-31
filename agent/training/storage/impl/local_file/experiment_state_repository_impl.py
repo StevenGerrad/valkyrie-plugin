@@ -21,6 +21,7 @@ from agent.training.entity.evaluation_entity import (
     StepGateDecisionEntity,
 )
 from agent.training.entity.experiment_entity import (
+    EvalTrack,
     ExperimentEntity,
     ExperimentStatus,
     GatePolicyEntity,
@@ -28,6 +29,7 @@ from agent.training.entity.experiment_entity import (
     RegressionSampleSizeStrategyCode,
     ShardTokenEntity,
     StepStateEntity,
+    StepSubPhase,
     TokenExecutionContext,
     TokenStatus,
     TrackAStatus,
@@ -101,6 +103,7 @@ class LocalExperimentStateRepository:
                 "regression_log_growth_factor": pol.regression_log_growth_factor,
                 "regression_cochran_target_size": pol.regression_cochran_target_size,
             },
+            "strategy_config": dict(entity.strategy_config),
             "revision": entity.revision,
             "created_at": entity.created_at.isoformat(),
             "updated_at": entity.updated_at.isoformat(),
@@ -108,12 +111,41 @@ class LocalExperimentStateRepository:
 
     @staticmethod
     def _deserialize_experiment(raw: dict[str, Any]) -> ExperimentEntity:
-        """从持久化字典还原实验主实体。
+        """从持久化字典还原实验主实体（兼容历史 0.0.x 与扁平 0.1.0 落盘格式）。
 
         :param raw: `experiment.json` 字典。
         :returns: 实验主实体。
         """
         pol = raw["gate_policy"]
+        core_keys = {
+            "actor_shard_size",
+            "judge_shard_size",
+            "regression_sample_size",
+            "min_effective_questions",
+            "min_regression_questions",
+            "regression_drop_warmup_steps",
+            "forward_pass_score",
+            "max_forward_fail_streak",
+            "regression_min_score",
+            "regression_max_drop",
+            "general_window_cap",
+            "regression_gate_strategy",
+            "regression_patience",
+            "regression_ema_alpha",
+            "regression_z_multiplier",
+            "regression_sigma_floor",
+            "regression_sigma_ceil",
+            "regression_sample_size_strategy",
+            "regression_base_sample_size",
+            "regression_log_growth_factor",
+            "regression_cochran_target_size",
+        }
+        # 兼容早期扁平写入在 gate_policy 中的版本专属字段
+        legacy_extra = {k: v for k, v in pol.items() if k not in core_keys}
+        explicit_extra = raw.get("strategy_config")
+        merged_strategy_config: dict[str, Any] = dict(legacy_extra)
+        if isinstance(explicit_extra, dict):
+            merged_strategy_config.update(explicit_extra)
         return ExperimentEntity(
             experiment_id=str(raw["experiment_id"]),
             avatar_id=int(raw["avatar_id"]),
@@ -168,6 +200,7 @@ class LocalExperimentStateRepository:
             revision=int(raw["revision"]),
             created_at=datetime.fromisoformat(str(raw["created_at"])),
             updated_at=datetime.fromisoformat(str(raw["updated_at"])),
+            strategy_config=merged_strategy_config,
         )
 
     @staticmethod
@@ -190,6 +223,13 @@ class LocalExperimentStateRepository:
                 "issued_at": tok.issued_at.isoformat(),
                 "consumed_at": tok.consumed_at.isoformat() if tok.consumed_at else None,
                 "violation_reason": tok.violation_reason,
+                "candidate_id": tok.candidate_id,
+                "pass_index": tok.pass_index,
+                "model_profile": tok.model_profile,
+                "repair_operator": tok.repair_operator,
+                "eval_track_override": (
+                    tok.eval_track_override.value if tok.eval_track_override is not None else None
+                ),
             }
         return {
             "step": entity.step,
@@ -199,6 +239,21 @@ class LocalExperimentStateRepository:
             "track_b_status": entity.track_b_status.value,
             "tokens": tokens_out,
             "created_at": entity.created_at.isoformat(),
+            "sub_phase": entity.sub_phase.value,
+            "candidate_ids": list(entity.candidate_ids),
+            "selected_candidate_id": entity.selected_candidate_id,
+            "repair_attempted": entity.repair_attempted,
+            "consolidation_attempted": entity.consolidation_attempted,
+            "repair_failed_coords": [
+                {"seq": c.seq, "sample_index": c.sample_index} for c in entity.repair_failed_coords
+            ],
+            "repair_anchor_coords": [
+                {"seq": c.seq, "sample_index": c.sample_index} for c in entity.repair_anchor_coords
+            ],
+            "consolidation_verify_coords": [
+                {"seq": c.seq, "sample_index": c.sample_index}
+                for c in entity.consolidation_verify_coords
+            ],
         }
 
     @staticmethod
@@ -228,6 +283,15 @@ class LocalExperimentStateRepository:
                     else None
                 ),
                 violation_reason=t.get("violation_reason"),
+                candidate_id=str(t.get("candidate_id", "main")),
+                pass_index=int(t.get("pass_index", 1)),
+                model_profile=str(t.get("model_profile", "")),
+                repair_operator=str(t.get("repair_operator", "")),
+                eval_track_override=(
+                    EvalTrack(t["eval_track_override"])
+                    if t.get("eval_track_override")
+                    else None
+                ),
             )
         return StepStateEntity(
             step=int(raw["step"]),
@@ -237,6 +301,23 @@ class LocalExperimentStateRepository:
             track_b_status=TrackBStatus(raw["track_b_status"]),
             tokens=tokens,
             created_at=datetime.fromisoformat(str(raw["created_at"])),
+            sub_phase=StepSubPhase(raw.get("sub_phase", StepSubPhase.NORMAL.value)),
+            candidate_ids=tuple(str(c) for c in raw.get("candidate_ids", ["main"])),
+            selected_candidate_id=str(raw.get("selected_candidate_id", "main")),
+            repair_attempted=bool(raw.get("repair_attempted", False)),
+            consolidation_attempted=bool(raw.get("consolidation_attempted", False)),
+            repair_failed_coords=tuple(
+                QuestionCoord(seq=int(c["seq"]), sample_index=int(c["sample_index"]))
+                for c in raw.get("repair_failed_coords", [])
+            ),
+            repair_anchor_coords=tuple(
+                QuestionCoord(seq=int(c["seq"]), sample_index=int(c["sample_index"]))
+                for c in raw.get("repair_anchor_coords", [])
+            ),
+            consolidation_verify_coords=tuple(
+                QuestionCoord(seq=int(c["seq"]), sample_index=int(c["sample_index"]))
+                for c in raw.get("consolidation_verify_coords", [])
+            ),
         )
 
     @staticmethod

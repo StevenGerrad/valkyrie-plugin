@@ -42,15 +42,12 @@ class EvaluationShardRepository(Protocol):
         experiment: ExperimentIndex,
         step: int,
         track: EvalTrack,
+        *,
+        candidate_id: str | None = None,
+        pass_index: int | None = None,
+        model_profile: str | None = None,
     ) -> dict[QuestionCoord, QuestionAnswerEntity]:
-        """汇总指定步与轨道下所有已封存分片中的单题回答映射。
-
-        :param avatar: 已核验携带 `slug` 的数字人身份索引。
-        :param experiment: 实验身份索引。
-        :param step: 1 基训练步号。
-        :param track: 评测轨道枚举。
-        :returns: `QuestionCoord -> QuestionAnswerEntity` 映射字典。
-        """
+        """汇总指定步与轨道（及可选候选/遍次/档案）下所有已封存分片中的单题回答映射。"""
         ...
 
     def delete_prediction_shard(

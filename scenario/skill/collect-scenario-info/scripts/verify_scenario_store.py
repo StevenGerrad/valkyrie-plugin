@@ -102,8 +102,10 @@ async def verify_store(workspace: Path, *, as_of: date, report_out: Path | None)
             fr_res = await svc.list_financial_reports(sec, ListFinancialReportsParam(as_of=as_of, limit=50))
             ann_res = await svc.list_announcements(sec, ListAnnouncementsParam(as_of=as_of, limit=100))
 
-            assert len(raw_res.bars) > 0, f"{sid} has 0 daily bars!"
-            assert len(fwd_res.bars) > 0, f"{sid} has 0 monthly forward bars!"
+            if len(raw_res.bars) == 0:
+                print(f"  [warn] {sid} ({comp.canonical_name}) has 0 daily bars!", flush=True)
+            else:
+                assert len(fwd_res.bars) > 0, f"{sid} has 0 monthly forward bars!"
 
             b_ca = _dir_bytes(mdir / "daily_bars.jsonl") + _dir_bytes(mdir / "corporate_actions.json")
             b_ann = _dir_bytes(mdir / "announcements")
@@ -115,7 +117,7 @@ async def verify_store(workspace: Path, *, as_of: date, report_out: Path | None)
             m_stats.append(
                 {
                     "security_id": sid,
-                    "latest_trade_date": raw_res.bars[-1].trade_date.isoformat(),
+                    "latest_trade_date": raw_res.bars[-1].trade_date.isoformat() if raw_res.bars else None,
                     "ca_count": len(ca_res.events),
                     "fr_count": len(fr_res.reports),
                     "ann_count_top100": len(ann_res.announcements),

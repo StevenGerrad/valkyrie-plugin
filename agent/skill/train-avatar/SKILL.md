@@ -5,7 +5,11 @@ description: 按冻结数据集（如 dataset_v2 / common_dataset）的 step 顺
 
 # 数字人滚动训练与隔离编排 (`train-avatar`)
 
-本 Skill 归属 `agent/skill/`，定义**主代理（Orchestrator）**如何驱动一次完整的数字人滚动训练实验（同时兼容 `v0_0_x` 与 `v0_1_x` 状态机）。所有业务内容（考题、标准答案、训练正文、伴生客观背景与 PDF 原件）一律封装在训练 MCP（`valkyrie-training`）内凭一次性 `dispatch_token` 交付给对应子代理；**主代理全程绝不读取任何业务数据文件，也绝不向子代理传递任何业务正文**。
+本 Skill 归属 `agent/skill/`，定义**主代理（Orchestrator）**如何驱动一次完整的数字人滚动训练实验。业务与编排按两层独立 MCP 服务解耦：
+- **数据集与客观背景层（`valkyrie-dataset`）**：跨一切实验版本复用，提供数据集步骤元信息与锁定 `as_of` 的单期客观背景/行情/PDF 分页读取；
+- **版本化状态机层（`valkyrie-training-v0-1` / 封存版 `valkyrie-training-v0-0`）**：凭一次性 `dispatch_token` 向各隔离子代理交付考题、判分包、训练资料或回补/整理包并推进状态机。
+
+**主代理全程绝不读取任何业务正文文件，也绝不向子代理传递任何业务正文**。
 
 - 通用并发与三通道执行规范遵循 [Vibe Coding 执行规范](../../../skill/vibe-coding-execution/SKILL.md)；
 - 实验上线前的红队防泄露与低成本端到端冒烟准出遵循 [数字人训练实验规范](../train-lab-standard/SKILL.md)；
@@ -22,15 +26,15 @@ description: 按冻结数据集（如 dataset_v2 / common_dataset）的 step 顺
 - **通道 2（`valkyrie-subagent` 外部 API）**：通过 `valkyrie-subagent` MCP 的 `run_subagent` / `start_subagent_batch` 派发（如 `deepseek_chat_judge_t0` / `deepseek_chat_default` / `deepseek_flash_default`），轨迹落盘至 `steps/step_XXXX/subagent_traces/`；
 - **通道 3（`valkyrie-subagent` 本地 Codex CLI）**：同样经 `valkyrie-subagent` 统一调度（如 `codex_luna_medium` / `codex_sol_medium` / `codex_astra_high`，底层带 `--ignore-user-config --no-subagents --no-read-memories --ephemeral`）。
 
-| 子代理角色 | 对应状态机槽位 | 唯一允许的本地目录白名单 | 允许的 `valkyrie-training` MCP 工具 |
+| 子代理角色 | 对应状态机槽位 | 唯一允许的本地目录白名单 | 允许的状态机 MCP（`valkyrie-training-v0-1`）与数据集 MCP（`valkyrie-dataset`）工具 |
 | --- | --- | --- | --- |
-| `avatar_trainer` | **`B1_TRAINER`** | **读写**：当步 `steps/step_XXXX/workspace/`（或 `workspaces/<cand_id>/`）<br>**只读**：锁定版本的 `agent/training/skill/.../distill-avatar/` | `get_training_info`、`commit_candidate_generation` + **6 个令牌客观背景/PDF 工具**（仅限 `1..current_step` 已解锁 `seq`） |
-| `avatar_actor` | **`A1_FORWARD_ACTOR`**<br>**`B2_REGRESSION_ACTOR`** | **只读**：`A1` 仅限旧版 `generations/v_{t-1}/skill/`；`B2` **仅限全新候选** `steps/step_XXXX/candidate/<cand_id>/skill/`（严禁读旧版与 `provenance*.json`！） | `get_exam_questions`、`submit_exam_predictions` + **6 个令牌客观背景/PDF 工具**（严格锁死本分片 `seq` 各自历史 `as_of`） |
-| `avatar_judge` | **`A2_FORWARD_JUDGE`**<br>**`B3_REGRESSION_JUDGE`** | **0 工作区文件权限**（严禁读任何业务目录或客观背景） | 仅 `get_scoring_packet`、`submit_exam_scores`（严禁调用任何背景工具） |
-| `avatar_repairer` *(v0.1.x+)* | **`R1_REPAIRER`** | **读写**：专属 `steps/step_XXXX/workspaces/repair_<cand_id>/`<br>**只读**：锁定版本的 `agent/training/skill/.../repair-avatar/` | `get_repair_packet`、`commit_candidate_generation` + **6 个令牌客观背景/PDF 工具**（仅限回补包内历史错题 `seq`） |
-| `avatar_consolidator` *(v0.1.x+)* | **`S1_CONSOLIDATOR`** | **读写**：专属 `steps/step_XXXX/workspaces/consolidate_<cand_id>/`<br>**只读**：锁定版本的 `agent/training/skill/.../consolidate-avatar/` | `get_consolidation_packet`、`commit_candidate_generation`（0 客观背景权限） |
+| `avatar_trainer` | **`B1_TRAINER`** | **读写**：当步 `steps/step_XXXX/workspace/`（或 `workspaces/<cand_id>/`）<br>**只读**：锁定版本的 `agent/training/skill/.../distill-avatar/` | 状态机：`get_training_info`、`commit_candidate_generation`<br>`valkyrie-dataset`：6 个客观背景/PDF 工具（护栏锁死 `dataset_id` 且 `seq <= current_step.end_seq`） |
+| `avatar_actor` | **`A1_FORWARD_ACTOR`**<br>**`B2_REGRESSION_ACTOR`** | **只读**：`A1` 仅限旧版 `generations/v_{t-1}/skill/`；`B2` **仅限全新候选** `steps/step_XXXX/candidate/<cand_id>/skill/`（严禁读旧版与 `provenance*.json`！） | 状态机：`get_exam_questions`、`submit_exam_predictions`<br>`valkyrie-dataset`：6 个客观背景/PDF 工具（护栏锁死 `dataset_id` 与本分片 `allowed_seqs`） |
+| `avatar_judge` | **`A2_FORWARD_JUDGE`**<br>**`B3_REGRESSION_JUDGE`** | **0 工作区文件权限**（严禁读任何业务目录或客观背景） | 仅状态机：`get_scoring_packet`、`submit_exam_scores`（严禁挂载或调用 `valkyrie-dataset`） |
+| `avatar_repairer` *(v0.1.x+)* | **`R1_REPAIRER`** | **读写**：专属 `steps/step_XXXX/workspaces/repair_<cand_id>/`<br>**只读**：锁定版本的 `agent/training/skill/.../repair-avatar/` | 状态机：`get_repair_packet`、`commit_candidate_generation`<br>`valkyrie-dataset`：6 个客观背景/PDF 工具（护栏锁死回补包 `allowed_seqs`） |
+| `avatar_consolidator` *(v0.1.x+)* | **`S1_CONSOLIDATOR`** | **读写**：专属 `steps/step_XXXX/workspaces/consolidate_<cand_id>/`<br>**只读**：锁定版本的 `agent/training/skill/.../consolidate-avatar/` | 仅状态机：`get_consolidation_packet`、`commit_candidate_generation`（0 `valkyrie-dataset` 权限） |
 
-> **防泄露红线**：6 个令牌受控背景工具（`get_background_overview`、`get_company_background`、`get_background_market_prices`、`get_background_pdf_info`、`search_background_pdf`、`read_background_pdf_pages`）均在服务端代理校验白名单、时间锁与 SHA-256，**严禁给任何子代理开放 `data/scenario/` 或 `dataset/` 的本地文件读权限**。
+> **防泄露红线**：6 个客观背景/PDF 工具由独立 MCP `valkyrie-dataset` 代理校验白名单、历史 `as_of` 时间锁与 SHA-256，外部通道由 `valkyrie-subagent` 的 `mcp_arg_guards`（`locked_args` + `allowed_int_values` / `max_int_values`）在调用前硬拦截，宿主通道由 `audit_subagent.py` 强审计；**严禁给任何子代理开放 `data/scenario/` 或 `dataset/` 的本地文件读权限**。
 
 ## 2. 单实验滚动推进标准流程
 
@@ -52,7 +56,7 @@ description: 按冻结数据集（如 dataset_v2 / common_dataset）的 step 顺
 3. **等待放行**：收到用户明确确认指令（如单纯发送“开始执行”，**不要与 `/compact` 合并发送**）后，再调用 `init_experiment` 冻结超参进入阶段 A。
 
 ### 阶段 A：实验初始化与热身步（`WARMUP`）
-1. 调用 `init_experiment(...)` 显式传入审定超参。返回后**立即核对返回体中的 `state_machine_version`、`skill_version` 与策略参数**是否与阶段 0 一致；若 MCP 报错不识别新参数或返回旧默认值，**立即停批并提示用户重启 `valkyrie-training` MCP**。
+1. 调用对应版本状态机 MCP（如 `valkyrie-training-v0-1`）的 `init_experiment(...)` 显式传入分组超参（`core_policy` + `v01_policy`）。返回后**立即核对返回体中的 `state_machine_version`、`skill_version` 与策略参数**是否与阶段 0 一致；若 MCP 报错不识别参数或返回旧默认值，**立即停批并提示用户重启对应 MCP 服务**。
 2. 当 `status == "WARMUP"` 时：调用 `prepare_step` → 派发 `B1` → 审计通过并回收 → 调用 `evaluate_step_gate` 晋升初始版本并初始化 `regression_pool.json`。
 
 ### 阶段 B：常规步双轨分片与三通道并发循环（`RUNNING`）

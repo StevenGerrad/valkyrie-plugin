@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import html
@@ -1041,6 +1042,7 @@ def main() -> None:
     parser.add_argument("--report-end", default="2022-05-01", help="财报拉取截止日期 YYYY-MM-DD")
     parser.add_argument("--ann-start", default="2021-01-01", help="公告拉取起始日期 YYYY-MM-DD")
     parser.add_argument("--ann-end", default="2022-05-01", help="公告拉取截止日期 YYYY-MM-DD")
+    parser.add_argument("--workers", type=int, default=1, help="并发线程数（默认 1，外部免费接口建议 2~3）")
     args = parser.parse_args()
 
     scenario_root = args.workspace.resolve() / "data" / "scenario"
@@ -1054,7 +1056,11 @@ def main() -> None:
         out_name = f"shard_{args.shard}.json"
     elif args.company_ids:
         cids = [int(x.strip()) for x in args.company_ids.split(",") if x.strip()]
-        out_name = f"custom_{'_'.join(str(x) for x in cids)}.json"
+        out_name = (
+            f"custom_{cids[0]}_to_{cids[-1]}_n{len(cids)}.json"
+            if len(cids) > 8
+            else f"custom_{'_'.join(str(x) for x in cids)}.json"
+        )
     else:
         raise SystemExit("必须指定 --shard 或 --company-ids")
 
@@ -1062,24 +1068,44 @@ def main() -> None:
     results: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
 
-    with httpx.Client(timeout=30.0, follow_redirects=True) as cli:
-        for cid in cids:
-            comp = registry["records"][str(cid)]
-            try:
-                results.append(
-                    process_company(
-                        cli,
-                        scenario_root,
-                        comp,
-                        report_start=args.report_start,
-                        report_end=args.report_end,
-                        ann_start=args.ann_start,
-                        ann_end=args.ann_end,
-                    )
+    def _run_one(cid: int) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        comp = registry["records"][str(cid)]
+        try:
+            with httpx.Client(timeout=30.0, follow_redirects=True) as cli:
+                res = process_company(
+                    cli,
+                    scenario_root,
+                    comp,
+                    report_start=args.report_start,
+                    report_end=args.report_end,
+                    ann_start=args.ann_start,
+                    ann_end=args.ann_end,
                 )
-            except Exception as exc:
-                print(f"!!! ERROR [{cid} {comp['canonical_name']}]: {exc}", flush=True)
-                errors.append({"company_id": cid, "canonical_name": comp["canonical_name"], "error": str(exc)})
+            return res, None
+        except Exception as exc:
+            print(f"!!! ERROR [{cid} {comp['canonical_name']}]: {exc}", flush=True)
+            return None, {"company_id": cid, "canonical_name": comp["canonical_name"], "error": str(exc)}
+
+    workers = max(1, int(args.workers))
+    if workers == 1:
+        for cid in cids:
+            res, err = _run_one(cid)
+            if res is not None:
+                results.append(res)
+            if err is not None:
+                errors.append(err)
+    else:
+        print(f"Starting ThreadPoolExecutor with max_workers={workers} for {len(cids)} companies...", flush=True)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = {pool.submit(_run_one, cid): cid for cid in cids}
+            for fut in as_completed(futs):
+                res, err = fut.result()
+                if res is not None:
+                    results.append(res)
+                if err is not None:
+                    errors.append(err)
+        results.sort(key=lambda r: int(r["company_id"]))
+        errors.sort(key=lambda e: int(e["company_id"]))
 
     report = {
         "generated_at": _utc_now(),

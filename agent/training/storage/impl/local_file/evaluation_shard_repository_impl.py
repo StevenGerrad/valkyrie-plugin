@@ -60,9 +60,13 @@ class LocalEvaluationShardRepository:
         :param sub_folder: `predictions` 或 `scores` 子目录名。
         :returns: 目标目录绝对路径。
         """
-        track_folder = (
-            "forward_eval" if track == EvalTrack.FORWARD else "regression_eval"
-        )
+        track_folder_map = {
+            EvalTrack.FORWARD: "forward_eval",
+            EvalTrack.REGRESSION: "regression_eval",
+            EvalTrack.REPAIR_VERIFY: "repair_verify_eval",
+            EvalTrack.CONSOLIDATION_VERIFY: "consolidation_verify_eval",
+        }
+        track_folder = track_folder_map[track]
         return contained_path(
             step_dir(self._training_root, avatar, experiment, step),
             track_folder,
@@ -95,6 +99,9 @@ class LocalEvaluationShardRepository:
                 {
                     "shard_id": shard.shard_id,
                     "target_generation_id": shard.target_generation_id,
+                    "candidate_id": shard.candidate_id,
+                    "pass_index": shard.pass_index,
+                    "model_profile": shard.model_profile,
                     "submitted_at": shard.submitted_at.isoformat(),
                     "answers": [
                         {
@@ -114,21 +121,24 @@ class LocalEvaluationShardRepository:
         experiment: ExperimentIndex,
         step: int,
         track: EvalTrack,
+        *,
+        candidate_id: str | None = None,
+        pass_index: int | None = None,
+        model_profile: str | None = None,
     ) -> dict[QuestionCoord, QuestionAnswerEntity]:
-        """汇总指定步与轨道下所有已封存分片中的单题回答。
-
-        :param avatar: 已核验携带 `slug` 的数字人身份索引。
-        :param experiment: 实验身份索引。
-        :param step: 1 基训练步号。
-        :param track: 评测轨道枚举。
-        :returns: `QuestionCoord -> QuestionAnswerEntity` 字典。
-        """
+        """汇总指定步与轨道（及可选候选/遍次/模型档案）下所有已封存分片中的单题回答。"""
         pred_dir = self._track_subdir(avatar, experiment, step, track, "predictions")
         if not pred_dir.exists():
             return {}
         out: dict[QuestionCoord, QuestionAnswerEntity] = {}
         for file_path in sorted(pred_dir.glob("*.json")):
             raw = read_json(file_path)
+            if candidate_id is not None and str(raw.get("candidate_id", "main")) != candidate_id:
+                continue
+            if pass_index is not None and int(raw.get("pass_index", 1)) != pass_index:
+                continue
+            if model_profile is not None and str(raw.get("model_profile", "")) != model_profile:
+                continue
             for item in raw.get("answers", []):
                 coord = QuestionCoord(
                     seq=int(item["key"]["seq"]),
@@ -191,6 +201,9 @@ class LocalEvaluationShardRepository:
                 {
                     "shard_id": shard.shard_id,
                     "evaluated_generation_id": shard.evaluated_generation_id,
+                    "candidate_id": shard.candidate_id,
+                    "pass_index": shard.pass_index,
+                    "model_profile": shard.model_profile,
                     "submitted_at": shard.submitted_at.isoformat(),
                     "scores": [
                         {
@@ -262,6 +275,9 @@ class LocalEvaluationShardRepository:
                     evaluated_generation_id=str(raw["evaluated_generation_id"]),
                     submitted_at=datetime.fromisoformat(str(raw["submitted_at"])),
                     scores=q_scores,
+                    candidate_id=str(raw.get("candidate_id", "main")),
+                    pass_index=int(raw.get("pass_index", 1)),
+                    model_profile=str(raw.get("model_profile", "")),
                 ),
             )
         return out
@@ -305,6 +321,10 @@ class LocalEvaluationShardRepository:
         }
         if ref.related_topics:
             payload["related_topics"] = list(ref.related_topics)
+        if ref.last_cited_refs:
+            payload["last_cited_refs"] = list(ref.last_cited_refs)
+        if ref.last_score is not None:
+            payload["last_score"] = ref.last_score
         return payload
 
     @staticmethod
@@ -323,6 +343,12 @@ class LocalEvaluationShardRepository:
             topic_key=str(item["topic_key"]),
             published_at=datetime.fromisoformat(str(item["published_at"])),
             related_topics=tuple(str(x) for x in item.get("related_topics", [])),
+            last_cited_refs=tuple(str(x) for x in item.get("last_cited_refs", [])),
+            last_score=(
+                float(item["last_score"])
+                if item.get("last_score") is not None
+                else None
+            ),
         )
 
     def get_regression_pool(
