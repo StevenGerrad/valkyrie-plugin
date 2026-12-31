@@ -187,7 +187,7 @@ class TrainingWorkflowServiceTest(unittest.IsolatedAsyncioTestCase):
             for q in exam.questions:
                 self.assertEqual(
                     set(q.model_dump().keys()),
-                    {"key", "published_at", "question"},
+                    {"key", "published_at", "question", "has_background"},
                 )
             preds = [
                 QuestionPredictionInput(

@@ -245,18 +245,22 @@ class ExamQuestionInfo(BaseModel, frozen=True):
     published_at: datetime
     #: 可独立作答的中文题面。
     question: str
+    #: 该题所属资料是否已配有本地客观背景快照（为真时可凭令牌与 `key.seq` 按需查询行情/财报/公告）。
+    has_background: bool = False
 
     @classmethod
-    def from_entity(cls, sample: EvalSampleEntity) -> Self:
+    def from_entity(cls, sample: EvalSampleEntity, *, has_background: bool = False) -> Self:
         """将完整评测样本脱敏投影为盲测考题视图。
 
         :param sample: 评测样本实体。
+        :param has_background: 该题所属资料是否存在客观背景快照。
         :returns: 盲测考题 DTO。
         """
         return cls(
             key=QuestionCoordModel.from_entity(sample.coord),
             published_at=sample.published_at,
             question=sample.question,
+            has_background=has_background,
         )
 
 
@@ -467,12 +471,15 @@ class TrainingUnitInfo(BaseModel, frozen=True):
     title: str
     #: 按原始顺序排列的训练段落列表。
     sections: list[TrainingSectionInfo]
+    #: 该资料是否已配有本地客观背景快照（为真时可凭令牌与 `seq` 按需查询行情/财报/公告）。
+    has_background: bool = False
 
     @classmethod
-    def from_entity(cls, entity: DatasetUnitEntity) -> Self:
+    def from_entity(cls, entity: DatasetUnitEntity, *, has_background: bool = False) -> Self:
         """从资料单元领域实体构造训练输入 DTO。
 
         :param entity: 资料单元实体。
+        :param has_background: 该资料是否存在客观背景快照。
         :returns: 训练单元 DTO。
         """
         return cls(
@@ -482,6 +489,7 @@ class TrainingUnitInfo(BaseModel, frozen=True):
             published_at=entity.published_at,
             title=entity.title,
             sections=[TrainingSectionInfo.from_entity(sec) for sec in entity.sections],
+            has_background=has_background,
         )
 
 

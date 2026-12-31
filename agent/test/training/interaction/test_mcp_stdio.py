@@ -45,6 +45,12 @@ class TrainingMcpStdioTest(unittest.IsolatedAsyncioTestCase):
                     "submit_exam_scores",
                     "get_training_info",
                     "commit_candidate_generation",
+                    "get_background_overview",
+                    "get_company_background",
+                    "get_background_market_prices",
+                    "get_background_pdf_info",
+                    "search_background_pdf",
+                    "read_background_pdf_pages",
                 }
                 self.assertEqual({t.name for t in tools.tools}, expected_tools)
 

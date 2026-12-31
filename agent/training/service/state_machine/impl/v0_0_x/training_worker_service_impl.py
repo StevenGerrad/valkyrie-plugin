@@ -22,6 +22,9 @@ from agent.common.index import (
     ResolvedAvatarIndex,
 )
 from agent.dataset.entity.dataset_entity import EvalSampleEntity
+from agent.dataset.service.background_read.background_read_service import (
+    BackgroundReadService,
+)
 from agent.dataset.storage.frozen_dataset_repository import FrozenDatasetRepository
 from agent.training.entity.evaluation_entity import (
     PointScoreEntity,
@@ -105,6 +108,7 @@ class TrainingWorkerServiceImpl:
         regression_sample_size_strategies: Iterable[
             RegressionSampleSizeStrategy
         ] | None = None,
+        background_service: BackgroundReadService | None = None,
     ) -> None:
         """注入跨模块数字人只读服务、四类领域仓储与可插拔回归抽样题数策略表。
 
@@ -114,6 +118,7 @@ class TrainingWorkerServiceImpl:
         :param eval_repo: 盲测答卷、判分分片与回归题池仓储。
         :param snapshot_repo: 数字人代际版本快照仓储。
         :param regression_sample_size_strategies: 可选的自定义回归抽样题数策略集合；为空时加载全部内置策略。
+        :param background_service: 可选伴生客观背景只读服务（用于在考题与训练单元上标记 `has_background` 轻提示）。
         """
         #: 采集模块数字人只读查询服务。
         self._avatar_service = avatar_service
@@ -125,6 +130,8 @@ class TrainingWorkerServiceImpl:
         self._eval_repo = eval_repo
         #: 数字人代际版本快照仓储。
         self._snapshot_repo = snapshot_repo
+        #: 可选伴生客观背景只读服务。
+        self._background_service = background_service
         #: 按策略唯一编码索引的训后历史回归抽样题数策略表。
         self._sample_size_strategies = (
             index_regression_sample_size_strategies(regression_sample_size_strategies)
@@ -232,6 +239,27 @@ class TrainingWorkerServiceImpl:
             self._commit_candidate_sync, resolved_avatar, token, param,
         )
 
+    def _probe_seqs_background(
+        self,
+        avatar: ResolvedAvatarIndex,
+        experiment: object,
+        seqs: set[int],
+    ) -> dict[int, bool]:
+        """批量轻量探测一组 `seq` 对应的视频是否已存在客观背景快照。"""
+        if self._background_service is None or not seqs:
+            return {}
+        catalog = self._dataset_repo.get_dataset(avatar, experiment)  # type: ignore[arg-type]
+        if catalog is None:
+            return {}
+        result: dict[int, bool] = {}
+        for seq_no in seqs:
+            item = catalog.get_item_by_seq(seq_no)
+            if item is not None:
+                result[seq_no] = self._background_service.has_background(
+                    avatar, item.bvid, item.cid,
+                )
+        return result
+
     def _get_exam_questions_sync(
         self, avatar: ResolvedAvatarIndex, token: DispatchTokenIndex,
     ) -> ExamShardDetail:
@@ -250,8 +278,14 @@ class TrainingWorkerServiceImpl:
         read_dir, _ = resolve_token_sandbox(
             self._snapshot_repo, avatar, ctx.experiment, ctx.step_state.step, ctx.token,
         )
+        seq_has_bg = self._probe_seqs_background(
+            avatar, ctx.experiment, {coord.seq for coord in ctx.token.keys},
+        )
         questions = [
-            ExamQuestionInfo.from_entity(sample_map[coord]) for coord in ctx.token.keys
+            ExamQuestionInfo.from_entity(
+                sample_map[coord], has_background=seq_has_bg.get(coord.seq, False),
+            )
+            for coord in ctx.token.keys
         ]
         return ExamShardDetail(
             experiment_id=ctx.experiment.experiment_id,
@@ -588,9 +622,20 @@ class TrainingWorkerServiceImpl:
                 target_steps.add(req_step)
 
         units: list[TrainingUnitInfo] = []
+        raw_units = []
         for s in sorted(target_steps):
-            step_units = self._dataset_repo.list_units_by_step(avatar, ctx.experiment, s)
-            units.extend(TrainingUnitInfo.from_entity(u) for u in step_units)
+            raw_units.extend(
+                self._dataset_repo.list_units_by_step(avatar, ctx.experiment, s),
+            )
+        seq_has_bg = self._probe_seqs_background(
+            avatar, ctx.experiment, {u.seq for u in raw_units},
+        )
+        for u in raw_units:
+            units.append(
+                TrainingUnitInfo.from_entity(
+                    u, has_background=seq_has_bg.get(u.seq, False),
+                ),
+            )
 
         ws_dir = self._snapshot_repo.step_workspace_dir(
             avatar, ctx.experiment, current_step,

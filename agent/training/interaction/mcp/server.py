@@ -15,12 +15,33 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from agent.common.errors import AgentError
+from agent.dataset.service.background_read.dto.background_read_service_dto import (
+    BackgroundMarketPricesDetail,
+    BackgroundOverviewDetail,
+    BackgroundPdfInfoDetail,
+    BackgroundPdfPagesDetail,
+    BackgroundPdfSearchDetail,
+    CompanyBackgroundDetail,
+    GetBackgroundMarketPricesParam,
+)
+from agent.dataset.service.background_read.impl.background_read_service_impl import (
+    BackgroundReadServiceImpl,
+)
 from agent.dataset.storage.impl.local_file.frozen_dataset_repository_impl import (
     LocalFrozenDatasetRepository,
+)
+from agent.dataset.storage.impl.local_file.scenario_background_repository_impl import (
+    LocalScenarioBackgroundRepository,
 )
 from agent.training.entity.experiment_entity import (
     RegressionGateStrategyCode,
     RegressionSampleSizeStrategyCode,
+)
+from agent.training.service.background.impl.training_background_service_impl import (
+    TrainingBackgroundServiceImpl,
+)
+from agent.training.service.background.training_background_service import (
+    TrainingBackgroundService,
 )
 from agent.training.service.state_machine.dto.training_control_service_dto import (
     EvaluateStepGateParam,
@@ -78,6 +99,22 @@ from ingestion.service.avatar_read.impl.avatar_read_service_impl import (
 )
 from ingestion.storage.impl.local_file.avatar_repository_impl import (
     LocalAvatarRepository,
+)
+from scenario.common.enums import BarPeriod, PriceAdjustmentMode
+from scenario.knowledge.service.scenario_read.impl.scenario_read_service_impl import (
+    ScenarioReadServiceImpl,
+)
+from scenario.knowledge.storage.impl.local_file.announcement_repository_impl import (
+    LocalAnnouncementRepository,
+)
+from scenario.knowledge.storage.impl.local_file.company_repository_impl import (
+    LocalCompanyRepository,
+)
+from scenario.knowledge.storage.impl.local_file.financial_report_repository_impl import (
+    LocalFinancialReportRepository,
+)
+from scenario.knowledge.storage.impl.local_file.market_data_repository_impl import (
+    LocalMarketDataRepository,
 )
 
 logger = logging.getLogger("agent.training.interaction.mcp")
@@ -158,12 +195,14 @@ def create_server(
     control_service: TrainingControlService,
     worker_service: TrainingWorkerService,
     avatar_scope: int | None = None,
+    background_service: TrainingBackgroundService | None = None,
 ) -> MCPServer:
-    """注册 5 个主代理编排管控工具与 6 个上下文隔离子代理工具。
+    """注册 5 个主代理编排管控工具、6 个上下文隔离子代理工具与 6 个令牌门控客观背景工具。
 
     :param control_service: 主代理训练管控服务。
     :param worker_service: 子代理工作者服务。
     :param avatar_scope: 可选的单数字人隔离绑定 ID；未指定时按每次工具入参隔离访问。
+    :param background_service: 可选的令牌门控客观背景只读服务；传入时注册 6 个背景与 PDF 分页工具。
     :returns: 待启动的 MCP 服务端实例。
     """
     server = MCPServer("valkyrie-training")
@@ -553,6 +592,145 @@ def create_server(
                 ),
             )
 
+    # ---------------- 子代理（Worker）6 个令牌门控客观背景与 PDF 按需分页工具 ----------------
+
+    if background_service is not None:
+        @server.tool(
+            description=(
+                "【作答/训练子代理 A1/B2/B1 专用】凭一次性派工令牌与授权 seq 查询该资料对应的客观背景轻概览"
+                "（含观测截止日 as_of、本期涉及公司目录与可用 PDF 数量；不含视频标题与硬盘路径）。"
+            ),
+        )
+        async def get_background_overview(
+            avatar_id: LocalId,
+            dispatch_token: TokenText,
+            seq: PositiveInt,
+        ) -> BackgroundOverviewDetail:
+            """读取授权 seq 的客观背景轻概览。"""
+            with log_run(), _training_tool_errors():
+                return await background_service.get_background_overview(
+                    require_avatar(avatar_id), _TokenId(dispatch_token), seq,
+                )
+
+        @server.tool(
+            description=(
+                "【作答/训练子代理 A1/B2/B1 专用】凭令牌与授权 seq 查询单家公司在观测日 as_of 下的客观背景："
+                "实时计算的技术行情摘要（不复权现价、近 5/20/60/120/250 日涨跌幅与均线、高低点回撤、量比）、"
+                "近一年除权除息、财报目录与近 90 天公告目录（PDF 以 doc_id 代理）。"
+            ),
+        )
+        async def get_company_background(
+            avatar_id: LocalId,
+            dispatch_token: TokenText,
+            seq: PositiveInt,
+            company_query: Annotated[str, Field(min_length=1, max_length=128)],
+            include_price_summary: bool = True,
+        ) -> CompanyBackgroundDetail:
+            """查询单家公司背景索引与实时行情技术摘要。"""
+            with log_run(), _training_tool_errors():
+                return await background_service.get_company_background(
+                    require_avatar(avatar_id),
+                    _TokenId(dispatch_token),
+                    seq,
+                    company_query,
+                    include_price_summary=include_price_summary,
+                )
+
+        @server.tool(
+            description=(
+                "【作答/训练子代理 A1/B2/B1 专用】在服务端硬锁该 seq 历史观测日 as_of 下，"
+                "按需实时查询当期白名单证券的 K 线明细（支持 daily/weekly/monthly 及 forward_as_of/none/backward，"
+                "单次最多 120 根）。"
+            ),
+        )
+        async def get_background_market_prices(
+            avatar_id: LocalId,
+            dispatch_token: TokenText,
+            seq: PositiveInt,
+            security_id: Annotated[str, Field(min_length=3, max_length=48)],
+            period: BarPeriod = BarPeriod.DAILY,
+            adjustment: PriceAdjustmentMode = PriceAdjustmentMode.FORWARD_AS_OF,
+            lookback_bars: Annotated[int, Field(strict=True, ge=1, le=120)] = 60,
+        ) -> BackgroundMarketPricesDetail:
+            """按需实时查询当期白名单证券历史 K 线序列。"""
+            with log_run(), _training_tool_errors():
+                return await background_service.get_background_market_prices(
+                    require_avatar(avatar_id),
+                    _TokenId(dispatch_token),
+                    seq,
+                    GetBackgroundMarketPricesParam(
+                        security_id=security_id,
+                        period=period,
+                        adjustment=adjustment,
+                        lookback_bars=lookback_bars,
+                    ),
+                )
+
+        @server.tool(
+            description=(
+                "【作答/训练子代理 A1/B2/B1 专用】凭令牌、授权 seq 与 doc_id 获取白名单财报/公告 PDF 的总页数与书签目录。"
+            ),
+        )
+        async def get_background_pdf_info(
+            avatar_id: LocalId,
+            dispatch_token: TokenText,
+            seq: PositiveInt,
+            doc_id: Annotated[str, Field(min_length=1, max_length=256)],
+        ) -> BackgroundPdfInfoDetail:
+            """读取白名单 PDF 总页数与目录大纲。"""
+            with log_run(), _training_tool_errors():
+                return await background_service.get_background_pdf_info(
+                    require_avatar(avatar_id), _TokenId(dispatch_token), seq, doc_id,
+                )
+
+        @server.tool(
+            description=(
+                "【作答/训练子代理 A1/B2/B1 专用】在白名单财报/公告 PDF 内按关键词检索命中页码与局部上下文摘录（不吐全文）。"
+            ),
+        )
+        async def search_background_pdf(
+            avatar_id: LocalId,
+            dispatch_token: TokenText,
+            seq: PositiveInt,
+            doc_id: Annotated[str, Field(min_length=1, max_length=256)],
+            query: Annotated[str, Field(min_length=1, max_length=128)],
+            max_hits: Annotated[int, Field(strict=True, ge=1, le=30)] = 15,
+        ) -> BackgroundPdfSearchDetail:
+            """在白名单 PDF 内按关键词检索命中页码与摘录。"""
+            with log_run(), _training_tool_errors():
+                return await background_service.search_background_pdf(
+                    require_avatar(avatar_id),
+                    _TokenId(dispatch_token),
+                    seq,
+                    doc_id,
+                    query,
+                    max_hits=max_hits,
+                )
+
+        @server.tool(
+            description=(
+                "【作答/训练子代理 A1/B2/B1 专用】按页码区间分页读取白名单财报/公告 PDF 正文（单次硬上限最多 10 页）。"
+            ),
+        )
+        async def read_background_pdf_pages(
+            avatar_id: LocalId,
+            dispatch_token: TokenText,
+            seq: PositiveInt,
+            doc_id: Annotated[str, Field(min_length=1, max_length=256)],
+            start_page: PositiveInt,
+            end_page: PositiveInt,
+        ) -> BackgroundPdfPagesDetail:
+            """分页读取白名单 PDF 正文（硬上限 10 页）。"""
+            with log_run(), _training_tool_errors():
+                return await background_service.read_background_pdf_pages(
+                    require_avatar(avatar_id),
+                    _TokenId(dispatch_token),
+                    seq,
+                    doc_id,
+                    start_page=start_page,
+                    end_page=end_page,
+                )
+
     return server
 
 
@@ -592,11 +770,31 @@ def main() -> None:
     snapshot_repo = LocalGenerationSnapshotRepository(
         training_root, skill_root, skeleton_dir_override=skeleton_override,
     )
+
+    scenario_root = workspace / "data" / "scenario"
+    scenario_service = ScenarioReadServiceImpl(
+        LocalCompanyRepository(scenario_root),
+        LocalMarketDataRepository(scenario_root),
+        LocalFinancialReportRepository(scenario_root),
+        LocalAnnouncementRepository(scenario_root),
+        workspace_root=workspace,
+    )
+    bg_repo = LocalScenarioBackgroundRepository(workspace)
+    bg_read_service = BackgroundReadServiceImpl(bg_repo, scenario_service)
+    training_bg_service = TrainingBackgroundServiceImpl(
+        avatar_service, dataset_repo, state_repo, bg_read_service,
+    )
+
     control_service = TrainingControlServiceImpl(
         avatar_service, dataset_repo, state_repo, eval_repo, snapshot_repo,
     )
     worker_service = TrainingWorkerServiceImpl(
-        avatar_service, dataset_repo, state_repo, eval_repo, snapshot_repo,
+        avatar_service,
+        dataset_repo,
+        state_repo,
+        eval_repo,
+        snapshot_repo,
+        background_service=bg_read_service,
     )
 
     with configure_logging(workspace / "logs" / "training", logger_name="agent"):
@@ -605,7 +803,12 @@ def main() -> None:
             STATE_MACHINE_VERSION,
             workspace,
         )
-        create_server(control_service, worker_service, args.avatar_id).run(transport="stdio")
+        create_server(
+            control_service,
+            worker_service,
+            args.avatar_id,
+            background_service=training_bg_service,
+        ).run(transport="stdio")
 
 
 if __name__ == "__main__":

@@ -145,6 +145,23 @@ class FrozenDatasetRepositoryTest(unittest.TestCase):
         step1_samples = repo.get_eval_samples_by_seqs(avatar, _DatasetRef("common_dataset"), [1, 2])
         self.assertGreater(sum(len(v) for v in step1_samples.values()), 0)
 
+    def test_real_workspace_dataset_v2_if_present(self) -> None:
+        """若当前工作区存在正式导出的 dataset_v2，验证 848 期 / 456 步兼容读取通过。"""
+        real_root = Path(__file__).resolve().parents[4]
+        if not (real_root / "dataset" / "shi_shi_jiu_cai" / "dataset_v2.json").is_file():
+            self.skipTest("当前环境未挂载 dataset_v2")
+        repo = LocalFrozenDatasetRepository(real_root / "dataset")
+        avatar = _ResolvedAvatarRef(1, "shi_shi_jiu_cai")
+        catalog = repo.get_dataset(avatar, _DatasetRef("dataset_v2"))
+        self.assertIsNotNone(catalog)
+        assert catalog is not None
+        self.assertEqual(catalog.unit_count(), 848)
+        self.assertEqual(catalog.step_count(), 456)
+        step1_units = repo.list_units_by_step(avatar, _DatasetRef("dataset_v2"), 1)
+        self.assertGreater(len(step1_units), 0)
+        step1_samples = repo.get_eval_samples_by_seqs(avatar, _DatasetRef("dataset_v2"), [1, 2])
+        self.assertGreater(sum(len(v) for v in step1_samples.values()), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -428,11 +428,14 @@ class LocalExperimentStateRepository:
             exp_path = edir / "experiment.json"
             if not exp_path.exists():
                 continue
-            exp = self._deserialize_experiment(read_json(exp_path))
-            spath = edir / "steps" / f"step_{exp.current_step:04d}" / "step_state.json"
-            if not spath.exists():
+            try:
+                exp = self._deserialize_experiment(read_json(exp_path))
+                spath = edir / "steps" / f"step_{exp.current_step:04d}" / "step_state.json"
+                if not spath.exists():
+                    continue
+                sstate = self._deserialize_step_state(read_json(spath))
+            except (KeyError, TypeError, ValueError, OSError):
                 continue
-            sstate = self._deserialize_step_state(read_json(spath))
             matched = sstate.tokens.get(tok_str)
             if matched is not None:
                 return TokenExecutionContext(experiment=exp, step_state=sstate, token=matched)
