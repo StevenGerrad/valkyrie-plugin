@@ -95,6 +95,49 @@ class DatasetMcpStdioTest(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertTrue(denied.is_error)
 
+    async def test_valkyrie_dataset_cli_scope_hard_guards(self) -> None:
+        """验证 `--dataset-id`、`--allowed-seqs` 与 `--max-seq` 启动参数在调用前硬拦截越界请求。"""
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = build_synthetic_workspace(Path(directory))
+            params = StdioServerParameters(
+                command=sys.executable,
+                args=[
+                    "-B",
+                    "-m",
+                    "agent.dataset.interaction.mcp.server",
+                    "--workspace",
+                    str(workspace),
+                    "--avatar-id",
+                    "1",
+                    "--dataset-id",
+                    "common_dataset",
+                    "--allowed-seqs",
+                    "1",
+                    "--max-seq",
+                    "1",
+                ],
+            )
+            async with Client(params) as client:
+                ok_ov = await client.call_tool(
+                    "get_background_overview",
+                    {"avatar_id": 1, "dataset_id": "common_dataset", "seq": 1},
+                )
+                self.assertFalse(ok_ov.is_error)
+
+                # 越界 dataset_id 被物理拦截
+                bad_ds = await client.call_tool(
+                    "get_dataset_overview",
+                    {"avatar_id": 1, "dataset_id": "dataset_v2"},
+                )
+                self.assertTrue(bad_ds.is_error)
+
+                # 越界未来 seq 被物理拦截（不触达仓储）
+                bad_seq = await client.call_tool(
+                    "get_background_overview",
+                    {"avatar_id": 1, "dataset_id": "common_dataset", "seq": 2},
+                )
+                self.assertTrue(bad_seq.is_error)
+
 
 if __name__ == "__main__":
     unittest.main()

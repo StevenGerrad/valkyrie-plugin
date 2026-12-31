@@ -112,12 +112,19 @@ def create_server(
     dataset_service: DatasetReadService,
     background_service: BackgroundReadService,
     avatar_scope: int | None = None,
+    *,
+    dataset_scope: str | None = None,
+    allowed_seqs: frozenset[int] | None = None,
+    max_seq: int | None = None,
 ) -> MCPServer:
     """创建并注册冻结数据集与伴生客观背景统一只读 MCP 工具（共 8 个工具）。
 
     :param dataset_service: 冻结数据集元信息与 `seq` 物理锚点解析服务。
     :param background_service: 伴生客观背景、锁定 `as_of` 行情与受控 PDF 分页读取服务。
     :param avatar_scope: 可选单数字人绑定范围。
+    :param dataset_scope: 可选单冻结数据集绑定范围（用于子进程调用前硬拦截）。
+    :param allowed_seqs: 可选允许访问的离散 `seq` 白名单（用于盲测子代理调用前硬拦截）。
+    :param max_seq: 可选允许访问的最大 `seq` 上限（用于训练子代理调用前硬拦截）。
     :returns: 待运行的 MCP 服务端实例。
     """
     server = MCPServer("valkyrie-dataset")
@@ -127,6 +134,23 @@ def create_server(
         if avatar_scope is not None and avatar_id != avatar_scope:
             raise ToolError("数字人超出此数据集 MCP 实例的授权范围")
         return _AvatarId(avatar_id)
+
+    def require_dataset_and_seq(dataset_id: str, seq: int | None = None) -> _DatasetId:
+        """在调用业务仓储前执行 `dataset_id` 与 `seq` 物理边界硬校验。"""
+        if dataset_scope is not None and dataset_id != dataset_scope:
+            raise ToolError(
+                f"数据集 '{dataset_id}' 超出此数据集 MCP 实例的授权范围（仅限 '{dataset_scope}'）",
+            )
+        if seq is not None:
+            if allowed_seqs is not None and seq not in allowed_seqs:
+                raise ToolError(
+                    f"期号 seq={seq} 不在此数据集 MCP 实例的授权白名单 {sorted(allowed_seqs)} 内",
+                )
+            if max_seq is not None and (seq < 1 or seq > max_seq):
+                raise ToolError(
+                    f"期号 seq={seq} 超出此数据集 MCP 实例的时间锁上限 [1, {max_seq}]",
+                )
+        return _DatasetId(dataset_id)
 
     # ---------------- 1. 冻结数据集元信息与步骤划分查询（2 个工具） ----------------
 
@@ -143,7 +167,7 @@ def create_server(
         """读取冻结数据集脱敏概览。"""
         with log_run(), _dataset_tool_errors():
             return await dataset_service.get_dataset_overview(
-                require_avatar(avatar_id), _DatasetId(dataset_id),
+                require_avatar(avatar_id), require_dataset_and_seq(dataset_id),
             )
 
     @server.tool(
@@ -162,7 +186,7 @@ def create_server(
         with log_run(), _dataset_tool_errors():
             return await dataset_service.list_dataset_steps(
                 require_avatar(avatar_id),
-                _DatasetId(dataset_id),
+                require_dataset_and_seq(dataset_id),
                 ListDatasetStepsParam(start_step=start_step, end_step=end_step),
             )
 
@@ -182,7 +206,7 @@ def create_server(
         """读取单期资料客观背景轻概览。"""
         with log_run(), _dataset_tool_errors():
             resolved, bvid, cid = await dataset_service.resolve_seq_anchor(
-                require_avatar(avatar_id), _DatasetId(dataset_id), seq,
+                require_avatar(avatar_id), require_dataset_and_seq(dataset_id, seq), seq,
             )
             return await background_service.get_overview(resolved, bvid, cid)
 
@@ -203,7 +227,7 @@ def create_server(
         """查询单家公司背景索引与实时行情技术摘要。"""
         with log_run(), _dataset_tool_errors():
             resolved, bvid, cid = await dataset_service.resolve_seq_anchor(
-                require_avatar(avatar_id), _DatasetId(dataset_id), seq,
+                require_avatar(avatar_id), require_dataset_and_seq(dataset_id, seq), seq,
             )
             return await background_service.get_company_background(
                 resolved,
@@ -231,7 +255,7 @@ def create_server(
         """按需实时查询当期白名单证券历史 K 线序列。"""
         with log_run(), _dataset_tool_errors():
             resolved, bvid, cid = await dataset_service.resolve_seq_anchor(
-                require_avatar(avatar_id), _DatasetId(dataset_id), seq,
+                require_avatar(avatar_id), require_dataset_and_seq(dataset_id, seq), seq,
             )
             return await background_service.get_market_prices(
                 resolved,
@@ -259,7 +283,7 @@ def create_server(
         """读取白名单 PDF 总页数与目录大纲。"""
         with log_run(), _dataset_tool_errors():
             resolved, bvid, cid = await dataset_service.resolve_seq_anchor(
-                require_avatar(avatar_id), _DatasetId(dataset_id), seq,
+                require_avatar(avatar_id), require_dataset_and_seq(dataset_id, seq), seq,
             )
             return await background_service.get_pdf_info(resolved, bvid, cid, doc_id)
 
@@ -279,7 +303,7 @@ def create_server(
         """在白名单 PDF 内按关键词检索命中页码与摘录。"""
         with log_run(), _dataset_tool_errors():
             resolved, bvid, cid = await dataset_service.resolve_seq_anchor(
-                require_avatar(avatar_id), _DatasetId(dataset_id), seq,
+                require_avatar(avatar_id), require_dataset_and_seq(dataset_id, seq), seq,
             )
             return await background_service.search_pdf(
                 resolved, bvid, cid, doc_id, query, max_hits=max_hits,
@@ -301,7 +325,7 @@ def create_server(
         """分页读取白名单 PDF 正文（硬上限 10 页）。"""
         with log_run(), _dataset_tool_errors():
             resolved, bvid, cid = await dataset_service.resolve_seq_anchor(
-                require_avatar(avatar_id), _DatasetId(dataset_id), seq,
+                require_avatar(avatar_id), require_dataset_and_seq(dataset_id, seq), seq,
             )
             return await background_service.read_pdf_pages(
                 resolved, bvid, cid, doc_id, start_page=start_page, end_page=end_page,
@@ -326,9 +350,41 @@ def main() -> None:
         type=int,
         help="可选：将此 MCP 实例绑定到单一数字人整数 ID",
     )
+    parser.add_argument(
+        "--dataset-id",
+        type=str,
+        default=None,
+        help="可选：将此 MCP 实例锁定到单一冻结数据集标识（调用前物理硬拦截）",
+    )
+    parser.add_argument(
+        "--allowed-seqs",
+        type=str,
+        default=None,
+        help="可选：逗号分隔的允许期号白名单（如 1,2），调用前物理硬拦截越界 seq",
+    )
+    parser.add_argument(
+        "--max-seq",
+        type=int,
+        default=None,
+        help="可选：允许查询的最大期号上限（调用前物理硬拦截未来 seq）",
+    )
     args = parser.parse_args()
     if args.avatar_id is not None and args.avatar_id <= 0:
         parser.error("--avatar-id 必须是正整数")
+    if args.max_seq is not None and args.max_seq <= 0:
+        parser.error("--max-seq 必须是正整数")
+    parsed_allowed_seqs: frozenset[int] | None = None
+    if args.allowed_seqs is not None:
+        raw_parts = [p.strip() for p in args.allowed_seqs.split(",") if p.strip()]
+        if not raw_parts:
+            parser.error("--allowed-seqs 不能为空列表")
+        try:
+            seq_vals = frozenset(int(p) for p in raw_parts)
+        except ValueError:
+            parser.error("--allowed-seqs 必须为逗号分隔的正整数")
+        if any(v <= 0 for v in seq_vals):
+            parser.error("--allowed-seqs 中的每个期号必须是正整数")
+        parsed_allowed_seqs = seq_vals
 
     workspace = args.workspace.resolve()
     avatar_service = AvatarReadServiceImpl(LocalAvatarRepository(workspace / "data"))
@@ -346,8 +402,21 @@ def main() -> None:
     bg_service = BackgroundReadServiceImpl(bg_repo, scenario_service)
 
     with configure_logging(workspace / "logs" / "dataset", logger_name="agent.dataset"):
-        logger.info("启动 valkyrie-dataset stdio MCP 服务 workspace=%s", workspace)
-        create_server(dataset_service, bg_service, args.avatar_id).run(transport="stdio")
+        logger.info(
+            "启动 valkyrie-dataset stdio MCP 服务 workspace=%s dataset_scope=%s allowed_seqs=%s max_seq=%s",
+            workspace,
+            args.dataset_id,
+            sorted(parsed_allowed_seqs) if parsed_allowed_seqs is not None else None,
+            args.max_seq,
+        )
+        create_server(
+            dataset_service,
+            bg_service,
+            args.avatar_id,
+            dataset_scope=args.dataset_id,
+            allowed_seqs=parsed_allowed_seqs,
+            max_seq=args.max_seq,
+        ).run(transport="stdio")
 
 
 if __name__ == "__main__":

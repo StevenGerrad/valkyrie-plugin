@@ -113,11 +113,13 @@ def _resolve_sandbox_cwd(workspace_root: Path, fs_policy: FsPolicySpec, temp_emp
 def _build_mcp_server_overrides(
     workspace_root: Path,
     allowed_mcp_tools: dict[str, list[str]],
+    mcp_arg_guards: dict[str, dict[str, Any]] | None = None,
 ) -> list[str]:
-    """将白名单下游 MCP 映射编译为 Codex CLI 的 `-c mcp_servers.<name>.*` 参数列表。"""
+    """将白名单下游 MCP 映射编译为 Codex CLI 的 `-c mcp_servers.<name>.*` 参数列表（含物理边界护栏透传）。"""
     overrides: list[str] = []
     python_posix = Path(sys.executable).resolve().as_posix()
     ws_posix = workspace_root.resolve().as_posix()
+    guards_map = mcp_arg_guards or {}
 
     known_server_args: dict[str, list[str]] = {
         "valkyrie-dataset": ["-B", "-m", "agent.dataset.interaction.mcp.server", "--workspace", ws_posix],
@@ -132,10 +134,29 @@ def _build_mcp_server_overrides(
 
     for server_name, tool_list in allowed_mcp_tools.items():
         norm_name = server_name.strip().lower()
-        server_args = known_server_args.get(norm_name)
-        if server_args is None:
+        base_args = known_server_args.get(norm_name)
+        if base_args is None:
             raise ValueError(f"Codex CLI 后端暂不支持动态挂载未登记 MCP：{server_name}")
+        server_args = list(base_args)
         safe_key = _SAFE_TOML_KEY_RE.sub("_", norm_name)
+
+        # 将 valkyrie-dataset 的会话级参数护栏下沉为子进程启动 CLI 硬开关，实现调用前物理拦截
+        if norm_name == "valkyrie-dataset":
+            ds_guards = guards_map.get("valkyrie-dataset") or guards_map.get(safe_key) or {}
+            locked = ds_guards.get("locked_args") or {}
+            if isinstance(locked, dict):
+                if locked.get("avatar_id") is not None:
+                    server_args.extend(["--avatar-id", str(int(locked["avatar_id"]))])
+                if locked.get("dataset_id") is not None:
+                    server_args.extend(["--dataset-id", str(locked["dataset_id"])])
+            allowed_ints = ds_guards.get("allowed_int_values") or {}
+            if isinstance(allowed_ints, dict) and allowed_ints.get("seq"):
+                seq_csv = ",".join(str(int(v)) for v in sorted({int(x) for x in allowed_ints["seq"]}))
+                server_args.extend(["--allowed-seqs", seq_csv])
+            max_ints = ds_guards.get("max_int_values") or {}
+            if isinstance(max_ints, dict) and max_ints.get("seq") is not None:
+                server_args.extend(["--max-seq", str(int(max_ints["seq"]))])
+
         overrides.extend([
             "-c", f"mcp_servers.{safe_key}.command={_toml_quote(python_posix)}",
             "-c", f"mcp_servers.{safe_key}.args={_toml_str_list(server_args)}",
@@ -162,6 +183,7 @@ def build_codex_exec_command(
     effort: str,
     writable: bool,
     allowed_mcp_tools: dict[str, list[str]],
+    mcp_arg_guards: dict[str, dict[str, Any]] | None = None,
     resume_thread_id: str | None = None,
 ) -> list[str]:
     """构造无 Shell 注入风险的 `codex exec`（或 `codex exec resume`）进程参数数组。
@@ -173,6 +195,7 @@ def build_codex_exec_command(
     :param effort: 思考强度档位（如 `low`、`medium`、`high`）。
     :param writable: True 时使用 `workspace-write`，否则使用 `read-only`。
     :param allowed_mcp_tools: 白名单下游 MCP 及工具列表。
+    :param mcp_arg_guards: 可选下游 MCP 参数硬护栏（透传给 `valkyrie-dataset` 实现调用前拦截）。
     :param resume_thread_id: 续聊时传入上次记录的 `thread_id`。
     :returns: 供 `asyncio.create_subprocess_exec` 直接执行的完整参数列表。
     """
@@ -198,7 +221,7 @@ def build_codex_exec_command(
         "--skip-git-repo-check",
         "--ignore-user-config",
     ])
-    cmd.extend(_build_mcp_server_overrides(workspace_root, allowed_mcp_tools))
+    cmd.extend(_build_mcp_server_overrides(workspace_root, allowed_mcp_tools, mcp_arg_guards))
     cmd.extend(["--json", "-"])
     return cmd
 
@@ -501,6 +524,7 @@ class CodexCliSubagentBackend:
                 effort=effort,
                 writable=writable,
                 allowed_mcp_tools=allowed_mcp_tools,
+                mcp_arg_guards=mcp_arg_guards,
                 resume_thread_id=resume_thread_id,
             )
             proc = await asyncio.create_subprocess_exec(

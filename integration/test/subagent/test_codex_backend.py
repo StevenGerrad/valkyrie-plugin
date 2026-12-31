@@ -96,6 +96,13 @@ class TestCodexBackend(unittest.TestCase):
                 "valkyrie-training-v0-1": ["get_exam_questions", "submit_exam_predictions"],
                 "valkyrie-dataset": ["get_background_overview"],
             },
+            mcp_arg_guards={
+                "valkyrie-dataset": {
+                    "locked_args": {"avatar_id": 1, "dataset_id": "dataset_v2"},
+                    "allowed_int_values": {"seq": [1, 2]},
+                    "max_int_values": {"seq": 2},
+                },
+            },
         )
         self.assertIn("--ignore-user-config", cmd)
         self.assertIn("--no-subagents", cmd)
@@ -105,6 +112,9 @@ class TestCodexBackend(unittest.TestCase):
         self.assertTrue(any("enabled_tools=" in arg for arg in cmd))
         self.assertTrue(any('tools.get_exam_questions.approval_mode="approve"' in arg for arg in cmd))
         self.assertTrue(any("agent.dataset.interaction.mcp.server" in arg for arg in cmd))
+        self.assertTrue(any("--dataset-id" in arg and "dataset_v2" in arg for arg in cmd))
+        self.assertTrue(any("--allowed-seqs" in arg and "1,2" in arg for arg in cmd))
+        self.assertTrue(any("--max-seq" in arg for arg in cmd))
 
         resume_cmd = build_codex_exec_command(
             codex_exe=Path("C:/fake/codex.exe"),

@@ -214,8 +214,8 @@ class SubagentRunSpec(BaseModel, frozen=True):
     allowed_mcp_tools: dict[str, list[str]] = Field(default_factory=dict)
     #: 下游 MCP 调用参数硬护栏（如 `{"valkyrie-scenario": {"max_as_of": "2021-07-15"}}`）。
     mcp_arg_guards: dict[str, dict[str, Any]] = Field(default_factory=dict)
-    #: 最大内部工具调用循环轮次；设为 `1` 且无工具时即单轮直答。
-    max_turns: Annotated[int, Field(strict=True, ge=1, le=50)] = 15
+    #: 最大内部工具调用循环轮次；设为 `1` 且无工具时即单轮直答（默认 25 轮以充分支持多 PDF 分页查证）。
+    max_turns: Annotated[int, Field(strict=True, ge=1, le=50)] = 25
     #: 可选模型上下文窗口 Token 上限覆盖值。
     context_limit_tokens: Annotated[int | None, Field(strict=True, ge=4096)] = None
     #: 历史工具输出自动折叠压缩配置。

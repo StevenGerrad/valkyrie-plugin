@@ -26,7 +26,7 @@
      ① 先调 `valkyrie-dataset.get_background_overview(avatar_id, dataset_id, seq=key.seq)` 确认当期白名单公司；
      ② 仅对题干涉及的 1~2 家公司调 `get_company_background(avatar_id, dataset_id, seq=key.seq, company_query=...)`，直接利用服务端实时算出的不复权现价、MA5/20/60/120/250、近 250 日回撤、除权事件及财报/公告 `doc_id`；
      ③ 若需核对具体 K 线形态（如 W 底/箱体支撑/连阴企稳 4 日），再按需调 `get_background_market_prices`（看整数关口切 `adjustment="none"`，看复权趋势用默认 `forward_as_of`）；
-     ④ 若题干涉及具体财报财务指标或公告条款（如重整转增比例、受让价、分红方案），凭 `doc_id` 先调 `get_background_pdf_info` 或 `search_background_pdf` 定位页码，再用 `read_background_pdf_pages` 精准读 1~3 页（单次硬上限 10 页，严禁漫无目的通读全书）。
+     ④ 若题干涉及具体财报财务指标或公告条款（如重整转增比例、受让价、业绩补偿、分红方案或问询函回复），凭 `doc_id` 先调 `get_background_pdf_info` 查看书签大纲，或用 `search_background_pdf` 定位关键词命中页码（尤其是无书签目录的年报/公告），再用 `read_background_pdf_pages` 按需连续分页读全关键财务表格与条款（单次硬上限 10 页，不人为设 3 页天花板，直至核实完整数据与前提，避免因浅尝辄止漏读关键事实）。
    - 若某题是纯抽象方法论/通用原则题，或 `has_background == false`，无需调用背景工具，直接依知识体系推演作答。
 
 ## 自适应槽位高信噪比输出契约（v0.1.0）
