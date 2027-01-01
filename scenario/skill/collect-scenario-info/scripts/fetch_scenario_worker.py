@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import html
 import json
@@ -246,6 +246,59 @@ def _dec_str(val: Any) -> str:
 def _save_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _merge_iso_windows(existing: list[list[str]], added: list[tuple[str, str]]) -> list[list[str]]:
+    pairs: list[tuple[date, date]] = []
+    for item in existing or []:
+        if len(item) == 2:
+            pairs.append((date.fromisoformat(str(item[0])), date.fromisoformat(str(item[1]))))
+    for a, b in added or []:
+        pairs.append((date.fromisoformat(str(a)), date.fromisoformat(str(b))))
+    if not pairs:
+        return []
+    ordered = sorted((min(s, e), max(s, e)) for s, e in pairs)
+    merged: list[list[date]] = [[ordered[0][0], ordered[0][1]]]
+    for s, e in ordered[1:]:
+        if s <= merged[-1][1] + timedelta(days=1):
+            if e > merged[-1][1]:
+                merged[-1][1] = e
+        else:
+            merged.append([s, e])
+    return [[a.isoformat(), b.isoformat()] for a, b in merged]
+
+
+def _update_coverage_file(
+    mkt_dir: Path,
+    sid: str,
+    *,
+    bars_ok: bool,
+    ca_ok: bool,
+    added_fr_windows: list[tuple[str, str]],
+    added_ann_windows: list[tuple[str, str]],
+    updated_at: str,
+) -> None:
+    cov_path = mkt_dir / "coverage.json"
+    prev: dict[str, Any] = {}
+    if cov_path.is_file():
+        try:
+            prev = json.loads(cov_path.read_text(encoding="utf-8"))
+        except Exception:
+            prev = {}
+    payload = {
+        "schema_version": 1,
+        "security_id": sid,
+        "updated_at": updated_at,
+        "daily_bars": "full_history" if bars_ok else prev.get("daily_bars", "missing"),
+        "corporate_actions": "full_history" if ca_ok else prev.get("corporate_actions", "missing"),
+        "financial_reports_windows": _merge_iso_windows(
+            prev.get("financial_reports_windows") or [], added_fr_windows
+        ),
+        "announcements_windows": _merge_iso_windows(
+            prev.get("announcements_windows") or [], added_ann_windows
+        ),
+    }
+    _save_json(cov_path, payload)
 
 
 def _clean_title(raw: str) -> str:
@@ -988,6 +1041,7 @@ def process_company(
     ann_start: str,
     ann_end: str,
     extend_window: bool = False,
+    company_plan: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     cid = int(comp["company_id"])
     dir_name = comp["dir_name"]
@@ -1005,6 +1059,12 @@ def process_company(
         sid = sec["security_id"]
         ex = sec["exchange"]
         code = sec["code"]
+        mkt_plan: dict[str, Any] | None = None
+        if company_plan is not None:
+            mkt_plan = (company_plan.get("markets") or {}).get(sid)
+            if mkt_plan is None:
+                print(f"\n>>> [{dir_name}] {sid} ({canonical_name}) [plan: already satisfied, skipped]", flush=True)
+                continue
         mkt_dir = comp_dir / "markets" / sid
         mkt_dir.mkdir(parents=True, exist_ok=True)
         warnings: list[str] = []
@@ -1048,49 +1108,68 @@ def process_company(
             time.sleep(0.4)
         print(f"  corporate_actions: {len(actions)}", flush=True)
 
-        # 3. 定期财报原件 PDF（断点复用；--extend-window 时向后增量合并）
+        # 3. 定期财报原件 PDF（支持 --plan-file 多段区间精准合并 / --extend-window / 断点复用）
         reports_dir = mkt_dir / "financial_reports"
         fr_index_path = reports_dir / "index.json"
         has_fr_index = fr_index_path.is_file() and fr_index_path.stat().st_size > 50
-        if has_fr_index and not extend_window:
-            reports = json.loads(fr_index_path.read_text(encoding="utf-8")).get("reports") or []
+        if mkt_plan is not None:
+            fr_fetch_windows = [(str(a), str(b)) for a, b in (mkt_plan.get("fr_windows") or [])]
         else:
-            old_reports = (
-                json.loads(fr_index_path.read_text(encoding="utf-8")).get("reports") or []
-                if has_fr_index
-                else []
-            )
+            fr_fetch_windows = [(report_start, report_end)] if (not has_fr_index or extend_window) else []
+
+        old_reports = (
+            json.loads(fr_index_path.read_text(encoding="utf-8")).get("reports") or []
+            if has_fr_index
+            else []
+        )
+        if not fr_fetch_windows:
+            reports = old_reports
+            if not has_fr_index:
+                reports_dir.mkdir(parents=True, exist_ok=True)
+                _save_json(
+                    fr_index_path,
+                    {
+                        "schema_version": 1,
+                        "company_id": cid,
+                        "security_id": sid,
+                        "canonical_name": canonical_name,
+                        "updated_at": updated_at,
+                        "reports": [],
+                    },
+                )
+        else:
             reports_dir.mkdir(parents=True, exist_ok=True)
-            fetched_reports = (
-                fetch_reports_cninfo(
-                    cli, ex, code, sec["cninfo_org_id"], reports_dir,
-                    report_start=report_start, report_end=report_end,
+            fetched_reports: list[dict[str, Any]] = []
+            for w_start, w_end in fr_fetch_windows:
+                seg = (
+                    fetch_reports_cninfo(
+                        cli, ex, code, sec["cninfo_org_id"], reports_dir,
+                        report_start=w_start, report_end=w_end,
+                    )
+                    if ex in ("SSE", "SZSE", "BSE")
+                    else fetch_reports_hkex(
+                        cli, sec["hkex_stock_id"], reports_dir,
+                        report_start=w_start, report_end=w_end,
+                    )
                 )
-                if ex in ("SSE", "SZSE", "BSE")
-                else fetch_reports_hkex(
-                    cli, sec["hkex_stock_id"], reports_dir,
-                    report_start=report_start, report_end=report_end,
-                )
-            )
-            if old_reports:
-                seen_fr: dict[tuple[str, str, str, str], dict[str, Any]] = {}
-                for r in old_reports:
-                    k = (str(r.get("source_url") or ""), str(r.get("published_at") or ""), str(r.get("period_end") or ""), str(r.get("report_type") or ""))
+                fetched_reports.extend(seg)
+                time.sleep(0.35)
+
+            seen_fr: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+            for r in old_reports:
+                k = (str(r.get("source_url") or ""), str(r.get("published_at") or ""), str(r.get("period_end") or ""), str(r.get("report_type") or ""))
+                seen_fr[k] = r
+            added_fr = 0
+            for r in fetched_reports:
+                k = (str(r.get("source_url") or ""), str(r.get("published_at") or ""), str(r.get("period_end") or ""), str(r.get("report_type") or ""))
+                if k not in seen_fr:
                     seen_fr[k] = r
-                added_fr = 0
-                for r in fetched_reports:
-                    k = (str(r.get("source_url") or ""), str(r.get("published_at") or ""), str(r.get("period_end") or ""), str(r.get("report_type") or ""))
-                    if k not in seen_fr:
-                        seen_fr[k] = r
-                        added_fr += 1
-                reports = sorted(
-                    seen_fr.values(),
-                    key=lambda r: (str(r.get("published_at") or ""), str(r.get("period_end") or ""), str(r.get("report_type") or "")),
-                    reverse=True,
-                )
-                print(f"  financial_reports (extended +{added_fr}): {len(reports)} PDFs", flush=True)
-            else:
-                reports = fetched_reports
+                    added_fr += 1
+            reports = sorted(
+                seen_fr.values(),
+                key=lambda r: (str(r.get("published_at") or ""), str(r.get("period_end") or ""), str(r.get("report_type") or "")),
+                reverse=True,
+            )
             _save_json(
                 fr_index_path,
                 {
@@ -1102,37 +1181,64 @@ def process_company(
                     "reports": reports,
                 },
             )
-            time.sleep(0.4)
+            if old_reports:
+                print(f"  financial_reports (merged +{added_fr}, segs={len(fr_fetch_windows)}): {len(reports)} PDFs", flush=True)
         existing_report_urls = {r["source_url"] for r in reports if r.get("source_url")}
-        if not (has_fr_index and extend_window):
+        if not (old_reports and fr_fetch_windows):
             print(f"  financial_reports: {len(reports)} PDFs", flush=True)
 
-        # 4. 其他法定公告 10+2 分级落盘（断点复用；--extend-window 时仅拉新增并去重合并）
+        # 4. 其他法定公告 10+2 分级落盘（支持 --plan-file 多段区间精准合并 / --extend-window / 断点复用）
         ann_dir = mkt_dir / "announcements"
         ann_index_path = ann_dir / "index.json"
         has_ann_index = ann_index_path.is_file() and ann_index_path.stat().st_size > 50
-        if has_ann_index and not extend_window:
-            announcements = json.loads(ann_index_path.read_text(encoding="utf-8")).get("announcements") or []
+        if mkt_plan is not None:
+            ann_fetch_windows = [(str(a), str(b)) for a, b in (mkt_plan.get("ann_windows") or [])]
         else:
-            old_anns = (
-                json.loads(ann_index_path.read_text(encoding="utf-8")).get("announcements") or []
-                if has_ann_index
-                else []
-            )
+            ann_fetch_windows = [(ann_start, ann_end)] if (not has_ann_index or extend_window) else []
+
+        old_anns = (
+            json.loads(ann_index_path.read_text(encoding="utf-8")).get("announcements") or []
+            if has_ann_index
+            else []
+        )
+        if not ann_fetch_windows:
+            announcements = old_anns
+            if not has_ann_index:
+                ann_dir.mkdir(parents=True, exist_ok=True)
+                _save_json(
+                    ann_index_path,
+                    {
+                        "schema_version": 1,
+                        "company_id": cid,
+                        "security_id": sid,
+                        "canonical_name": canonical_name,
+                        "updated_at": updated_at,
+                        "announcements": [],
+                    },
+                )
+        else:
             old_by_id = {str(a["announcement_id"]): a for a in old_anns}
             ann_dir.mkdir(parents=True, exist_ok=True)
-            fetched_anns = (
-                fetch_announcements_cninfo(
-                    cli, ex, code, sec["cninfo_org_id"], existing_report_urls,
-                    ann_start=ann_start, ann_end=ann_end,
+            fetched_anns_by_id: dict[str, dict[str, Any]] = {}
+            for w_start, w_end in ann_fetch_windows:
+                seg = (
+                    fetch_announcements_cninfo(
+                        cli, ex, code, sec["cninfo_org_id"], existing_report_urls,
+                        ann_start=w_start, ann_end=w_end,
+                    )
+                    if ex in ("SSE", "SZSE", "BSE")
+                    else fetch_announcements_hkex(
+                        cli, sec["hkex_stock_id"], existing_report_urls,
+                        ann_start=w_start, ann_end=w_end,
+                    )
                 )
-                if ex in ("SSE", "SZSE", "BSE")
-                else fetch_announcements_hkex(
-                    cli, sec["hkex_stock_id"], existing_report_urls,
-                    ann_start=ann_start, ann_end=ann_end,
-                )
-            )
-            truly_new = [r for r in fetched_anns if str(r["announcement_id"]) not in old_by_id]
+                for rec in seg:
+                    aid = str(rec["announcement_id"])
+                    if aid not in old_by_id and aid not in fetched_anns_by_id:
+                        fetched_anns_by_id[aid] = rec
+                time.sleep(0.35)
+
+            truly_new = list(fetched_anns_by_id.values())
             truly_new.sort(
                 key=lambda r: (r["published_at"], r.get("published_datetime") or "", r["announcement_id"]),
                 reverse=True,
@@ -1204,6 +1310,17 @@ def process_company(
                     and p.read_bytes()[:4] == b"%PDF"
                 ), f"Bad ANN PDF: {p}"
 
+        # 6. 验收通过后原子合并更新 markets/<SID>/coverage.json 水位线
+        _update_coverage_file(
+            mkt_dir,
+            sid,
+            bars_ok=bars_path.is_file() and bars_path.stat().st_size > 200,
+            ca_ok=actions_path.is_file() and actions_path.stat().st_size > 50,
+            added_fr_windows=fr_fetch_windows,
+            added_ann_windows=ann_fetch_windows,
+            updated_at=updated_at,
+        )
+
         market_reports.append(
             {
                 "security_id": sid,
@@ -1233,6 +1350,7 @@ def main() -> None:
     parser.add_argument("--shards-file", type=Path, help="分片清单 JSON 路径（配合 --shard 使用）")
     parser.add_argument("--shard", type=int, help="分片编号（从 1 开始）")
     parser.add_argument("--company-ids", type=str, help="逗号分隔的 company_id 列表（定向重试用）")
+    parser.add_argument("--plan-file", type=Path, help="由 plan_scenario_fetch.py 生成的精确多区间差集计划 fetch_plan.json")
     parser.add_argument("--reports-dir", type=Path, required=True, help="分片验收报告输出目录（建议在 .tmp/<batch>/reports）")
     parser.add_argument("--report-start", default="2019-01-01", help="财报拉取起始日期 YYYY-MM-DD")
     parser.add_argument("--report-end", default="2022-05-01", help="财报拉取截止日期 YYYY-MM-DD")
@@ -1252,6 +1370,10 @@ def main() -> None:
     scenario_root = args.workspace.resolve() / "data" / "scenario"
     registry = json.loads((scenario_root / "companies.json").read_text(encoding="utf-8"))
 
+    plan_companies: dict[str, Any] | None = None
+    if args.plan_file:
+        plan_companies = json.loads(args.plan_file.read_text(encoding="utf-8")).get("companies") or {}
+
     if args.shard is not None:
         if not args.shards_file:
             raise SystemExit("使用 --shard 时必须同时指定 --shards-file")
@@ -1265,8 +1387,11 @@ def main() -> None:
             if len(cids) > 8
             else f"custom_{'_'.join(str(x) for x in cids)}.json"
         )
+    elif plan_companies is not None:
+        cids = sorted(int(k) for k in plan_companies.keys())
+        out_name = f"plan_n{len(cids)}.json"
     else:
-        raise SystemExit("必须指定 --shard 或 --company-ids")
+        raise SystemExit("必须指定 --shard、--company-ids 或 --plan-file")
 
     args.reports_dir.mkdir(parents=True, exist_ok=True)
     results: list[dict[str, Any]] = []
@@ -1288,6 +1413,7 @@ def main() -> None:
                     ann_start=args.ann_start,
                     ann_end=args.ann_end,
                     extend_window=args.extend_window,
+                    company_plan=plan_companies.get(str(cid)) if plan_companies is not None else None,
                 )
             CIRCUIT_BREAKER.record_company_success()
             return res, None, False

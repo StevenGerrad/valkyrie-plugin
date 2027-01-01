@@ -41,8 +41,9 @@ scenario/
    - **同板块行政换号**（如北交所 `83xxxx -> 920xxx`）：复用同一证券物理目录，在 `listing_history` 记录切片，由 `CompanyEntity.get_security()` 对历史代码做透明路由。
    - **跨板块 / 跨交易所转板**（`MarketSegment` 改变）：必须新建独立证券物理目录，通过 `predecessor_security_id` / `successor_security_id` 互指，**严禁跨交易制度拼接股价**。
 
-4. **元表职责隔离与原件 PDF 零复制**
+4. **元表职责隔离、运维元信息隔离与原件 PDF 零复制**
    - `data/scenario/company_info.json`（跨博主场景稿名称核验表）与 `data/scenario/companies.json`（场景知识库公司注册总表）职责独立，不可混用。
+   - `companies/<dir>/demands/<slug>.json`（博主需求索引）与 `markets/<SID>/coverage.json`（已拉日期水位线）仅属采集脚本运维元信息，**`ScenarioReadService` 及训练 MCP 严禁读取或依赖它们**。
    - 财报与 10 类核心公告落盘唯一原件 PDF，2 类（`debt_financing` / `other`）仅存 JSON 元数据；下游仅通过相对路径或白名单 `doc_id` 引用，严禁复制 PDF。
 
 ## 开发规范与本地验证

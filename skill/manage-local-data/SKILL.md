@@ -17,11 +17,14 @@ data/
 ├── scenario/                       # 跨博主共享的客观证券投资场景底库（唯一 PDF 原件真源）
 │   ├── company_info.json           # 历史跨博主核验公司名称表（标准中文名 → 上市记录数组）
 │   ├── companies.json              # 场景公司与上市证券总表（递增 company_id、冻结 dir_name、交易所官方 ID）
-│   └── companies/<0001_slug>/markets/<EXCHANGE>.<CODE>/
-│       ├── daily_bars.jsonl        # 上市首日至今纯不复权日线（成交量统一“股”）
-│       ├── corporate_actions.json  # ISO 20022 标准除权除息事件（每 1 股口径）
-│       ├── financial_reports/      # 交易所一手定期财报原件 PDF 与 index.json
-│       └── announcements/          # 交易所一手其他法定公告（10+2 分级，15 MB 单文件上限）与 index.json
+│   └── companies/<0001_slug>/
+│       ├── demands/<slug>.json     # [采集运维] 按博主拆分的需求区间索引与触发视频列表（只读服务不读取）
+│       └── markets/<EXCHANGE>.<CODE>/
+│           ├── coverage.json       # [采集运维] 纯客观已拉日期区间水位线（不含博主名，只读服务不读取）
+│           ├── daily_bars.jsonl    # 上市首日至今纯不复权日线（成交量统一“股”）
+│           ├── corporate_actions.json  # ISO 20022 标准除权除息事件（每 1 股口径）
+│           ├── financial_reports/  # 交易所一手定期财报原件 PDF 与 index.json
+│           └── announcements/      # 交易所一手其他法定公告（10+2 分级，15 MB 单文件上限）与 index.json
 └── <slug>/
     └── <platform>/                 # 来源渠道目录（如 bilibili、youzhiyouxing）
         ├── material.json           # 该渠道的正式已入库资料平铺索引（material_id 在渠道内分配）

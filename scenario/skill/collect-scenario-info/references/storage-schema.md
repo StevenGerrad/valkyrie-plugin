@@ -12,8 +12,11 @@ data/scenario/
 ├── companies.json                                # 场景知识库公司与上市市场总表
 └── companies/
     └── <0001_slug>/                              # 4 位零填充整数编号 + 下划线名称 slug（落盘即冻结）
+        ├── demands/                              # [采集运维元信息] 按博主拆分的需求索引（ScenarioReadService 不读取）
+        │   └── <avatar_slug>.json                # 提及频次、分层回溯区间并集、每段触发视频列表与 manual_overrides
         └── markets/
             └── <EXCHANGE>.<CODE>/                # 交易所标准枚举 + 保留前导零的证券代码（如 SSE.600900、HKEX.02202）
+                ├── coverage.json                 # [采集运维元信息] 纯客观已拉日期区间水位线（不含博主名，只读服务不读取）
                 ├── daily_bars.jsonl              # 不复权日线股价（1D）
                 ├── corporate_actions.json        # 对齐 ISO 20022 的标准除权除息事件（纯复权专用）
                 ├── financial_reports/            # 该上市市场的交易所一手官方定期财报原件
@@ -221,7 +224,20 @@ data/scenario/
 | `source_urls` | `list[str]` | 是 | 一手官方原件 URL 列表（支持记录多个来源/镜像直链，至少 1 条）。 |
 | `local_pdf` | `str \| None` | 否 | 相对当前 `announcements/` 目录的本地原件 PDF 路径（`<YYYY-MM-DD>/<announcement_id>_<category>.pdf`）；仅当该公告本身无原件文件时为 `null`。 |
 
-## 3. 通用落盘强制验收清单
+## 3. 采集运维元信息（业务只读服务层不可见）
+
+以下两类轻量 JSON 仅用于需求驱动精准拉取与多博主增量差集调度，**`ScenarioReadService` 及训练 MCP 严禁读取或依赖它们**；未来扩展至期货（`commodities/<symbol>/`）或宏观政策（`macro/<topic>/`）时直接复用相同契约：
+
+### 3.1 博主需求索引：`companies/<dir_name>/demands/<avatar_slug>.json`
+- 由 `scripts/sync_scenario_demands.py` 确定性扫描博主全部有效非跳过场景稿生成，重复同步时严格保留既有 `manual_overrides`。
+- 默认回溯口径：日线与除权永远 `"full_history"`；财报按 `core`（≥10 次）**900 天**、常规 A/北交所 **450 天**、非核心港股 **760 天**取区间并集；公告统一按 **90 天**取区间并集。
+- `required_windows.financial_reports[]` 与 `required_windows.announcements[]` 的每段区间结构均为 `{start, end, video_count, videos: [{bvid, cid, published_at, title}]}`，便于直接反向溯源排查。
+
+### 3.2 客观已拉覆盖水位线：`markets/<EXCHANGE>.<CODE>/coverage.json`
+- 纯客观记录该市场已向官方披露源查询并落盘的日期闭区间列表（`financial_reports_windows: [[start, end], ...]`、`announcements_windows: [[start, end], ...]`、`daily_bars`、`corporate_actions`），不含任何博主信息。
+- `scripts/plan_scenario_fetch.py` 汇总所有博主的 `demands/*.json` 并集后减去 `coverage.json`，得出精确差集计划 `fetch_plan.json`；每次 `fetch_scenario_worker.py` 验收通过后自动将新拉区间并入 `coverage.json`（只增不删）。
+
+## 4. 通用落盘强制验收清单
 
 任意外部数据源拉取并写入 `data/scenario/` 后，必须全部通过以下 6 项校验：
 1. **数值精度**：所有价格、金额、股本、比例均为规范十进制字符串（无科学计数法、无 `NaN`/`Infinity`）。
