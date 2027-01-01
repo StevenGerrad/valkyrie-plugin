@@ -17,9 +17,9 @@
 | `SZSE.399006` | 创业板指 | CN | `Baostock`（Tier 1，含 `amount`） | 是 | — |
 | `SSE.000688` | 科创 50 | CN | 中证官网 `csindex`（Tier 2） | 是 | `pe_ttm` (`peg`) |
 | `CSI.000922` | 中证红利 | CN | 中证官网 `csindex`（Tier 2） | 是 | `pe_ttm` (`peg`) |
-| `HKEX.HSI` | 恒生指数 | HK | Yahoo Finance `^HSI`（Tier 3） | 按源（缺失为 `null`） | 后续按需补恒生官网 |
-| `HKEX.HSTECH` | 恒生科技指数 | HK | Yahoo Finance `HSTECH.HK`（Tier 3） | 按源（缺失为 `null`） | 后续按需补恒生官网 |
-| `HKEX.HSCEI` | 恒生国企指数 | HK | Yahoo Finance `^HSCE`（Tier 3） | 按源（缺失为 `null`） | 后续按需补恒生官网 |
+| `HKEX.HSI` | 恒生指数 | HK | Yahoo Finance `^HSI` + 腾讯 `hkHSI` 补成交额（Tier 3） | 是（港元，2018 起） | 后续按需补恒生官网 |
+| `HKEX.HSTECH` | 恒生科技指数 | HK | 腾讯 `newfqkline` `hkHSTECH`（Tier 3；Yahoo `HSTECH.HK` 仅返 1 条） | 是（港元，2020-07-27 起） | 后续按需补恒生官网 |
+| `HKEX.HSCEI` | 恒生国企指数 | HK | Yahoo Finance `^HSCE` + 腾讯 `hkHSCEI` 补成交额（Tier 3） | 是（港元，2018 起） | 后续按需补恒生官网 |
 | `US.SPX` | 标普 500 | US | Yahoo Finance `^GSPC`（Tier 3） | 否（`null`） | — |
 | `US.IXIC` | 纳斯达克综合 | US | Yahoo Finance `^IXIC`（Tier 3） | 否（`null`） | — |
 | `US.DJI` | 道琼斯工业 | US | Yahoo Finance `^DJI`（Tier 3） | 否（`null`） | — |

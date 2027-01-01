@@ -41,6 +41,12 @@ description: 专职采集与验收证券投资场景中「非公司层面（L3/L
 
 ---
 
+## 内置可复用脚本（`scripts/`）
+
+| 脚本 | 职责 | 典型用法 |
+| --- | --- | --- |
+| [fetch_market_indices.py](scripts/fetch_market_indices.py) | 四厂隔离（`Baostock` + 中证 `csindex` + Yahoo + 腾讯港股指数，单厂 `concurrency=1`）采集 15 条核心宽基指数日线、成交额与 7 条中证官方原始 `pe_ttm`，内置 `socket` 超时与双熔断退出码 `42` | `.venv/Scripts/python.exe scenario/skill/collect-market-macro-info/scripts/fetch_market_indices.py` |
+
 ## 标准采集与验收流程（4 步 SOP）
 
 1. **确认目标范围与接口配额**：核对 [storage-schema.md](references/storage-schema.md) 契约及 [scenario-api-standards](../scenario-api-standards/SKILL.md) 单厂并发上限（全量非公司接口均设为 `max_concurrency = 1`）。
