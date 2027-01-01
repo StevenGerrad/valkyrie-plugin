@@ -34,17 +34,20 @@ description: 按需采集或核验证券投资场景的客观背景资料，涵�
 
 ## 内置可复用脚本（`scripts/`）
 
-优先直接调用以下经过 65 家公司 / 81 市场实测验证的通用脚本，无需每次在 `.tmp/` 重写抓取逻辑：
+优先直接调用以下经过 601 家公司 / 628 市场实测验证的通用脚本，无需每次在 `.tmp/` 重写抓取逻辑：
 
 | 脚本 | 职责 | 典型用法 |
 | --- | --- | --- |
-| [register_companies.py](scripts/register_companies.py) | 扫描数据集缺口、解析巨潮（含退市股兜底）与港交所官方 ID、跨公司同股去重 + 单公司北交所旧/新码去重、过滤 B 股、原子更新 `companies.json` 并输出分片清单 | `.venv/Scripts/python.exe scenario/skill/collect-scenario-info/scripts/register_companies.py --slug shi_shi_jiu_cai --max-step 20 --dry-run` |
+| [register_companies.py](scripts/register_companies.py) | 扫描数据集缺口、解析巨潮（含退市股兜底）与港交所官方 ID、跨公司同股去重 + 单公司北交所旧/新码去重、兼容 `SH`/`SZ`/`A股` 市场名、过滤 B 股、原子更新 `companies.json` 并输出分片清单 | `.venv/Scripts/python.exe scenario/skill/collect-scenario-info/scripts/register_companies.py --slug shi_shi_jiu_cai --max-step 456 --dry-run` |
 | [sync_scenario_demands.py](scripts/sync_scenario_demands.py) | 扫描指定博主全部有效场景稿，按分级回溯规则生成/更新 `companies/<dir>/demands/<slug>.json`（保留既有 `manual_overrides`），并支持 `--init-coverage` 回填既有市场 `coverage.json` | `.venv/Scripts/python.exe scenario/skill/collect-scenario-info/scripts/sync_scenario_demands.py --slug shi_shi_jiu_cai` |
-| [plan_scenario_fetch.py](scripts/plan_scenario_fetch.py) | 聚合所有博主 `demands/*.json` 区间并集并减去市场 `coverage.json`，输出精确多区间差集 `fetch_plan.json` 与均衡分片 `shards.json`（已满足公司自动跳过） | `.venv/Scripts/python.exe scenario/skill/collect-scenario-info/scripts/plan_scenario_fetch.py --slug shi_shi_jiu_cai --max-step 200 --plan-out .tmp/b/fetch_plan.json --shards-out .tmp/b/shards.json` |
-| [fetch_scenario_worker.py](scripts/fetch_scenario_worker.py) | 支持 `--workers 3` 本地多线程（0 子代理）与 `--plan-file` 多段区间增量拉取纯不复权日线（东财快探自动降级腾讯/新浪/Yahoo）、ISO 20022 除权、财报原件 PDF 与 10+2 法定公告（15 MB 上限），验收后自动更新 `coverage.json`，内置 HTTP `429/403` 零重试硬熔断（退出码 `42`）与断点续传 | `.venv/Scripts/python.exe scenario/skill/collect-scenario-info/scripts/fetch_scenario_worker.py --plan-file .tmp/b/fetch_plan.json --shards-file .tmp/b/shards.json --shard 1 --workers 3 --reports-dir .tmp/b/reports` |
+| [plan_scenario_fetch.py](scripts/plan_scenario_fetch.py) | 聚合所有博主 `demands/*.json` 区间并集并减去市场 `coverage.json`，输出精确多区间差集 `fetch_plan.json` 与均衡分片 `shards.json`（已满足公司自动跳过） | `.venv/Scripts/python.exe scenario/skill/collect-scenario-info/scripts/plan_scenario_fetch.py --shard-size 45 --plan-out .tmp/b/fetch_plan.json --shards-out .tmp/b/shards.json` |
+| [fetch_scenario_worker.py](scripts/fetch_scenario_worker.py) | 支持 `--workers 3` 本地多线程（0 子代理）与 `--plan-file` 多段区间增量拉取纯不复权日线（东财连续失败 3 次进程级快跳，自动降级腾讯/新浪/Yahoo，北交所 `83/87/88` 自动续接 `920` 新码日线）、ISO 20022 除权、财报原件 PDF 与 10+2 法定公告（15 MB 上限），验收后自动更新 `coverage.json`，内置 HTTP `429/403` 零重试硬熔断（退出码 `42`）与断点续传 | `.venv/Scripts/python.exe scenario/skill/collect-scenario-info/scripts/fetch_scenario_worker.py --plan-file .tmp/b/fetch_plan.json --shards-file .tmp/b/shards.json --shard 1 --workers 3 --reports-dir .tmp/b/reports` |
+| [audit_crsp_renames.py](scripts/audit_crsp_renames.py) | 纯本地扫描新入库公司的北交所换号股、核验表同码多名称及「变更证券简称」公告，输出候选清单辅助补齐 CRSP `listing_history` 防泄露 | `.venv/Scripts/python.exe scenario/skill/collect-scenario-info/scripts/audit_crsp_renames.py --min-company-id 602` |
 | [verify_scenario_store.py](scripts/verify_scenario_store.py) | 通过正式 `ScenarioReadServiceImpl` 对 `data/scenario/` 全库做服务层读回冒烟校验并统计磁盘占用（剔除/包含财报 PDF） | `.venv/Scripts/python.exe scenario/skill/collect-scenario-info/scripts/verify_scenario_store.py` |
 
-## 通用拉取与验收流程（6 步 SOP）
+## 通用拉取与验收流程（两阶段 6 步 SOP）
+
+> **推荐两阶段协作**：步骤 1~2 由主模型（高推理模型）一次性完成前置注册、需求范围索引同步与精确差集分片；步骤 3~6 为确定性批处理监控，可切换低成本模型直接按计划串行执行。
 
 1. **确认标的与官方身份锚点**
    - 核对工作区 `data/scenario/companies.json`（及历史公司名称核验表 `company_info.json`），运行 `register_companies.py` 确定稳定的 `company_id`、冻结目录名 `dir_name`（`<0001_slug>`）以及交易所官方内部编号（巨潮 `cninfo_org_id` / 披露易 `hkex_stock_id` / 美股 10 位 `CIK`）。
@@ -58,6 +61,6 @@ description: 按需采集或核验证券投资场景的客观背景资料，涵�
    - 按[本地存储格式与领域契约](references/storage-schema.md)完成字段映射、单位统一（成交量统一“股”、除权统一“每 1 股”）与十进制字符串序列化；每家验收通过后自动合并更新 `markets/<SID>/coverage.json`。
    - 必须全部通过 6 项验收：十进制精度、单位统一、日线严格升序去重、财报因果校验（`published_at >= period_end`）、原件 PDF 文件头（`%PDF`）非空校验，以及法定公告 `announcement_id` 唯一倒序且与 `financial_reports/` 无重复。
 5. **全库服务层验收与边界补齐**
-   - 对本批新增的北交所换号股、更名股补齐 CRSP `listing_history`（必要时合并新浪新码日线），运行 `verify_scenario_store.py` 确认全库 0 warning / 0 error。
+   - 运行 `audit_crsp_renames.py --min-company-id <起始ID>` 自动检出本批北交所换号股与疑似更名股，按官方生效日补齐 CRSP `listing_history`，再运行 `verify_scenario_store.py` 确认全库 0 warning / 0 error。
 6. **正式落盘与汇报**
    - 交付时汇总：覆盖公司与证券、本批差集拉取耗时与限流计数、最新磁盘占用（剔除/包含财报 PDF）、触发降级与特殊边界案例（退市/更名/北交所/超限 PDF），随后按需运行 `generate_scenario_background.py` 刷新对应视频背景索引。

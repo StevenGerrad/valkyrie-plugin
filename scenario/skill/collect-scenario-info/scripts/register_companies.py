@@ -29,9 +29,9 @@ def _normalize_market(raw_market: str, code: str) -> tuple[str, str] | None:
     """将核验表市场名规范为 (Exchange, Currency)；兼容全称/英文简写与“A股”按代码前缀归位，跳过 B 股与美股。"""
     m = raw_market.strip()
     m_up = m.upper()
-    if any(k in m for k in ("上交所", "上海证券交易所", "沪")) or m_up == "SSE":
+    if any(k in m for k in ("上交所", "上海证券交易所", "沪")) or m_up in ("SSE", "SH"):
         return None if code.startswith("900") else ("SSE", "CNY")
-    if any(k in m for k in ("深交所", "深圳证券交易所", "深")) or m_up == "SZSE":
+    if any(k in m for k in ("深交所", "深圳证券交易所", "深")) or m_up in ("SZSE", "SZ"):
         return None if code.startswith("200") else ("SZSE", "CNY")
     if any(k in m for k in ("北交所", "北京证券交易所")) or m_up == "BSE":
         return "BSE", "CNY"

@@ -459,48 +459,71 @@ def fetch_daily_bars_sina(cli: httpx.Client, exchange: str, code: str) -> list[d
     return [bars_by_date[d] for d in sorted(bars_by_date)]
 
 
+_EM_BARS_LOCK = threading.Lock()
+_EM_BARS_CONSEC_FAILS = 0
+_EM_BARS_DISABLED = False
+_EM_BARS_SKIP_THRESHOLD = 3
+
+
 def fetch_daily_bars(cli: httpx.Client, exchange: str, code: str) -> tuple[list[dict[str, Any]], str]:
-    """拉取上市首日至今全量纯不复权日线（东财单次快探 -> 腾讯/Yahoo 自动降级）。"""
-    secid = _em_secid(exchange, code)
-    end_ymd = datetime.now(tz=TZ_CN).strftime("%Y%m%d")
-    url = (
-        "https://push2his.eastmoney.com/api/qt/stock/kline/get"
-        f"?secid={secid}&fields1=f1,f2,f3,f4,f5,f6"
-        "&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"
-        f"&klt=101&fqt=0&beg=19900101&end={end_ymd}"
-    )
-    try:
-        resp = _request_with_retry(
-            cli,
-            "GET",
-            url,
-            headers={"User-Agent": UA, "Referer": "https://quote.eastmoney.com/"},
-            retries=1,
+    """拉取上市首日至今全量纯不复权日线（东财单次快探+进程级快跳 -> 腾讯/新浪/Yahoo 自动降级；北交所自动续接 920 新码）。"""
+    global _EM_BARS_CONSEC_FAILS, _EM_BARS_DISABLED
+
+    with _EM_BARS_LOCK:
+        skip_em = _EM_BARS_DISABLED
+
+    if not skip_em:
+        secid = _em_secid(exchange, code)
+        end_ymd = datetime.now(tz=TZ_CN).strftime("%Y%m%d")
+        url = (
+            "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+            f"?secid={secid}&fields1=f1,f2,f3,f4,f5,f6"
+            "&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"
+            f"&klt=101&fqt=0&beg=19900101&end={end_ymd}"
         )
-        klines = (resp.json().get("data") or {}).get("klines") or []
-        if klines:
-            is_a_share = exchange in ("SSE", "SZSE", "BSE")
-            bars_by_date: dict[str, dict[str, Any]] = {}
-            for row in klines:
-                parts = row.split(",")
-                trade_date = parts[0]
-                raw_vol = Decimal(parts[5])
-                shares_vol = raw_vol * Decimal(100) if is_a_share else raw_vol
-                amount_val = _dec_str(parts[6]) if parts[6] not in ("", "-", None) else None
-                bars_by_date[trade_date] = {
-                    "trade_date": trade_date,
-                    "open": _dec_str(parts[1]),
-                    "high": _dec_str(parts[3]),
-                    "low": _dec_str(parts[4]),
-                    "close": _dec_str(parts[2]),
-                    "volume": _dec_str(shares_vol),
-                    "amount": amount_val,
-                }
-            return [bars_by_date[d] for d in sorted(bars_by_date)], "eastmoney"
-    except CircuitBreakerTrippedError:
-        raise
-    except Exception as exc:
-        print(f"  [fallback] 东财日线失败 ({exchange}.{code}): {exc}", flush=True)
+        try:
+            resp = _request_with_retry(
+                cli,
+                "GET",
+                url,
+                headers={"User-Agent": UA, "Referer": "https://quote.eastmoney.com/"},
+                retries=1,
+            )
+            klines = (resp.json().get("data") or {}).get("klines") or []
+            if klines:
+                with _EM_BARS_LOCK:
+                    _EM_BARS_CONSEC_FAILS = 0
+                is_a_share = exchange in ("SSE", "SZSE", "BSE")
+                bars_by_date: dict[str, dict[str, Any]] = {}
+                for row in klines:
+                    parts = row.split(",")
+                    trade_date = parts[0]
+                    raw_vol = Decimal(parts[5])
+                    shares_vol = raw_vol * Decimal(100) if is_a_share else raw_vol
+                    amount_val = _dec_str(parts[6]) if parts[6] not in ("", "-", None) else None
+                    bars_by_date[trade_date] = {
+                        "trade_date": trade_date,
+                        "open": _dec_str(parts[1]),
+                        "high": _dec_str(parts[3]),
+                        "low": _dec_str(parts[4]),
+                        "close": _dec_str(parts[2]),
+                        "volume": _dec_str(shares_vol),
+                        "amount": amount_val,
+                    }
+                return [bars_by_date[d] for d in sorted(bars_by_date)], "eastmoney"
+        except CircuitBreakerTrippedError:
+            raise
+        except Exception as exc:
+            print(f"  [fallback] 东财日线失败 ({exchange}.{code}): {exc}", flush=True)
+            with _EM_BARS_LOCK:
+                _EM_BARS_CONSEC_FAILS += 1
+                if not _EM_BARS_DISABLED and _EM_BARS_CONSEC_FAILS >= _EM_BARS_SKIP_THRESHOLD:
+                    _EM_BARS_DISABLED = True
+                    print(
+                        f"  [fallback] 东财日线连续失败 {_EM_BARS_CONSEC_FAILS} 次，"
+                        "本进程剩余标的自动跳过东财日线，直连备用源。",
+                        flush=True,
+                    )
 
     if exchange == "HKEX":
         try:
@@ -515,6 +538,29 @@ def fetch_daily_bars(cli: httpx.Client, exchange: str, code: str) -> tuple[list[
         try:
             bars = fetch_daily_bars_sina(cli, exchange, code)
             if bars:
+                # 北交所旧码（83/87/88xxxx）若停在 2025-10-08 前，自动探测并合并 920xxx 新码续接日线
+                if code.startswith(("83", "87", "88")) and bars[-1]["trade_date"] <= "2025-10-08":
+                    new_code = "920" + code[-3:]
+                    try:
+                        tail_bars = fetch_daily_bars_sina(cli, exchange, new_code)
+                        if tail_bars:
+                            merged = {b["trade_date"]: b for b in bars}
+                            added = 0
+                            for tb in tail_bars:
+                                if tb["trade_date"] not in merged:
+                                    merged[tb["trade_date"]] = tb
+                                    added += 1
+                            if added > 0:
+                                bars = [merged[d] for d in sorted(merged)]
+                                print(
+                                    f"  [bse-merge] {exchange}.{code} 自动合并新浪 bj{new_code} 日线 +{added} 条 "
+                                    f"({bars[0]['trade_date']}~{bars[-1]['trade_date']})",
+                                    flush=True,
+                                )
+                    except CircuitBreakerTrippedError:
+                        raise
+                    except Exception as exc:
+                        print(f"  [bse-merge] 探测 bj{new_code} 失败 ({exchange}.{code}): {exc}", flush=True)
                 return bars, "sina"
         except CircuitBreakerTrippedError:
             raise
