@@ -201,8 +201,8 @@ def build_codex_exec_command(
         "--effort", effort,
     ])
     if writable:
-        # Windows 环境下必须显式传入 -s workspace-write 与 --approve-for-me，避免 Codex 默认回落只读沙箱
-        cmd.extend(["-s", "workspace-write", "--approve-for-me"])
+        # --approve-for-me 自带 workspace-write 沙箱（不能与 -s 并存），否则 Codex CLI 会报互斥参数退出码 2
+        cmd.extend(["--approve-for-me"])
     else:
         cmd.extend(["-s", "read-only", "--approvals-reviewer", "auto-review"])
 

@@ -138,8 +138,7 @@ class TestCodexBackend(unittest.TestCase):
             resume_thread_id="tid_123",
         )
         self.assertEqual(resume_cmd[1:4], ["exec", "resume", "tid_123"])
-        self.assertIn("-s", resume_cmd)
-        self.assertIn("workspace-write", resume_cmd)
+        self.assertNotIn("-s", resume_cmd)
         self.assertIn("--approve-for-me", resume_cmd)
 
     def test_audit_codex_jsonl_events_catches_escape_and_denied_tools(self) -> None:
