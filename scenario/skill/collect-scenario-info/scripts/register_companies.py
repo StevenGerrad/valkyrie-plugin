@@ -265,6 +265,15 @@ def main() -> None:
             skipped_unsupported.append(name)
             continue
 
+        # 单公司内北交所旧码(83/87/88/43)与新码(920)同股双码去重（后三位相同视为同一证券，保留 920 新码）
+        bse_920_suffixes = {c[-3:] for (ex, c) in seen_sec if ex == "BSE" and c.startswith("920") and len(c) == 6}
+        if bse_920_suffixes:
+            for key in list(seen_sec.keys()):
+                ex, c = key
+                if ex == "BSE" and not c.startswith("920") and len(c) == 6 and c[-3:] in bse_920_suffixes:
+                    del seen_sec[key]
+                    print(f"  [BSE_DEDUP] '{name}': dropped old BSE.{c} in favor of BSE.920{c[-3:]} (remember CRSP listing_history!)")
+
         sec_ids = [f"{ex}.{code}" for ex, code in seen_sec]
         hit_existing = next((existing_sec_to_cid[sid] for sid in sec_ids if sid in existing_sec_to_cid), None)
         if hit_existing is not None:

@@ -987,6 +987,7 @@ def process_company(
     report_end: str,
     ann_start: str,
     ann_end: str,
+    extend_window: bool = False,
 ) -> dict[str, Any]:
     cid = int(comp["company_id"])
     dir_name = comp["dir_name"]
@@ -1047,14 +1048,20 @@ def process_company(
             time.sleep(0.4)
         print(f"  corporate_actions: {len(actions)}", flush=True)
 
-        # 3. 定期财报原件 PDF（断点复用）
+        # 3. 定期财报原件 PDF（断点复用；--extend-window 时向后增量合并）
         reports_dir = mkt_dir / "financial_reports"
         fr_index_path = reports_dir / "index.json"
-        if fr_index_path.is_file() and fr_index_path.stat().st_size > 50:
+        has_fr_index = fr_index_path.is_file() and fr_index_path.stat().st_size > 50
+        if has_fr_index and not extend_window:
             reports = json.loads(fr_index_path.read_text(encoding="utf-8")).get("reports") or []
         else:
+            old_reports = (
+                json.loads(fr_index_path.read_text(encoding="utf-8")).get("reports") or []
+                if has_fr_index
+                else []
+            )
             reports_dir.mkdir(parents=True, exist_ok=True)
-            reports = (
+            fetched_reports = (
                 fetch_reports_cninfo(
                     cli, ex, code, sec["cninfo_org_id"], reports_dir,
                     report_start=report_start, report_end=report_end,
@@ -1065,6 +1072,25 @@ def process_company(
                     report_start=report_start, report_end=report_end,
                 )
             )
+            if old_reports:
+                seen_fr: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+                for r in old_reports:
+                    k = (str(r.get("source_url") or ""), str(r.get("published_at") or ""), str(r.get("period_end") or ""), str(r.get("report_type") or ""))
+                    seen_fr[k] = r
+                added_fr = 0
+                for r in fetched_reports:
+                    k = (str(r.get("source_url") or ""), str(r.get("published_at") or ""), str(r.get("period_end") or ""), str(r.get("report_type") or ""))
+                    if k not in seen_fr:
+                        seen_fr[k] = r
+                        added_fr += 1
+                reports = sorted(
+                    seen_fr.values(),
+                    key=lambda r: (str(r.get("published_at") or ""), str(r.get("period_end") or ""), str(r.get("report_type") or "")),
+                    reverse=True,
+                )
+                print(f"  financial_reports (extended +{added_fr}): {len(reports)} PDFs", flush=True)
+            else:
+                reports = fetched_reports
             _save_json(
                 fr_index_path,
                 {
@@ -1078,16 +1104,24 @@ def process_company(
             )
             time.sleep(0.4)
         existing_report_urls = {r["source_url"] for r in reports if r.get("source_url")}
-        print(f"  financial_reports: {len(reports)} PDFs", flush=True)
+        if not (has_fr_index and extend_window):
+            print(f"  financial_reports: {len(reports)} PDFs", flush=True)
 
-        # 4. 其他法定公告 10+2 分级落盘（断点复用）
+        # 4. 其他法定公告 10+2 分级落盘（断点复用；--extend-window 时仅拉新增并去重合并）
         ann_dir = mkt_dir / "announcements"
         ann_index_path = ann_dir / "index.json"
-        if ann_index_path.is_file() and ann_index_path.stat().st_size > 50:
+        has_ann_index = ann_index_path.is_file() and ann_index_path.stat().st_size > 50
+        if has_ann_index and not extend_window:
             announcements = json.loads(ann_index_path.read_text(encoding="utf-8")).get("announcements") or []
         else:
+            old_anns = (
+                json.loads(ann_index_path.read_text(encoding="utf-8")).get("announcements") or []
+                if has_ann_index
+                else []
+            )
+            old_by_id = {str(a["announcement_id"]): a for a in old_anns}
             ann_dir.mkdir(parents=True, exist_ok=True)
-            announcements = (
+            fetched_anns = (
                 fetch_announcements_cninfo(
                     cli, ex, code, sec["cninfo_org_id"], existing_report_urls,
                     ann_start=ann_start, ann_end=ann_end,
@@ -1098,12 +1132,13 @@ def process_company(
                     ann_start=ann_start, ann_end=ann_end,
                 )
             )
-            announcements.sort(
+            truly_new = [r for r in fetched_anns if str(r["announcement_id"]) not in old_by_id]
+            truly_new.sort(
                 key=lambda r: (r["published_at"], r.get("published_datetime") or "", r["announcement_id"]),
                 reverse=True,
             )
             referer = "https://www1.hkexnews.hk/" if ex == "HKEX" else "https://www.cninfo.com.cn/"
-            for rec in announcements:
+            for rec in truly_new:
                 if rec["category"] in METADATA_ONLY_CATEGORIES:
                     rec["local_pdf"] = None
                     continue
@@ -1124,6 +1159,11 @@ def process_company(
                     warnings.append(f"pdf_download_failed:{rec['announcement_id']}:{exc}")
                 time.sleep(0.25)
 
+            announcements = list(old_by_id.values()) + truly_new
+            announcements.sort(
+                key=lambda r: (r["published_at"], r.get("published_datetime") or "", r["announcement_id"]),
+                reverse=True,
+            )
             _save_json(
                 ann_index_path,
                 {
@@ -1198,6 +1238,7 @@ def main() -> None:
     parser.add_argument("--report-end", default="2022-05-01", help="财报拉取截止日期 YYYY-MM-DD")
     parser.add_argument("--ann-start", default="2021-01-01", help="公告拉取起始日期 YYYY-MM-DD")
     parser.add_argument("--ann-end", default="2022-05-01", help="公告拉取截止日期 YYYY-MM-DD")
+    parser.add_argument("--extend-window", action="store_true", help="增量续窗模式：保留已有日线/除权与 PDF，仅追加合并指定日期区间的新增财报与公告")
     parser.add_argument("--workers", type=int, default=1, help="并发线程数（默认 1，外部免费接口建议 2~3）")
     parser.add_argument("--max-rate-limit-hits", type=int, default=3, help="累计命中 HTTP 429/403 达此阈值即硬熔断（默认 3）")
     parser.add_argument("--max-consecutive-failures", type=int, default=5, help="连续失败公司数达此阈值即硬熔断（默认 5）")
@@ -1246,6 +1287,7 @@ def main() -> None:
                     report_end=args.report_end,
                     ann_start=args.ann_start,
                     ann_end=args.ann_end,
+                    extend_window=args.extend_window,
                 )
             CIRCUIT_BREAKER.record_company_success()
             return res, None, False
