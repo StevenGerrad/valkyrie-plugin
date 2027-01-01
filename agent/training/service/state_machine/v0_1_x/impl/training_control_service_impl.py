@@ -172,12 +172,21 @@ def collect_track_scores_by_coord(
     shards = eval_repo.list_score_shards(
         avatar, experiment, step_state.step, track, shard_ids,
     )
-    raw_by_coord: dict[QuestionCoord, list[float]] = {}
+    # 若同一作答遍次（pass_index）由多名裁判对称评判（如兜底 Pass 3 双判），先按 (coord, pass_index) 求均值，
+    # 再按 pass_index 顺序汇总为逐遍得分序列供 2+1 中位数聚合（单裁判场景下与原逻辑 100% 等价）。
+    per_pass: dict[QuestionCoord, dict[int, list[float]]] = {}
     for sh in shards:
         for q_sc in sh.scores:
             val = q_sc.compute_score()
             if val is not None:
-                raw_by_coord.setdefault(q_sc.key, []).append(val)
+                per_pass.setdefault(q_sc.key, {}).setdefault(sh.pass_index, []).append(val)
+    raw_by_coord: dict[QuestionCoord, list[float]] = {
+        coord: [
+            sum(vals) / len(vals)
+            for _, vals in sorted(pass_map.items(), key=lambda kv: kv[0])
+        ]
+        for coord, pass_map in per_pass.items()
+    }
     agg = aggregate_multi_pass_scores(raw_by_coord)
     return raw_by_coord, agg
 

@@ -228,6 +228,8 @@ class V01StrategyPolicySpec(BaseModel, frozen=True):
     fat_rule_subclauses_warning: Annotated[int, Field(strict=True, ge=1, le=20)]
     workflow_max_rules_warning: Annotated[int, Field(strict=True, ge=3, le=100)]
     workflow_max_chars_warning: Annotated[int, Field(strict=True, ge=1000, le=100000)]
+    timeline_window_chars_warning: Annotated[int, Field(strict=True, ge=300, le=10000)]
+    symmetric_arb_judge_on_same_family: bool
 
     def to_entity(self) -> V01StrategyPolicyEntity:
         """转换为 `0.1.x` 专属策略值对象。"""
@@ -263,6 +265,8 @@ class V01StrategyPolicySpec(BaseModel, frozen=True):
             fat_rule_subclauses_warning=self.fat_rule_subclauses_warning,
             workflow_max_rules_warning=self.workflow_max_rules_warning,
             workflow_max_chars_warning=self.workflow_max_chars_warning,
+            timeline_window_chars_warning=self.timeline_window_chars_warning,
+            symmetric_arb_judge_on_same_family=self.symmetric_arb_judge_on_same_family,
         )
 
     @classmethod
@@ -300,6 +304,8 @@ class V01StrategyPolicySpec(BaseModel, frozen=True):
             fat_rule_subclauses_warning=entity.fat_rule_subclauses_warning,
             workflow_max_rules_warning=entity.workflow_max_rules_warning,
             workflow_max_chars_warning=entity.workflow_max_chars_warning,
+            timeline_window_chars_warning=entity.timeline_window_chars_warning,
+            symmetric_arb_judge_on_same_family=entity.symmetric_arb_judge_on_same_family,
         )
 
 
@@ -341,6 +347,8 @@ class V01StrategyPolicyOverrideSpec(BaseModel, frozen=True):
     fat_rule_subclauses_warning: Annotated[int | None, Field(strict=True, ge=1, le=20)] = None
     workflow_max_rules_warning: Annotated[int | None, Field(strict=True, ge=3, le=100)] = None
     workflow_max_chars_warning: Annotated[int | None, Field(strict=True, ge=1000, le=100000)] = None
+    timeline_window_chars_warning: Annotated[int | None, Field(strict=True, ge=300, le=10000)] = None
+    symmetric_arb_judge_on_same_family: bool | None = None
 
     def to_override_dict(self) -> dict[str, Any]:
         """仅导出调用方显式传入的非空覆盖字段。"""

@@ -11,8 +11,8 @@
 
   // ==================== 一、外部沙箱子代理运行护栏默认参数 ====================
   "runtime_defaults": {
-    // 单次子代理会话允许的最大内部工具循环轮次（支持多 PDF 分页查证）
-    "max_turns": 25,
+    // 单次子代理会话允许的最大内部工具循环轮次（支持 8 题分片 + 多 PDF 分页查证）
+    "max_turns": 30,
     // 单次子代理任务总超时秒数上限
     "timeout_seconds": 300.0,
     // 未指定过程日志输出目录时的默认工作区相对路径
@@ -58,7 +58,7 @@
       "params": {
         "temperature": null,
         "top_p": null,
-        "max_tokens": 8192,
+        "max_tokens": 16384,
         "extra_body": {
           "thinking": { "type": "enabled" }
         }
@@ -76,7 +76,7 @@
       "params": {
         "temperature": 0.0,
         "top_p": null,
-        "max_tokens": 8192,
+        "max_tokens": 16384,
         "extra_body": {
           "thinking": { "type": "disabled" }
         }
@@ -94,7 +94,7 @@
       "params": {
         "temperature": null,
         "top_p": null,
-        "max_tokens": 8192,
+        "max_tokens": 16384,
         "extra_body": {
           "thinking": { "type": "enabled" }
         }
@@ -112,7 +112,7 @@
       "params": {
         "temperature": 0.0,
         "top_p": null,
-        "max_tokens": 8192,
+        "max_tokens": 16384,
         "extra_body": {
           "thinking": { "type": "disabled" }
         }

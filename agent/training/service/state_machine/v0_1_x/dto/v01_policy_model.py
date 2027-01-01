@@ -64,6 +64,8 @@ REQUIRED_V01_POLICY_KEYS: tuple[str, ...] = (
     "fat_rule_subclauses_warning",
     "workflow_max_rules_warning",
     "workflow_max_chars_warning",
+    "timeline_window_chars_warning",
+    "symmetric_arb_judge_on_same_family",
 )
 
 
@@ -133,6 +135,10 @@ class V01StrategyPolicyEntity:
     workflow_max_rules_warning: int
     #: L2 中文子流程文件正文字数软预警阈值。
     workflow_max_chars_warning: int
+    #: 时间窗文件单条 `R-MKT-*` 软预警字数阈值（仅提示闭合归档，不硬报错）。
+    timeline_window_chars_warning: int
+    #: 额度兜底致 Pass 3 与前两遍同家族时，是否对该仲裁分片启用双家族对称判分防 2:1 倾斜。
+    symmetric_arb_judge_on_same_family: bool
 
     def referenced_model_profiles(self) -> tuple[str, ...]:
         """收集本策略下所有节点与兜底池引用的模型档案编码（去重保序）。"""
@@ -181,6 +187,8 @@ class V01StrategyPolicyEntity:
             "fat_rule_subclauses_warning": self.fat_rule_subclauses_warning,
             "workflow_max_rules_warning": self.workflow_max_rules_warning,
             "workflow_max_chars_warning": self.workflow_max_chars_warning,
+            "timeline_window_chars_warning": self.timeline_window_chars_warning,
+            "symmetric_arb_judge_on_same_family": self.symmetric_arb_judge_on_same_family,
         }
 
     @classmethod
@@ -249,6 +257,10 @@ class V01StrategyPolicyEntity:
                 fat_rule_subclauses_warning=int(raw["fat_rule_subclauses_warning"]),
                 workflow_max_rules_warning=int(raw["workflow_max_rules_warning"]),
                 workflow_max_chars_warning=int(raw["workflow_max_chars_warning"]),
+                timeline_window_chars_warning=int(raw["timeline_window_chars_warning"]),
+                symmetric_arb_judge_on_same_family=bool(
+                    raw["symmetric_arb_judge_on_same_family"],
+                ),
             )
         except (ValueError, TypeError) as exc:
             raise ConfigurationError(f"v01_policy 配置项格式或枚举值非法：{exc}") from exc

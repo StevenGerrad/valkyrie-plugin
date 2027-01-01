@@ -57,7 +57,7 @@ class TestSubagentMcpStdio(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("deepseek_v4_1_1214_flash_thinking", profile_codes)
                     self.assertIn("codex_gpt_6_1_terra_medium", profile_codes)
                     self.assertIn("gemini_4_helium_medium_host", profile_codes)
-                    self.assertEqual(payload["runtime_defaults"]["max_turns"], 25)
+                    self.assertEqual(payload["runtime_defaults"]["max_turns"], 30)
                     self.assertNotIn("sk-", json.dumps(payload))
 
                     # 试图在 run_subagent 中递归挂载 valkyrie-subagent 自身必须报错。

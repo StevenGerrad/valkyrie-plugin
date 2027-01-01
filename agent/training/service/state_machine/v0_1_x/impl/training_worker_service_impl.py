@@ -302,10 +302,25 @@ class TrainingWorkerServiceImpl:
         policy = resolved_cfg.core_policy.to_entity()
         v01_policy = resolved_cfg.v01_policy.to_entity()
         judge_strategy = resolve_judge_execution_strategy(v01_policy.judge_execution_strategy)
+        peer_actor_profiles = tuple(
+            dict.fromkeys(
+                t.model_profile
+                for t in ctx.step_state.tokens.values()
+                if t.role == ctx.token.role
+                and t.effective_eval_track() == track
+                and t.candidate_id == ctx.token.candidate_id
+                and t.pass_index < ctx.token.pass_index
+                and t.status != TokenStatus.REVOKED
+                and t.model_profile
+            ),
+        )
         judge_passes = judge_strategy.plan_judge_passes(
             PlanJudgePassesParam(
                 judge_model_profiles=v01_policy.judge_model_profiles,
                 actor_model_profile=ctx.token.model_profile,
+                pass_index=ctx.token.pass_index,
+                peer_actor_profiles=peer_actor_profiles,
+                symmetric_arb_judge_on_same_family=v01_policy.symmetric_arb_judge_on_same_family,
             ),
         )
         chunks = _chunk_coords(ctx.token.keys, policy.judge_shard_size)
@@ -498,8 +513,12 @@ class TrainingWorkerServiceImpl:
             for t in ctx.step_state.tokens.values()
         )
 
-        if not still_pending and track in (EvalTrack.FORWARD, EvalTrack.REGRESSION):
-            # 2+1 破平票检查：若未补签过 pass=3 且存在分歧题，自动补签第 3 遍仲裁令牌
+        if not still_pending and track in (
+            EvalTrack.FORWARD,
+            EvalTrack.REGRESSION,
+            EvalTrack.CONSOLIDATION_VERIFY,
+        ):
+            # 2+1 破平票检查：若未补签过 pass=3 且存在分歧题，自动补签第 3 遍仲裁令牌（含 S1 整理验收同标尺对齐）
             has_pass3 = any(
                 t.role == actor_role
                 and t.effective_eval_track() == track
@@ -546,7 +565,12 @@ class TrainingWorkerServiceImpl:
                         if catalog is not None
                         else _chunk_coords(plan.coords, policy.actor_shard_size)
                     )
-                    prefix = "fwd_a" if track == EvalTrack.FORWARD else f"reg_b_{ctx.token.candidate_id}"
+                    if track == EvalTrack.FORWARD:
+                        prefix = "fwd_a"
+                    elif track == EvalTrack.CONSOLIDATION_VERIFY:
+                        prefix = f"cv_{ctx.token.candidate_id}"
+                    else:
+                        prefix = f"reg_b_{ctx.token.candidate_id}"
                     for idx, ch in enumerate(chunks, 1):
                         sid = f"{prefix}_p{plan.pass_index}_{idx:02d}"
                         a_tok_str = ShardTokenEntity.mint_token(
@@ -566,18 +590,23 @@ class TrainingWorkerServiceImpl:
                             model_profile=actual_a_prof,
                             requested_model_profile=req_a_prof,
                             fallback_reason=a_fb_reason,
+                            eval_track_override=(
+                                EvalTrack.CONSOLIDATION_VERIFY
+                                if track == EvalTrack.CONSOLIDATION_VERIFY
+                                else None
+                            ),
                         )
                         arb_minted = True
 
             if arb_minted:
                 if track == EvalTrack.FORWARD:
                     ctx.step_state.track_a_status = TrackAStatus.FORWARD_TESTING
-                else:
+                elif track == EvalTrack.REGRESSION:
                     ctx.step_state.track_b_status = TrackBStatus.REGRESSION_TESTING
             else:
                 if track == EvalTrack.FORWARD:
                     ctx.step_state.track_a_status = TrackAStatus.DONE
-                elif not any(
+                elif track == EvalTrack.REGRESSION and not any(
                     t.status == TokenStatus.ISSUED
                     and t.role in (
                         WorkerRole.B1_EXTRACTOR,
@@ -657,6 +686,7 @@ class TrainingWorkerServiceImpl:
             fat_rule_subclauses_warning=v01_policy.fat_rule_subclauses_warning,
             workflow_max_rules_warning=v01_policy.workflow_max_rules_warning,
             workflow_max_chars_warning=v01_policy.workflow_max_chars_warning,
+            timeline_window_chars_warning=v01_policy.timeline_window_chars_warning,
         )
         notes_out: list[ExtractionNoteInfo] = []
         if ctx.token.role == WorkerRole.B1_TRAINER:
@@ -895,6 +925,7 @@ class TrainingWorkerServiceImpl:
             fat_rule_subclauses_warning=v01_policy.fat_rule_subclauses_warning,
             workflow_max_rules_warning=v01_policy.workflow_max_rules_warning,
             workflow_max_chars_warning=v01_policy.workflow_max_chars_warning,
+            timeline_window_chars_warning=v01_policy.timeline_window_chars_warning,
         )
         return ConsolidationPacketDetail(
             experiment_id=ctx.experiment.experiment_id,

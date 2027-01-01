@@ -261,7 +261,7 @@ class TestV01xStateMachine(unittest.TestCase):
                     ),
                 )
                 self.assertEqual(st.state_machine_version, "0.1.x")
-                self.assertEqual(st.core_policy.actor_shard_size, 5)
+                self.assertEqual(st.core_policy.actor_shard_size, 8)
                 self.assertIsNotNone(st.experiment_config_path)
                 self.assertTrue(Path(st.experiment_config_path).exists())  # type: ignore[arg-type]
                 self.assertIn("deepseek_v4_1_1214_flash_thinking", st.resolved_model_snapshots)
@@ -469,8 +469,11 @@ class TestV01xStateMachine(unittest.TestCase):
                         ),
                     )
                 st = await ctrl.get_experiment_status(av, exp)  # type: ignore[assignment]
-                for cj_tok in [t for t in st.step_progress.active_tokens if t.role == WorkerRole.B3_REGRESSION_JUDGE]:  # type: ignore[union-attr]
+                # 模拟 S1 验收两遍分歧（P1=HIT, P2=MISS），验证 v0.1.2 自动补签 CONSOLIDATION_VERIFY Pass 3 仲裁
+                cv_judges = [t for t in st.step_progress.active_tokens if t.role == WorkerRole.B3_REGRESSION_JUDGE]  # type: ignore[union-attr]
+                for idx_cj, cj_tok in enumerate(cv_judges):
                     pkt = await work.get_scoring_packet(av, _Id(cj_tok.dispatch_token))
+                    v_cv = PointVerdict.HIT if idx_cj == 0 else PointVerdict.MISS
                     await work.submit_exam_scores(
                         av,
                         _Id(cj_tok.dispatch_token),
@@ -478,7 +481,41 @@ class TestV01xStateMachine(unittest.TestCase):
                             scores=[
                                 QuestionScoreInput(
                                     key=it.key,
-                                    point_scores=[PointScoreInput(point_index=1, verdict=PointVerdict.HIT, rationale="eq")],
+                                    point_scores=[PointScoreInput(point_index=1, verdict=v_cv, rationale="eq")],
+                                )
+                                for it in pkt.items
+                            ],
+                        ),
+                    )
+                st = await ctrl.get_experiment_status(av, exp)  # type: ignore[assignment]
+                cv_p3_actors = [
+                    t for t in st.step_progress.active_tokens  # type: ignore[union-attr]
+                    if t.role == WorkerRole.B2_REGRESSION_ACTOR and t.pass_index == 3
+                ]
+                self.assertGreaterEqual(len(cv_p3_actors), 1)
+                for p3_tok in cv_p3_actors:
+                    q_sh = await work.get_exam_questions(av, _Id(p3_tok.dispatch_token))
+                    await work.submit_exam_predictions(
+                        av,
+                        _Id(p3_tok.dispatch_token),
+                        SubmitPredictionsParam(
+                            answers=[
+                                QuestionPredictionInput(key=q.key, answer="看好", reasoning="整理仲裁通过")
+                                for q in q_sh.questions
+                            ],
+                        ),
+                    )
+                st = await ctrl.get_experiment_status(av, exp)  # type: ignore[assignment]
+                for cj3_tok in [t for t in st.step_progress.active_tokens if t.role == WorkerRole.B3_REGRESSION_JUDGE]:  # type: ignore[union-attr]
+                    pkt = await work.get_scoring_packet(av, _Id(cj3_tok.dispatch_token))
+                    await work.submit_exam_scores(
+                        av,
+                        _Id(cj3_tok.dispatch_token),
+                        SubmitScoresParam(
+                            scores=[
+                                QuestionScoreInput(
+                                    key=it.key,
+                                    point_scores=[PointScoreInput(point_index=1, verdict=PointVerdict.HIT, rationale="p3")],
                                 )
                                 for it in pkt.items
                             ],
@@ -539,9 +576,15 @@ class TestV01xStateMachine(unittest.TestCase):
                             min_effective_questions=1,
                             min_regression_questions=1,
                         ),
+                        v01_policy=V01StrategyPolicyOverrideSpec(
+                            extractor_model_profiles=[
+                                "deepseek_v4_1_1214_flash_thinking",
+                                "codex_gpt_6_1_sol_medium",
+                            ],
+                        ),
                     ),
                 )
-                self.assertEqual(st.skill_version, "v0.1.1")
+                self.assertEqual(st.skill_version, "v0.1.2")
 
                 # Step 1 Warmup: 必须先签发 2 个 B1_EXTRACTOR（只读，0 写权限）
                 st = await ctrl.prepare_step(av, exp, PrepareStepParam(expected_revision=st.revision))
@@ -577,7 +620,7 @@ class TestV01xStateMachine(unittest.TestCase):
                 )
                 self.assertTrue(fb.rebound)
                 self.assertEqual(fb.requested_model_profile, "codex_gpt_6_1_sol_medium")
-                self.assertEqual(fb.actual_model_profile, "deepseek_v4_pro_thinking")
+                self.assertEqual(fb.actual_model_profile, "deepseek_v4_pro_nothink")
                 self.assertIn("codex_gpt_6_1_sol_medium", fb.exhausted_profiles)
 
                 # 两个 B1_EXTRACTOR 提交笔记后自动签发 B1_TRAINER 架构师令牌
@@ -671,7 +714,7 @@ class TestV01xStateMachine(unittest.TestCase):
                     if t.role == WorkerRole.B1_EXTRACTOR
                 ]
                 self.assertNotIn("codex_gpt_6_1_sol_medium", {t.model_profile for t in ext2})
-                self.assertIn("deepseek_v4_pro_thinking", {t.model_profile for t in ext2})
+                self.assertIn("deepseek_v4_pro_nothink", {t.model_profile for t in ext2})
 
                 a1_toks = [
                     t for t in st2.step_progress.active_tokens  # type: ignore[union-attr]
@@ -700,9 +743,9 @@ class TestV01xStateMachine(unittest.TestCase):
                 ]
                 self.assertEqual(len(a2_toks), 2)
                 by_pass = {t.pass_index: t.model_profile for t in a2_toks}
-                # Pass 1 为 DeepSeek -> 裁判必须为 Gemini；Pass 2 为 Gemini -> 裁判必须为 DeepSeek
-                self.assertEqual(by_pass[1], "gemini_4_helium_low_host")
-                self.assertEqual(by_pass[2], "deepseek_v4_1_1214_flash_thinking")
+                # Pass 1 为 DeepSeek -> 裁判必须为 Gemini Medium；Pass 2 为 Gemini -> 裁判必须为 DeepSeek-V4-Pro No-Think
+                self.assertEqual(by_pass[1], "gemini_4_helium_medium_host")
+                self.assertEqual(by_pass[2], "deepseek_v4_pro_nothink")
 
             asyncio.run(_run())
 

@@ -1,6 +1,6 @@
 {
   // ============================================================================
-  // 数字人滚动训练状态机 v0.1.x 默认业务配置（v0.1.1 真源 JSONC，Python 代码内零默认值兜底）
+  // 数字人滚动训练状态机 v0.1.x 默认业务配置（v0.1.2 真源 JSONC，Python 代码内零默认值兜底）
   // ============================================================================
   // 读取与生效规则（严格两级解析，无第三级代码兜底）：
   //   1. 实验运行时优先读取该实验工作区下的 `training/<slug>/<experiment_id>/experiment_config.json`；
@@ -12,8 +12,8 @@
   "state_machine_version": "0.1.x",
 
   // ==================== 阶段 0：实验基础标识与范围默认值 ====================
-  // 绑定的实验驱动 Skill 三段式版本号（对应 agent/training/skill/v0/v0_1/v0_1_1/）
-  "skill_version": "v0.1.1",
+  // 绑定的实验驱动 Skill 三段式版本号（对应 agent/training/skill/v0/v0_1/v0_1_2/）
+  "skill_version": "v0.1.2",
   // 冷启动热身截止步号（0 表示不设热身步；热身步跳过 A1/B2，仅运行 B1 构建初版知识树）
   "warmup_end_step": 1,
   // 默认规划最大推进步数（null 表示按冻结数据集总步数推进；正式实验建议在 init_experiment 时显式指定如 15）
@@ -22,10 +22,10 @@
   // ==================== 核心共享策略与门禁细参（core_policy） ====================
   "core_policy": {
     // ---- 阶段 1 & 2：盲测作答与裁判分片粒度 ----
-    // 作答子代理（A1 前向 / B2 回归）单分片最大题数（压测表明含多页 PDF 查证时 5 题最稳，避免撞穿 25 轮上限）
-    "actor_shard_size": 5,
+    // 作答子代理（A1 前向 / B2 回归）单分片最大题数（同视频同日期题合并读树与查 PDF，配合 max_turns=30 与自动工具折叠降启动税）
+    "actor_shard_size": 8,
     // 裁判子代理（A2 / B3）单分片最大评判题数
-    "judge_shard_size": 5,
+    "judge_shard_size": 8,
 
     // ---- 阶段 4：训后历史回归题池抽样规模策略 ----
     // 回归抽样题数动态计算策略编码，全部可选项：
@@ -106,11 +106,13 @@
     //   - "host_subagent_double_check" : 宿主双遍判分 + 分歧复核
     //   - "multi_judge_panel"          : 多模型裁判团交叉校准
     "judge_execution_strategy": "cross_family_single_judge",
-    // 跨家族独立裁判池：DeepSeek 答卷 -> Gemini Helium Low 判；Gemini/Codex 答卷 -> DeepSeek Flash 判
+    // 跨家族独立裁判池（v0.1.2 校准升级）：DeepSeek 答卷 -> Gemini Helium Medium 判；Gemini/Codex 答卷 -> DeepSeek-V4-Pro (No-Think, T=0.0) 判
     "judge_model_profiles": [
-      "deepseek_v4_1_1214_flash_thinking",
-      "gemini_4_helium_low_host"
+      "deepseek_v4_pro_nothink",
+      "gemini_4_helium_medium_host"
     ],
+    // 额度兜底致 Pass >= 3 仲裁与前两遍同家族时，是否对该小仲裁分片启用双家族对称判分取均值（根除 2:1 裁判倾斜）
+    "symmetric_arb_judge_on_same_family": true,
 
     // ---- 阶段 3 & 5：候选知识并行演化策略（B1 / R1）与写角色默认模型 ----
     // 全部可选项：
@@ -119,10 +121,10 @@
     //   - "single_trajectory"                : 旧版全流程单路串行
     //   - "always_parallel_best_of_k"        : 每步 B1 与 R1 均始终并发演化 candidate_parallel_k 份候选
     "candidate_evolution_strategy": "multi_extractor_single_architect",
-    // B1_EXTRACTOR 异构只读提炼员列表（0 写树权限，产出结构化笔记供单架构师综合归纳）
+    // B1_EXTRACTOR 高速异构只读提炼员列表（0 写树权限、0 Codex 消耗：旗舰非思考 V4-Pro ∥ Gemini Medium）
     "extractor_model_profiles": [
-      "deepseek_v4_1_1214_flash_thinking",
-      "codex_gpt_6_1_sol_medium"
+      "deepseek_v4_pro_nothink",
+      "gemini_4_helium_medium_host"
     ],
     // 多候选并发演化路数 K（供 always_parallel_best_of_k 使用）
     "candidate_parallel_k": 2,
@@ -183,9 +185,9 @@
     //   - "fail_fast"           : 立即报错停批等待人工介入
     //   - "healthy_pool_random" : 从健康兜底池按确定性哈希抽取替补模型
     "quota_fallback_strategy": "fixed_fallback",
-    // 跨厂商兜底优先级池：Codex 触及限额时头号由 DeepSeek-V4-Pro (Thinking) 无缝顶替
+    // 跨厂商兜底优先级池：Codex 触及限额时头号由高速旗舰 DeepSeek-V4-Pro (No-Think, T=0.0) 无缝顶替
     "fallback_model_profiles": [
-      "deepseek_v4_pro_thinking",
+      "deepseek_v4_pro_nothink",
       "gemini_4_helium_medium_host",
       "deepseek_v4_1_1214_flash_thinking"
     ],
@@ -201,6 +203,8 @@
     "workflow_max_rules_warning": 12,
     // L2 非时间窗中文子流程文件正文字数软预警阈值
     "workflow_max_chars_warning": 8500,
+    // 时间窗文件单条 R-MKT-* 软预警字数阈值（超过建议闭合旧窗口并仅保留精炼当期生效快照）
+    "timeline_window_chars_warning": 900,
 
     // ---- 主代理编排器记录（留痕用） ----
     // 默认记录主代理运行的规范模型全称（可在 init_experiment 时按实际会话模型覆盖）

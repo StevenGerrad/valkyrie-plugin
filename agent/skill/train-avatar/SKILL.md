@@ -22,9 +22,9 @@ description: 按冻结数据集（如 dataset_v2 / common_dataset）的 step 顺
 ## 1. 隔离子代理角色矩阵与三通道调度
 
 实验开始前，主代理调用 `valkyrie-training-v0-1.get_default_experiment_config` 与 `valkyrie-subagent.list_subagent_models` 实时读取外置业务默认配置文件（`default_experiment_config.jsonc` 与 `model_profiles.jsonc`），按阶段 0 审定的 `skill_version`（如 `v0.1.1`）与各节点绑定的**规范全称模型档案（`ModelProfile`）**准备执行器（所有档案均标明底层真实版本与推理档位，严禁模糊缩写）：
-- **通道 1（Antigravity 宿主原生）**：通过 `define_subagent` + `invoke_subagent` 派发（`v0.1.1` 默认：作答 `gemini_4_helium_medium_host`、裁判 `gemini_4_helium_low_host`、`B1` 单架构师 `gemini_4_helium_high_host`，`Workspace="inherit"`）；
-- **通道 2（`valkyrie-subagent` 外部 API）**：通过 `valkyrie-subagent` MCP 的 `run_subagent` / `start_subagent_batch` 派发（默认 `deepseek_v4_1_1214_flash_thinking` → `DeepSeek-V4.1-1214-Flash (Thinking)`，头号高智商额度兜底 `deepseek_v4_pro_thinking` → `DeepSeek-V4-Pro (Thinking)`），轨迹落盘至 `steps/step_XXXX/subagent_traces/`；
-- **通道 3（`valkyrie-subagent` 本地 Codex CLI）**：同样经 `valkyrie-subagent` 统一调度（`v0.1.1` 默认：`A1/B2` Pass 3 仲裁 `codex_gpt_6_1_sol_low`、`B1_EXTRACTOR`/`R1`/`S1` `codex_gpt_6_1_sol_medium`，备选 `codex_gpt_reserve_low` / `codex_gpt_6_luna_low`，写模式显式传 `-s workspace-write --approve-for-me`）。
+- **通道 1（Antigravity 宿主原生）**：通过 `define_subagent` + `invoke_subagent` 派发（`v0.1.2` 默认：作答 `gemini_4_helium_medium_host`、裁判 `gemini_4_helium_medium_host`、`B1_EXTRACTOR` `gemini_4_helium_medium_host`、`B1` 单架构师 `gemini_4_helium_high_host`，`Workspace="inherit"`）；
+- **通道 2（`valkyrie-subagent` 外部 API）**：通过 `valkyrie-subagent` MCP 的 `run_subagent` / `start_subagent_batch` 派发（`v0.1.2` 默认：作答 `deepseek_v4_1_1214_flash_thinking` → `DeepSeek-V4.1-1214-Flash (Thinking)`，`B1_EXTRACTOR`/裁判/头号额度兜底 `deepseek_v4_pro_nothink` → `DeepSeek-V4-Pro (No-Think, T=0.0)`），轨迹落盘至 `steps/step_XXXX/subagent_traces/`；
+- **通道 3（`valkyrie-subagent` 本地 Codex CLI）**：同样经 `valkyrie-subagent` 统一调度（`v0.1.2` 默认：`A1/B2/S1-Verify` Pass 3 仲裁 `codex_gpt_6_1_sol_low`、`R1`/`S1` `codex_gpt_6_1_sol_medium`，撤出高频 `B1_EXTRACTOR` 以稳控单 5h 窗口配额；写模式显式传 `-s workspace-write --approve-for-me`）。
 
 | 子代理角色 | 对应状态机槽位 | 唯一允许的本地目录白名单 | 允许的状态机 MCP（`valkyrie-training-v0-1`）与数据集 MCP（`valkyrie-dataset`）工具 |
 | --- | --- | --- | --- |
@@ -70,7 +70,7 @@ description: 按冻结数据集（如 dataset_v2 / common_dataset）的 step 顺
 2. **双轨独立推进、2+1 仲裁与单轨短路**：
    - **轨道 A**：`A1` 审计通过并回收后读取派生的 `A2` 令牌（经 `valkyrie-subagent` 批量按 `judge_model_profiles` 并发判分）；若 `v0_1_x` 启用 `same_tier_adaptive_2_plus_1` 且屏障补签了 `pass=3` 仲裁令牌，继续并发跑完分歧题后再汇合至 `DONE`。
    - **轨道 B**：若启用 `multi_extractor_single_architect`，开步先并发派发 `B1_EXTRACTOR` 只读提炼员（审计通过后状态机自动签发 `B1_TRAINER` 架构师令牌）→ `B1_TRAINER` 融合多路笔记与软粒度体检单写树封存 → 拉起 `B2` 回归分片 → `B3` 跨家族交叉单裁判 → 若触发 `R1` 错题回补，并发拉起双路 `R1` 及复测择优。
-   - **跨厂商额度耗尽自动兜底（`rebind_quota_fallback_token`）**：若任意通道返回真额度/限流报错（如 Codex `"usage limit"` 或 `429 insufficient_quota`），主代理**严禁手工修改状态文件或按越界重跑**，应立即调用 `valkyrie-training-v0-1.rebind_quota_fallback_token(avatar_id, experiment_id, dispatch_token, expected_revision, quota_error)`，由状态机将该档案记入熔断冷却表并按 `quota_fallback_strategy` 无缝签发兜底替补令牌（默认优先 **`DeepSeek-V4-Pro (Thinking)`**），后续同实验新签令牌也会自动绕开冷却档案；非额度故障（如沙箱越界、400 参数错误）严禁调用此工具。
+   - **跨厂商额度耗尽自动兜底（`rebind_quota_fallback_token`）**：若任意通道返回真额度/限流报错（如 Codex `"usage limit"` 或 `429 insufficient_quota`），主代理**严禁手工修改状态文件或按越界重跑**，应立即调用 `valkyrie-training-v0-1.rebind_quota_fallback_token(avatar_id, experiment_id, dispatch_token, expected_revision, quota_error)`，由状态机将该档案记入熔断冷却表并按 `quota_fallback_strategy` 无缝签发兜底替补令牌（默认优先 **`DeepSeek-V4-Pro (No-Think, T=0.0)`**），后续同实验新签令牌也会自动绕开冷却档案；非额度故障（如沙箱越界、400 参数错误）严禁调用此工具。
    - **单轨短路**：任一轨率先 `DONE` 即调一次 `evaluate_step_gate`；触发熔断立即终止另一轨在途子代理与外部批次；否则待双轨收齐后晋升 `v_t`。
    - **周期睡眠整理（`v0_1_x`）**：若晋升后门禁指示触发 `S1` 周期整理，拉起 `S1` 与关联老题等价验收分片，通过则合入精简版、掉分则自动回滚保留原版，再进入 `Step t + 1`。
 

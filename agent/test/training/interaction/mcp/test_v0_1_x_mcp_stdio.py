@@ -19,7 +19,7 @@ class V01xTrainingMcpStdioTest(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             workspace = build_synthetic_workspace(Path(directory))
             # 为 v0.1.1 与 v0.1.0 准备合成空白骨架目录
-            for ver_dir in ("v0_1_0", "v0_1_1"):
+            for ver_dir in ("v0_1_0", "v0_1_1", "v0_1_2"):
                 sk_dir = workspace / "agent" / "training" / "skill" / "v0" / "v0_1" / ver_dir / "distill-avatar" / "assets" / "avatar-skeleton"
                 sk_dir.mkdir(parents=True, exist_ok=True)
                 (sk_dir / "SKILL.md").write_text(f"# {ver_dir} Skeleton\n", encoding="utf-8")
@@ -62,7 +62,7 @@ class V01xTrainingMcpStdioTest(unittest.IsolatedAsyncioTestCase):
 
                 def_res = await client.call_tool("get_default_experiment_config", {})
                 self.assertFalse(def_res.is_error)
-                self.assertEqual(def_res.structured_content["core_policy"]["actor_shard_size"], 5)
+                self.assertEqual(def_res.structured_content["core_policy"]["actor_shard_size"], 8)
                 self.assertEqual(
                     def_res.structured_content["v01_policy"]["trainer_model_profile"],
                     "gemini_4_helium_high_host",

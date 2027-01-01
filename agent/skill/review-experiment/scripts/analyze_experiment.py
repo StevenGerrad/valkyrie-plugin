@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -448,12 +449,48 @@ def _summarize_experiment(
         total_rules = 0
         total_with_exemption = 0
 
+        heading_rule_re = re.compile(
+            r"^\s*#{1,6}\s+(?:[0-9一二三四五六七八九十]+[\.\、]\s*)?`?\[?(R-[A-Z0-9]+(?:-[A-Z0-9]+)+)\]?`?\s*([^\r\n#]*)",
+        )
+        bullet_rule_re = re.compile(
+            r"^\s*[-*]\s+\*\*`?\[?(R-[A-Z0-9]+(?:-[A-Z0-9]+)+)\]?`?\s*([^\*\r\n]*)\*\*[：:]?(.*)",
+        )
+
         for md_p in md_files:
             txt = md_p.read_text(encoding="utf-8")
             m_blocks = re.findall(r"```mermaid\s*(.*?)```", txt, flags=re.S)
-            rules = re.findall(r"-\s*\*\*\[(R-[A-Z0-9-]+)\]\s*([^*]+)\*\*：(.*)", txt)
-            for m in re.finditer(r"`\[(F-[A-Z0-9-]+)\]`\s*([^\n]+)", txt):
-                md_titles[m.group(1)] = m.group(2).strip()
+            rules: list[tuple[str, str, str]] = []
+            cur_rid: str | None = None
+            cur_rtitle = ""
+            cur_rlines: list[str] = []
+            for ln in txt.splitlines():
+                mh = heading_rule_re.match(ln)
+                mb = bullet_rule_re.match(ln) if mh is None else None
+                if mh is not None or mb is not None:
+                    if cur_rid is not None:
+                        rules.append((cur_rid, cur_rtitle, "\n".join(cur_rlines)))
+                    if mh is not None:
+                        cur_rid = mh.group(1)
+                        cur_rtitle = mh.group(2).strip().rstrip("：:").strip()
+                        cur_rlines = [ln]
+                    else:
+                        assert mb is not None
+                        cur_rid = mb.group(1)
+                        cur_rtitle = mb.group(2).strip().rstrip("：:").strip()
+                        cur_rlines = [mb.group(3)]
+                elif cur_rid is not None:
+                    if ln.lstrip().startswith("#") or ln.lstrip().startswith("```"):
+                        rules.append((cur_rid, cur_rtitle, "\n".join(cur_rlines)))
+                        cur_rid = None
+                        cur_rtitle = ""
+                        cur_rlines = []
+                    else:
+                        cur_rlines.append(ln)
+            if cur_rid is not None:
+                rules.append((cur_rid, cur_rtitle, "\n".join(cur_rlines)))
+
+            for m in re.finditer(r"`?\[(F-[A-Z0-9-]+)\]`?\s*([^\n]*)", txt):
+                md_titles.setdefault(m.group(1), m.group(2).strip() or m.group(1))
             for m in re.finditer(r"##\s*`?\[(W-[A-Z0-9-]+)\]`?\s*([^\n]+)", txt):
                 md_titles[m.group(1)] = m.group(2).strip()
             for nid, title, _ in rules:
@@ -562,7 +599,17 @@ def _summarize_experiment(
                 bad_vid += 1
                 return
             _, _, it, chunks = scenarios_by_anchor[anchor]
-            if src.get("date") and str(src["date"]) != str(it["published_at"])[:10]:
+            raw_pub = str(it.get("published_at", "")).strip()
+            try:
+                cst_date = (
+                    datetime.fromisoformat(raw_pub.replace("Z", "+00:00"))
+                    .astimezone(timezone(timedelta(hours=8)))
+                    .date()
+                    .isoformat()
+                )
+            except ValueError:
+                cst_date = raw_pub[:10]
+            if src.get("date") and str(src["date"]) not in {cst_date, raw_pub[:10]}:
                 bad_date += 1
             m = re.match(r"t=([0-9.]+)-([0-9.]+)", str(src.get("t", src.get("locator", ""))))
             if not m:

@@ -29,6 +29,12 @@ class PlanJudgePassesParam:
     judge_model_profiles: tuple[str, ...] = ("deepseek_v4_1_1214_flash_thinking",)
     #: 被评判答卷实际执行的作答模型档案编码（供 `cross_family_single_judge` 错位选裁判）。
     actor_model_profile: str = ""
+    #: 当前待评判答卷所属作答遍次（1/2 为首轮并发，>=3 为分歧仲裁遍）。
+    pass_index: int = 1
+    #: 同轨道前序作答遍次（如 Pass 1 / Pass 2）实际使用的模型档案编码元组。
+    peer_actor_profiles: tuple[str, ...] = ()
+    #: 当 Pass >= 3 因额度兜底与前序作答同家族时，是否对该仲裁分片启用双家族对称判分防 2:1 偏斜。
+    symmetric_arb_judge_on_same_family: bool = True
 
 
 @dataclass(frozen=True)

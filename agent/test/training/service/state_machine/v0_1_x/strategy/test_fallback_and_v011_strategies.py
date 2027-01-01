@@ -177,6 +177,68 @@ class TestV011StrategiesAndHealthScanner(unittest.TestCase):
                 "references/形态结构与仓位执行.md",
             )
 
+    def test_v012_heading_fat_rules_timeline_window_and_symmetric_fallback_judge(self) -> None:
+        """验证 v0.1.2 修复：标题型 ### `[R-*]` 胖规则检出、时间窗 >900 字软预警及 Pass 3 同家族兜底对称双判。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            sdir = Path(tmp)
+            (sdir / "references").mkdir()
+            (sdir / "SKILL.md").write_text("# 总纲\n精简说明。", encoding="utf-8")
+            (sdir / "references" / "核心估值与行业逻辑.md").write_text(
+                "# 估值\n## `[W-VAL-01]` 估值流程\n"
+                "### `[R-VAL-01]` 标题式胖规则\n"
+                + ("核心判据机制详述。" * 100)
+                + "\n### `[R-VAL-02]` 正常规则\n简短清晰。\n",
+                encoding="utf-8",
+            )
+            (sdir / "references" / "市场阶段与周期环境.md").write_text(
+                "# 市场阶段\n## `[W-MKT-01]` 环境校准\n"
+                "### `[R-MKT-05]` `[2021-06-23 ~ ]` 超长开放日记窗\n"
+                + ("阶段观察记录。" * 160)
+                + "\n",
+                encoding="utf-8",
+            )
+            report = scan_skill_health_hints(sdir, timeline_window_chars_warning=900)
+            self.assertEqual([x["node_id"] for x in report["fat_rules"]], ["R-VAL-01"])
+            self.assertEqual([x["node_id"] for x in report["fat_timeline_windows"]], ["R-MKT-05"])
+
+        judge = resolve_judge_execution_strategy(
+            JudgeExecutionStrategyCode.CROSS_FAMILY_SINGLE_JUDGE,
+        )
+        pool = ("deepseek_v4_pro_nothink", "gemini_4_helium_medium_host")
+        # 正常 Pass 3（Codex，与 Pass 1/2 不同家族）仍保持单裁判 1:1
+        normal_p3 = judge.plan_judge_passes(
+            PlanJudgePassesParam(
+                judge_model_profiles=pool,
+                actor_model_profile="codex_gpt_6_1_sol_low",
+                pass_index=3,
+                peer_actor_profiles=(
+                    "deepseek_v4_1_1214_flash_thinking",
+                    "gemini_4_helium_medium_host",
+                ),
+                symmetric_arb_judge_on_same_family=True,
+            ),
+        )
+        self.assertEqual(len(normal_p3), 1)
+        self.assertEqual(normal_p3[0].model_profile, "deepseek_v4_pro_nothink")
+
+        # 额度兜底后 Pass 3 回退为 DeepSeek-V4-Pro（与 Pass 1 同家族）-> 自动双家族对称判分防 2:1 偏斜
+        fallback_p3 = judge.plan_judge_passes(
+            PlanJudgePassesParam(
+                judge_model_profiles=pool,
+                actor_model_profile="deepseek_v4_pro_nothink",
+                pass_index=3,
+                peer_actor_profiles=(
+                    "deepseek_v4_1_1214_flash_thinking",
+                    "gemini_4_helium_medium_host",
+                ),
+                symmetric_arb_judge_on_same_family=True,
+            ),
+        )
+        self.assertEqual(
+            [p.model_profile for p in fallback_p3],
+            ["deepseek_v4_pro_nothink", "gemini_4_helium_medium_host"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

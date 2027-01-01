@@ -37,12 +37,36 @@ class CrossFamilySingleJudgeStrategy:
         return JudgeExecutionStrategyCode.CROSS_FAMILY_SINGLE_JUDGE
 
     def plan_judge_passes(self, param: PlanJudgePassesParam) -> list[JudgePassPlan]:
-        """从 `judge_model_profiles` 中挑选首个与作答模型不同家族的裁判档案。"""
+        """从 `judge_model_profiles` 中挑选首个与作答模型不同家族的裁判档案；兜底致仲裁同家族时双判取均防 2:1 倾斜。"""
         profiles = tuple(p for p in param.judge_model_profiles if p)
         if not profiles:
             return [JudgePassPlan(judge_pass_index=1, model_profile="")]
 
         actor_family = infer_model_family(param.actor_model_profile)
+
+        # 兜底对称保护：当 Pass >= 3 仲裁作答因熔断回退至与 Pass 1/2 相同家族时，
+        # 仅对该少量分歧题分片同时派发 2 名不同家族裁判取均值，彻底根除 2:1 标尺倾斜。
+        if (
+            param.pass_index >= 3
+            and param.symmetric_arb_judge_on_same_family
+            and actor_family
+            and any(infer_model_family(p) == actor_family for p in param.peer_actor_profiles if p)
+        ):
+            distinct_family_judges: list[str] = []
+            seen_families: set[str] = set()
+            for cand in profiles:
+                fam = infer_model_family(cand)
+                if fam not in seen_families:
+                    seen_families.add(fam)
+                    distinct_family_judges.append(cand)
+                if len(distinct_family_judges) >= 2:
+                    break
+            if len(distinct_family_judges) >= 2:
+                return [
+                    JudgePassPlan(judge_pass_index=idx, model_profile=j_prof)
+                    for idx, j_prof in enumerate(distinct_family_judges, 1)
+                ]
+
         chosen = profiles[0]
         if actor_family:
             for cand in profiles:
