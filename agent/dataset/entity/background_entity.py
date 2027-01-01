@@ -74,6 +74,8 @@ class BackgroundManifestEntity:
     companies: tuple[BackgroundCompanyEntryEntity, ...]
     #: 本期授权可查的本地 PDF 白名单字典（以 `doc_id` 为键）。
     allowed_docs: dict[str, BackgroundAllowedDocEntity]
+    #: 本期提及但尚未登记入场景库的海外/美股公司名称元组（如苹果公司、特斯拉、滴滴出行）。
+    unregistered_companies: tuple[str, ...] = ()
 
     def find_company(self, query: str) -> BackgroundCompanyEntryEntity | None:
         """按公司整数 ID、标准简称、别名或上市证券代码在当期白名单公司中定位唯一匹配项。
@@ -165,12 +167,26 @@ class BackgroundAnnouncementMetaEntity:
 
 
 @dataclass(frozen=True)
+class BackgroundListingHistoryEntity:
+    """背景快照中经 `as_of` 裁切的 CRSP 风格挂牌历史切片实体。"""
+
+    security_id: str
+    exchange: str
+    code: str
+    short_name: str
+    segment: str | None = None
+    effective_from: date | None = None
+    effective_to: date | None = None
+    change_reason: str | None = None
+
+
+@dataclass(frozen=True)
 class MarketBackgroundEntity:
     """单个上市市场在某期观测时点下的索引背景实体。"""
 
     #: 标准上市证券标识（如 `SZSE.000002`）。
     security_id: str
-    #: 交易所编码（如 `SSE`/`SZSE`/`HKEX`）。
+    #: 交易所编码（如 `SSE`/`SZSE`/`HKEX`/`BSE`）。
     exchange: str
     #: 证券代码。
     code: str
@@ -182,6 +198,14 @@ class MarketBackgroundEntity:
     financial_reports: tuple[BackgroundReportMetaEntity, ...]
     #: 截至 `as_of` 的近期法定公告目录元组。
     announcements: tuple[BackgroundAnnouncementMetaEntity, ...]
+    #: ISO 10383 板块枚举编码（如 `SSE_MAIN`/`BSE_MAIN`）。
+    market_segment: str | None = None
+    #: 截至 `as_of` 可见的 CRSP 挂牌历史切片元组。
+    listing_history: tuple[BackgroundListingHistoryEntity, ...] = ()
+    #: 跨板块转板前驱证券标识。
+    predecessor_security_id: str | None = None
+    #: 跨板块转板后继证券标识（未来未生效转板已置空）。
+    successor_security_id: str | None = None
 
 
 @dataclass(frozen=True)

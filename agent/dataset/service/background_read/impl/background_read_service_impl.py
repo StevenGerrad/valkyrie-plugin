@@ -224,6 +224,39 @@ class BackgroundReadServiceImpl:
         """轻量探测指定视频是否具备已登记伴生背景快照（兼容旧版数据集概览统计）。"""
         return self._bg_repo.has_background(avatar, bvid, cid)
 
+    async def _is_market_active_on(
+        self,
+        security_id: str,
+        market_as_of: date,
+        doc_as_of_date: date,
+    ) -> bool:
+        """判断某证券市场在 `as_of` 当时是否已存在公开记录（自动屏蔽未来 IPO 市场，如未上市的北交所或 H 股）。"""
+        coord = SecurityCoord.parse(security_id)
+        try:
+            bars_res, rep_res, ann_res = await asyncio.gather(
+                self._scenario_service.get_market_prices(
+                    coord,
+                    GetMarketPricesParam(
+                        as_of=market_as_of,
+                        adjustment=PriceAdjustmentMode.NONE,
+                        period=BarPeriod.DAILY,
+                        limit=1,
+                    ),
+                ),
+                self._scenario_service.list_financial_reports(
+                    coord,
+                    ListFinancialReportsParam(as_of=doc_as_of_date, latest_only=True, limit=1),
+                ),
+                self._scenario_service.list_announcements(
+                    coord,
+                    ListAnnouncementsParam(as_of=doc_as_of_date, limit=1),
+                ),
+            )
+            return bool(bars_res.bars or rep_res.reports or ann_res.announcements)
+        except Exception as exc:
+            logger.warning("探测市场上市状态失败 security=%s as_of=%s err=%s", security_id, doc_as_of_date, exc)
+            return False
+
     async def resolve_companies(
         self,
         query: str,
@@ -231,19 +264,38 @@ class BackgroundReadServiceImpl:
         *,
         limit: int = 10,
     ) -> BackgroundCompanySearchDetail:
-        """按公司名称、别名或证券代码检索客观场景库中已登记公司。"""
+        """在严格 `as_of` 时间锁下检索已登记公司，透传 `as_of` 遮蔽未来更名/换号并屏蔽未来未上市市场。"""
         cutoff_cst = parse_as_of_cutoff(as_of)
+        doc_as_of_date = cutoff_cst.date()
+        market_as_of = effective_market_as_of_date(cutoff_cst)
         capped = max(1, min(30, limit))
         matched = await self._scenario_service.resolve_company(
-            ResolveCompanyParam(query=query, limit=capped),
+            ResolveCompanyParam(query=query, limit=capped, as_of=doc_as_of_date),
         )
+
+        async def _project_item(info) -> BackgroundCompanyCatalogItem:
+            active_ids: list[str] = []
+            if info.securities:
+                flags = await asyncio.gather(
+                    *(
+                        self._is_market_active_on(sec.security_id, market_as_of, doc_as_of_date)
+                        for sec in info.securities
+                    ),
+                )
+                active_ids = [
+                    sec.security_id
+                    for sec, ok in zip(info.securities, flags, strict=True)
+                    if ok
+                ]
+            return BackgroundCompanyCatalogItem.from_company_info(
+                info, active_markets=active_ids,
+            )
+
+        projected = await asyncio.gather(*(_project_item(item) for item in matched))
         return BackgroundCompanySearchDetail(
             as_of_cutoff=cutoff_cst,
             query=query.strip(),
-            companies=[
-                BackgroundCompanyCatalogItem.from_company_info(item)
-                for item in matched
-            ],
+            companies=list(projected),
         )
 
     async def _fetch_market_live_context(
@@ -321,7 +373,7 @@ class BackgroundReadServiceImpl:
             )
 
         matched = await self._scenario_service.resolve_company(
-            ResolveCompanyParam(query=company_query, limit=3),
+            ResolveCompanyParam(query=company_query, limit=3, as_of=doc_as_of_date),
         )
         if not matched:
             raise LookupError(f"未在客观场景库中找到匹配公司：{company_query!r}")
@@ -334,7 +386,7 @@ class BackgroundReadServiceImpl:
         if effective_ann_start is None and announcement_keyword is None:
             effective_ann_start = doc_as_of_date - timedelta(days=180)
 
-        async def _load_one_market(sec) -> CompanyMarketBackgroundInfo:
+        async def _load_one_market(sec) -> CompanyMarketBackgroundInfo | None:
             sec_id = sec.security_id
             coord = SecurityCoord.parse(sec_id)
             (summary, actions), rep_detail, ann_detail = await asyncio.gather(
@@ -389,27 +441,39 @@ class BackgroundReadServiceImpl:
                 if is_announcement_visible(a.published_at, a.published_datetime, cutoff_cst)
             ][:ann_cap]
 
+            # 自动屏蔽截至 as_of 尚未上市的未来市场（如拟上市北交所或未来增发 H 股；忽略新三板上市前除权记录）
+            if summary is None and not reports_out and not anns_out:
+                if include_price_summary or not await self._is_market_active_on(
+                    sec_id, market_as_of, doc_as_of_date,
+                ):
+                    return None
+
             return CompanyMarketBackgroundInfo(
                 security_id=sec_id,
                 exchange=sec.exchange.value,
                 code=sec.code,
                 currency=sec.currency.value,
+                market_segment=sec.market_segment.value if sec.market_segment else None,
+                listing_history=list(sec.listing_history),
+                predecessor_security_id=sec.predecessor_security_id,
+                successor_security_id=sec.successor_security_id,
                 price_summary=summary,
                 recent_corporate_actions=actions,
                 financial_reports=reports_out,
                 announcements=anns_out,
             )
 
-        markets_out = await asyncio.gather(
+        raw_markets = await asyncio.gather(
             *(_load_one_market(sec) for sec in company.securities),
         )
+        markets_out = [m for m in raw_markets if m is not None]
         return CompanyBackgroundDetail(
             as_of_cutoff=cutoff_cst,
             market_as_of=market_as_of,
             company_id=company.company_id,
             canonical_name=company.canonical_name,
             aliases=list(company.aliases),
-            markets=list(markets_out),
+            markets=markets_out,
         )
 
     async def get_market_prices(

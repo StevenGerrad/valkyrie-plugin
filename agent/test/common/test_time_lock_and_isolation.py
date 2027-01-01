@@ -207,6 +207,59 @@ class TimeLockAndEndogenousIsolationTests(unittest.IsolatedAsyncioTestCase):
         ok_info = await bg_svc.get_pdf_info(inquiry_doc, "2021-07-01T22:17:35+08:00")
         self.assertGreater(ok_info.total_pages, 50)
 
+        # 5. 未来更名遮蔽：银亿股份在 2021-07-01 绝不泄露 2023 更名“山子高科”
+        self.assertNotIn("山子高科", yy_bg.aliases)
+        self.assertEqual(yy_bg.markets[0].market_segment, "SZSE_MAIN")
+        self.assertEqual(len(yy_bg.markets[0].listing_history), 1)
+        self.assertIsNone(yy_bg.markets[0].listing_history[0].effective_to)
+
+        # 6. 拟上市空市场壳（惠丰钻石 2022-07 才上市北交所）：2021-12-15 下不报错且不泄露未来代码
+        hf_search = await bg_svc.resolve_companies("惠丰钻石", "2021-12-15T16:00:00+08:00")
+        self.assertEqual(len(hf_search.companies), 1)
+        self.assertEqual(hf_search.companies[0].active_markets, [])
+        hf_bg = await bg_svc.get_company_background("惠丰钻石", "2021-12-15T16:00:00+08:00")
+        self.assertEqual(hf_bg.canonical_name, "惠丰钻石")
+        self.assertEqual(hf_bg.markets, [])
+
+        # 7. 未来 H 股 IPO 遮蔽：中国中免在 2021-06-30 仅见 SSE.601888，不泄露 2022-08 才上市的 HKEX.01880
+        cdf_bg = await bg_svc.get_company_background("中国中免", "2021-06-30T16:00:00+08:00")
+        self.assertEqual([m.security_id for m in cdf_bg.markets], ["SSE.601888"])
+
+        # 8. 北交所历史代码透明路由：华维设计在 2021-12-15 投影为 BSE.833427（非 2025 换号后的 BSE.920427）且直取日线
+        hw_bg = await bg_svc.get_company_background("华维设计", "2021-12-15T16:00:00+08:00")
+        self.assertEqual([m.security_id for m in hw_bg.markets], ["BSE.833427"])
+        self.assertEqual(hw_bg.markets[0].market_segment, "BSE_MAIN")
+        self.assertIsNotNone(hw_bg.markets[0].price_summary)
+
+        # 9. 全量 175 期 scenario_background v2 快照兼容性校验（含惠丰钻石空市场壳与美股 unregistered_companies）
+        bg_repo = LocalScenarioBackgroundRepository(ws)
+        bg_root = ws / "dataset" / "shi_shi_jiu_cai" / "scenario_background"
+        manifests = sorted(bg_root.rglob("manifest.json"))
+        self.assertGreaterEqual(len(manifests), 175)
+
+        class _RealAvatar:
+            def get_avatar_index(self) -> int:
+                return 1
+            def get_avatar_slug(self) -> str:
+                return "shi_shi_jiu_cai"
+
+        real_av = _RealAvatar()
+        empty_market_shells = 0
+        unreg_hits = 0
+        for mp in manifests:
+            bvid = mp.parent.parent.name
+            cid = mp.parent.name
+            man = bg_repo.get_manifest(real_av, bvid, cid)
+            assert man is not None
+            if man.unregistered_companies:
+                unreg_hits += 1
+            for comp_entry in man.companies:
+                cbg = bg_repo.get_company_background(real_av, man, comp_entry.file)
+                if not cbg.markets:
+                    empty_market_shells += 1
+        self.assertGreaterEqual(empty_market_shells, 4)
+        self.assertGreater(unreg_hits, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

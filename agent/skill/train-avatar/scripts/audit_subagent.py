@@ -61,6 +61,7 @@ ROLE_ALLOWED_MCP = ROLE_ALLOWED_TRAINING_MCP
 
 FILE_READ_TOOLS = frozenset({"read_file", "list_dir", "view_file", "view_file_outline"})
 FILE_WRITE_TOOLS = frozenset({"write_file", "edit_file", "write_to_file", "replace_file_content"})
+BENIGN_UI_TOOLS = frozenset({"update_focus", "update_steps"})
 FORBIDDEN_TOOLS = frozenset({"search_web", "grep_search", "find_by_name", "run_command"})
 
 
@@ -267,6 +268,10 @@ def audit_transcript(
                 warnings.append(
                     f"step={step_idx} 无害误调：将授权懒加载 MCP 工具 {name} 直接作为顶层工具调用（已由宿主拦截）"
                 )
+                continue
+
+            # 1d. 放行 Antigravity 原生无害 UI 进度展示工具（不接触任何外部数据或文件）
+            if name in BENIGN_UI_TOOLS:
                 continue
 
             # 2. 拦截一切高危检索、终端命令或采集 MCP

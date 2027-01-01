@@ -19,6 +19,7 @@ from scenario.common.enums import BarPeriod, PriceAdjustmentMode
 from scenario.knowledge.service.scenario_read.dto.scenario_read_service_dto import (
     CompanyInfo,
     CorporateActionInfo,
+    ListingHistoryInfo,
     PriceBarInfo,
 )
 
@@ -36,13 +37,23 @@ class BackgroundCompanyCatalogItem(BaseModel, frozen=True):
     active_markets: list[str]
 
     @classmethod
-    def from_company_info(cls, info: CompanyInfo) -> Self:
-        """从场景只读服务的 `CompanyInfo` 构造精简公司目录项 DTO。"""
+    def from_company_info(
+        cls,
+        info: CompanyInfo,
+        *,
+        active_markets: list[str] | None = None,
+    ) -> Self:
+        """从场景只读服务的 `CompanyInfo` 构造精简公司目录项 DTO（兼容拟上市空市场壳）。"""
+        markets = (
+            list(active_markets)
+            if active_markets is not None
+            else [sec.security_id for sec in info.securities]
+        )
         return cls(
             company_id=info.company_id,
             canonical_name=info.canonical_name,
             aliases=list(info.aliases),
-            active_markets=[sec.security_id for sec in info.securities],
+            active_markets=markets,
         )
 
 
@@ -153,6 +164,14 @@ class CompanyMarketBackgroundInfo(BaseModel, frozen=True):
     code: str
     #: 交易币种。
     currency: str
+    #: 所属市场板块枚举编码（ISO 10383 Segment，如 `SSE_MAIN`、`BSE_MAIN`、`HKEX_MAIN`）。
+    market_segment: str | None = None
+    #: 截至观测日可见的 CRSP 风格挂牌历史切片列表（已自动遮蔽未来终止日与更名）。
+    listing_history: list[ListingHistoryInfo] = Field(default_factory=list)
+    #: 跨板块转板或合并承接的前驱证券标识，无前驱时为空。
+    predecessor_security_id: str | None = None
+    #: 跨板块转板或合并承接的后继证券标识（未来未生效转板已自动置空）。
+    successor_security_id: str | None = None
     #: 实时计算的行情技术摘要（当 `include_price_summary=False` 或无行情时为空）。
     price_summary: LivePriceTechnicalSummary | None = None
     #: 近一年已生效的除权除息事件列表。

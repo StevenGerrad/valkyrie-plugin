@@ -113,7 +113,7 @@ def build_compacted_active_messages(
             copied["content"] = (
                 f"[历史工具输出已折叠] tool={tool_name} args={short_args} "
                 f"orig_chars={len(raw_text)} | 开头摘要：{head_preview}... "
-                f"（完整原文已无损留存于本会话轨迹日志；若后续推演确需细节可重新调用该工具读取）"
+                f"（完整原文已无损留存于轨迹日志；请直接沿用前文已提取的事实推进，严禁反复重读同一页码区间导致死循环）"
             )
             folded_count += 1
         active.append(copied)

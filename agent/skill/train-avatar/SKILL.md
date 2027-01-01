@@ -52,7 +52,7 @@ description: 按冻结数据集（如 dataset_v2 / common_dataset）的 step 顺
      - `v0_1_x` 新增 6 族：`regression_selector_strategy`、`eval_execution_strategy`、`judge_execution_strategy`、`repair_feedback_strategy`、`candidate_evolution_strategy`、`consolidation_strategy` + `consolidation_gate_strategy`。
    - **第二层 · 三通道角色模型档案绑定表（必审）**：列明主代理模型，以及各节点（`A1/B2` 作答、`A2/B3` 裁判、`B1` 蒸馏、`R1` 回补、`S1` 整理）各自选用的模型档案（如 `gemini_helium_medium_host` / `deepseek_chat_judge_t0` / `codex_luna_medium` / `codex_sol_high`）及并发上限。
    - **第三层 · 策略细调参数表**：完整列出本次沿用默认值或显式覆盖的数值细参（分片大小、门禁阈值、复测轮次、整理周期等），均标注`（默认）`或`（本次指定）`。
-   - **规模与背景覆盖预估**：列明本次 `max_step` 覆盖的视频数、总题数、其中已有 `scenario_background` 覆盖的步数区间、预计子代理调用量，并提醒上下文治理顺序（**先独立 `/compact` → 再制定计划 → 最后单纯放行执行**）。
+   - **规模与背景覆盖预估**：列明本次 `max_step` 覆盖的视频数、总题数、其中已有 `data/scenario/`（当前覆盖 `dataset_v2` 前 **100 步 / 175 期** A/H/北交所全部标的，纯 `as_of` 实时时间锁查询）覆盖的步数区间、预计子代理调用量，并提醒上下文治理顺序（**先独立 `/compact` → 再制定计划 → 最后单纯放行执行**）。
 3. **等待放行**：收到用户明确确认指令（如单纯发送“开始执行”，**不要与 `/compact` 合并发送**）后，再调用 `init_experiment` 冻结超参进入阶段 A。
 
 ### 阶段 A：实验初始化与热身步（`WARMUP`）
@@ -63,8 +63,8 @@ description: 按冻结数据集（如 dataset_v2 / common_dataset）的 step 顺
 对每个常规步 `Step t`（`warmup_end_step < t <= max_step`）：
 
 1. **开步双轨同回合发射**：
-   - 调用 `prepare_step` 同时取得轨道 A 的全部 `A1` 令牌（`v0_1_x` 下含 `pass_index` 与 `model_profile`）与轨道 B 的 `B1` 令牌（单路或多候选 `cand_id`）；
-   - **同回合三通道混发**：Antigravity 宿主令牌走 `invoke_subagent`，外部 DeepSeek / Codex 令牌打包进一次 `valkyrie-subagent.start_subagent_batch` 并发跑完。
+   - 调用 `prepare_step` 同时取得轨道 A 的全部 `A1` 令牌（`v0_1_x` 下按题目精确 `published_at` 时间桶硬分片，含 `pass_index`、`model_profile` 与精确东八区 `max_as_of`）与轨道 B 的 `B1` 令牌（单路或多候选 `cand_id`，带 `max_as_of`）；
+   - **同回合三通道混发**：Antigravity 宿主令牌走 `invoke_subagent`，外部 DeepSeek / Codex 令牌打包进一次 `valkyrie-subagent.start_subagent_batch` 并发跑完（向 `mcp_arg_guards["valkyrie-dataset"]` 传入 `{"max_as_of": token.max_as_of}`，Codex 后端会自动透传 `--max-as-of` 实现调用前物理硬拦截）。
 2. **双轨独立推进、2+1 仲裁与单轨短路**：
    - **轨道 A**：`A1` 审计通过并回收后读取派生的 `A2` 令牌（默认经 `valkyrie-subagent` 批量跑 `deepseek_chat_judge_t0` 秒判）；若 `v0_1_x` 启用 `same_tier_adaptive_2_plus_1` 且屏障补签了 `pass=3` 仲裁令牌，继续并发跑完分歧题后再汇合至 `DONE`。
    - **轨道 B**：`B1` 审计通过后拉起 `B2` 回归分片（每道老题自动锁死自身历史 `as_of` 背景）→ `B3` 判分 → 若 `v0_1_x` 触发 `R1` 错题回补，则并发拉起 `R1`（单路或双路 `cand_a ∥ cand_b`）及对应复测验证分片择优。
@@ -75,12 +75,13 @@ description: 按冻结数据集（如 dataset_v2 / common_dataset）的 step 顺
 
 **每一个子代理返回后、接受其结果或派发下游之前**，必须按执行通道完成确定性越界审计：
 
-- **Antigravity 宿主子代理**：运行 `agent/skill/train-avatar/scripts/audit_subagent.py` 审计 `transcript.jsonl`（自动回查 `transcript_full.jsonl`）：
+- **Antigravity 宿主子代理**：运行 `agent/skill/train-avatar/scripts/audit_subagent.py` 审计 `transcript.jsonl`（自动回查 `transcript_full.jsonl`；凡有背景权限的角色必须传入 `--max-as-of`）：
   ```powershell
   .venv\Scripts\python.exe -B agent/skill/train-avatar/scripts/audit_subagent.py `
     --log "<子代理 logAbsoluteUri 本地路径>" `
     --role <A1_FORWARD_ACTOR|A2_FORWARD_JUDGE|B1_TRAINER|B2_REGRESSION_ACTOR|B3_REGRESSION_JUDGE|R1_REPAIRER|S1_CONSOLIDATOR> `
     --parent-id "<当前主代理 conversationId>" `
+    [--max-as-of "<token.max_as_of 东八区精确时间戳，A1/B1/B2/R1 必填>"] `
     [--shard-id "<分片标识>"] `
     [--audit-log-out "<steps/step_XXXX/subagent_audit.jsonl>"] `
     [--allowed-read-dir "<唯一允许读取目录>"] `

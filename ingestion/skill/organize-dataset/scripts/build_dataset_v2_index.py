@@ -71,7 +71,17 @@ def _load_v2_items(
             mat_map[(str(mrec.get("source_key")), str(mrec.get("cid")))] = int(mid)
 
     dataset_root = (root / "dataset").resolve()
-    subs_asc = list(reversed(read_json(base / "submissions.json").get("submissions", [])))
+    raw_subs = list(reversed(read_json(base / "submissions.json").get("submissions", [])))
+    # 显式按 (发布时间升序, 原序列顺序, bvid) 稳定排序，确保生成的 seq 100% 单调非递减
+    subs_asc = sorted(
+        enumerate(raw_subs),
+        key=lambda pair: (
+            datetime.fromisoformat(str(pair[1].get("published_at") or "1970-01-01T00:00:00+00:00")),
+            pair[0],
+            str(pair[1].get("bvid") or ""),
+        ),
+    )
+    subs_asc = [item for _, item in subs_asc]
 
     items: list[dict[str, Any]] = []
     found_bvs: set[str] = set()

@@ -15,6 +15,7 @@ from agent.dataset.entity.background_entity import (
     BackgroundAnnouncementMetaEntity,
     BackgroundCompanyEntryEntity,
     BackgroundDocType,
+    BackgroundListingHistoryEntity,
     BackgroundManifestEntity,
     BackgroundReportMetaEntity,
     CompanyBackgroundEntity,
@@ -162,6 +163,9 @@ class LocalScenarioBackgroundRepository:
                 generated_at=generated_at,
                 companies=companies,
                 allowed_docs=allowed_docs,
+                unregistered_companies=tuple(
+                    str(u) for u in (raw.get("unregistered_companies") or [])
+                ),
             )
         except (KeyError, TypeError, ValueError, OSError) as exc:
             logger.error("加载客观背景总表失败 bvid=%s cid=%s err=%s", bvid, cid, exc)
@@ -260,6 +264,22 @@ class LocalScenarioBackgroundRepository:
                         ),
                     )
 
+                lh_items = tuple(
+                    BackgroundListingHistoryEntity(
+                        security_id=str(lh["security_id"]),
+                        exchange=str(lh["exchange"]),
+                        code=str(lh["code"]),
+                        short_name=str(lh["short_name"]),
+                        segment=str(lh["segment"]) if lh.get("segment") else None,
+                        effective_from=_parse_optional_date(lh.get("effective_from")),
+                        effective_to=_parse_optional_date(lh.get("effective_to")),
+                        change_reason=(
+                            str(lh["change_reason"]) if lh.get("change_reason") else None
+                        ),
+                    )
+                    for lh in (mkt.get("listing_history") or [])
+                )
+
                 markets.append(
                     MarketBackgroundEntity(
                         security_id=str(mkt["security_id"]),
@@ -269,6 +289,20 @@ class LocalScenarioBackgroundRepository:
                         market_data_ref=data_ref,
                         financial_reports=tuple(reports),
                         announcements=tuple(anns),
+                        market_segment=(
+                            str(mkt["market_segment"]) if mkt.get("market_segment") else None
+                        ),
+                        listing_history=lh_items,
+                        predecessor_security_id=(
+                            str(mkt["predecessor_security_id"])
+                            if mkt.get("predecessor_security_id")
+                            else None
+                        ),
+                        successor_security_id=(
+                            str(mkt["successor_security_id"])
+                            if mkt.get("successor_security_id")
+                            else None
+                        ),
                     ),
                 )
 
