@@ -57,3 +57,5 @@ description: 场景模块外部金融与宏观数据源的统一调用规范、A
 | 查阅 Tier 1 正式开放 API 的官方说明网址、认证要求、明文限额与示例 | [官方正式开放 API 清单](references/official-open-apis.md) |
 | 查阅 Tier 2/3 网页内部接口的单厂并发红线、分页/跨度限制与反爬特征 | [网页内部接口与反爬限制账本](references/web-endpoints-and-anti-bot.md) |
 | 查阅历史限流/断连事故记录与后续复测解封恢复情况 | [反爬事故与解封恢复日志](references/incident-and-recovery-log.md) |
+| 查阅已调研但因**商业付费、机构资质或需申请 AccessKey/积分**而暂不启用的接口档案 | [付费与 Key 门槛暂不启用接口](references/unused-and-rejected/paid-and-key-gated-apis.md) |
+| 查阅已实测但因**反爬封禁、口径失真、覆盖残缺或违背客观原则**而弃用/降级的端点档案 | [反爬/失真/弃用端点档案](references/unused-and-rejected/deprecated-or-flawed-endpoints.md) |
