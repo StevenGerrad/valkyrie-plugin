@@ -17,8 +17,9 @@ data/scenario/
         └── markets/
             └── <EXCHANGE>.<CODE>/                # 交易所标准枚举 + 保留前导零的证券代码（如 SSE.600900、HKEX.02202）
                 ├── coverage.json                 # [采集运维元信息] 纯客观已拉日期区间水位线（不含博主名，只读服务不读取）
-                ├── daily_bars.jsonl              # 不复权日线股价（1D）
+                ├── daily_bars.jsonl              # 不复权日线股价（1D，含原始 volume 与 amount）
                 ├── corporate_actions.json        # 对齐 ISO 20022 的标准除权除息事件（纯复权专用）
+                ├── share_capital.json            # 对齐 CRSP StkShareHist / ISO 20022 的股本结构变动表（总股本/流通股本）
                 ├── financial_reports/            # 该上市市场的交易所一手官方定期财报原件
                 │   ├── index.json                # 全局财报发布索引（按 published_at 倒序，便于快速时间锁筛选）
                 │   ├── 2021-08-31/               # 以官方发布日期命名的文件夹（市场得知时间）
@@ -223,6 +224,41 @@ data/scenario/
 | `source` | `str` | 是 | 官方披露平台标识（`cninfo` / `hkexnews` / `sec_edgar`）。 |
 | `source_urls` | `list[str]` | 是 | 一手官方原件 URL 列表（支持记录多个来源/镜像直链，至少 1 条）。 |
 | `local_pdf` | `str \| None` | 否 | 相对当前 `announcements/` 目录的本地原件 PDF 路径（`<YYYY-MM-DD>/<announcement_id>_<category>.pdf`）；仅当该公告本身无原件文件时为 `null`。 |
+
+### 2.6 股本结构变动事件表：`markets/<EXCHANGE>.<CODE>/share_capital.json`
+
+对齐 **CRSP CIZ `StkShareHist`** 与 **ISO 20022 `ShrsOutstndg`** 业界范式，将低频事件驱动的「公司股本演变」与高频时间驱动的「日线撮合流水 `daily_bars.jsonl`」物理分离存储，按 `effective_date` **严格升序去重**：
+
+```json
+{
+  "schema_version": 1,
+  "security_id": "SZSE.000002",
+  "updated_at": "2027-01-01T15:30:00+00:00",
+  "records": [
+    {
+      "effective_date": "2023-03-09",
+      "announced_at": "2023-03-09",
+      "total_shares": "11930709471",
+      "float_shares": "9716935865",
+      "restricted_shares": "7260668",
+      "change_reason": "配售",
+      "source": "eastmoney_datacenter"
+    }
+  ]
+}
+```
+
+| 字段 | 类型 | 必填 | 单位与口径说明 |
+| --- | --- | :---: | --- |
+| `effective_date` | `str` | 是 | 股本变动生效日 `YYYY-MM-DD`（A 股/北交所取 `END_DATE`，港股取 `CHANGE_DATE`）；查询某交易日股本时在内存执行 **As-Of Join** 取 `effective_date <= trade_date` 最新记录。 |
+| `announced_at` | `str \| None` | 否 | 官方公告披露日 `YYYY-MM-DD`（港股自带 `NOTICE_DATE`，A 股数据源未提供时为 `null`）。 |
+| `total_shares` | `str` | 是 | 全公司已发行总股本（强制统一为“股”，十进制字符串）。 |
+| `float_shares` | `str` | 是 | **本上市市场可流通股本**（股）：A 股/北交所取无限售流通 A 股（`LISTED_A_SHARES` / `UNLIMITED_SHARES`）；港股取本港已发行股数（`HK_SHARES`）。 |
+| `restricted_shares` | `str \| None` | 否 | 本市场限售股本（股；港股无此区分时为 `null`）。 |
+| `change_reason` | `str \| None` | 否 | 交易所原始变动原因（如“购回股份”“配售”“限售股份上市流通”“送股”）。 |
+| `source` | `str` | 是 | 数据来源标识（审计溯源用）。 |
+
+> **派生指标禁落盘红线**：`vwap = amount / volume`、`turnover_rate = volume / float_shares × 100%`、`total_market_cap = close × total_shares`、`float_market_cap = close × float_shares` 均由服务层在内存中按 `as_of` 实时计算，严禁落盘进 `daily_bars.jsonl`。
 
 ## 3. 采集运维元信息（业务只读服务层不可见）
 
