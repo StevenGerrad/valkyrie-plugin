@@ -1,53 +1,60 @@
-# 股价日线拉取手册（A 股 / 港股 / 美股）
+# 股价日线拉取手册（A 股 / 北交所 / 港股 / 美股）
 
 ## 1. 目标格式与采集粒度
 
 - **只拉取纯不复权日线（Daily Bar / 1D）**：不拉取分时图与分钟图（价值投资不需要盘中高频，且分钟线免费源历史极短、体积暴涨 240 倍）。周线、月线、年线由日线在本地 100% 精确无损合成。
-- **目标落盘格式**：严格遵守[本地存储格式与领域契约](storage-schema.md#22-不复权日线股价marketsexchangecodedaily_barsjsonl)（`daily_bars.jsonl`，不存涨跌幅与复权价，成交量统一为“股”）。
+- **目标落盘格式**：严格遵守[本地存储格式与领域契约](storage-schema.md#22-不复权日线股价marketsexchangecodedaily_barsjsonl)（`daily_bars.jsonl`，7 字段：`trade_date, open, high, low, close, volume, amount`；不存涨跌幅、换手率、均价与复权价；成交量统一为“股”，成交额统一为交易币种“元/港元”）。
+- **强制外部 API 规范**：所有拉取均须遵守 [scenario-api-standards](../../scenario-api-standards/SKILL.md)（Tier 1 优先 > Tier 3，按厂商物理隔离 `VendorPacer`，**严禁默认调用高危 `push2his.eastmoney.com`**）。
 
-## 2. 免费免 Key 可用接口（均已本机实测跑通）
+---
 
-### 2.1 东方财富不复权日线（A 股 & 港股首选主力）
-- **端点**：`GET https://push2his.eastmoney.com/api/qt/stock/kline/get`
-- **必需请求头**：`User-Agent`（常规浏览器 UA）、`Referer: https://quote.eastmoney.com/`
-- **核心参数**：
-  - `secid`：市场前缀 + 证券代码
-    - 上交所（A 股 `6` 开头）：`1.600900`
-    - 深交所 / 北交所（`0` / `3` / `4` / `8` / `92` 开头）：`0.002739`
-    - 港交所（5 位代码保留前导零）：`116.00700`
-  - `klt=101`（日线）、`fqt=0`（**强制 `0` 表示不复权**）
-  - `beg=20140101`、`end=20261231`
-  - `fields1=f1,f2,f3,f4,f5,f6`
-  - `fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61`
-- **返回解析**：`data.klines` 数组中每条为逗号分隔字符串，按序对应：
-  `[0]日期, [1]开盘, [2]收盘, [3]最高, [4]最低, [5]成交量, [6]成交额, [7]振幅, [8]涨跌幅, [9]涨跌额, [10]换手率`。
-- **实测表现与关键坑点**：
-  - 本机实测单次请求即返回 10 年全量（`600900` `2,651` 条 `141ms`；`00700` `2,702` 条 `52ms`），无 640 条截断限制。
-  - **【必看单位坑】**：东方财富返回 **A 股成交量（索引 `[5]`）的单位是“手（100 股）”**，清洗入库时必须乘以 `100` 转为“股”；**港股成交量本身已是“股”**，不可重复乘 100。
+## 2. 免费免 Key 可用接口选型（780 家公司 / 812 只证券全量实测验证）
 
-### 2.2 腾讯财经不复权日线（A / 港 / 美股备选）
-- **端点**：`GET https://web.ifzq.gtimg.cn/appstock/app/kline/kline`
-- **核心参数**：`param=<代码>,day,<开始日期>,<结束日期>,<条数>`
-  - 代码格式：沪市 `sh600900`、深市 `sz002739`、港股 `hk00700`、美股 `usAAPL.OQ`（或 `.N`）。
-  - 返回路径：`data[代码]["day"]`，每项为 `[日期, 开盘, 收盘, 最高, 最低, 成交量]`。
-- **实测踩坑提示**：
-  1. **必须用 `kline/kline` 路径**；原 `fqkline/get` 若不传复权后缀（如 `qfq`）会返回空 K 线（仅 `keys=['version']`）。
-  2. **单次硬上限约 `640` 条（约 2.5 年交易日）**：传入更大数值会被服务端静默截断，拉取长历史必须按每 2 年切分起止日期循环拉取，并在本地按日期去重合并。
+### 2.1 Baostock（Tier 1 官方正式开放 API — **A 股日线与 `amount` 首选主力**）
+- **安装与调用**：已预装于 `.venv`，调用 `bs.query_history_k_data_plus("sh.600900" / "sz.000002", "date,open,high,low,close,volume,amount,turn", start_date=..., end_date=..., frequency="d", adjustflag="3")`（`adjustflag="3"` 表示纯不复权）。
+- **实测表现（629 只 A 股全历史实测 0 限流）**：
+  - 覆盖 A 股 **1990-12-19 开市至今**全历史，单次请求返回全量，服务端自然耗时约 `4~5s/股`；
+  - `volume` 原生为**股**（含科创板 `688xxx`，无 100 倍单位陷阱），`amount` 原生为**元（精度至分）**；
+  - 推荐配额：`max_concurrency = 1`、`min_interval = 0.25s`（实际吞吐 ~0.2~2 QPS，远低于 20 QPS 安全线）。
+- **边界**：覆盖沪深 A 股（不含港股与北交所）；极少数早期停牌/退市日期缺失时按缺失时间窗自动降级腾讯 `newfqkline/get` 兜底。
 
-### 2.3 Yahoo Finance（仅作除权事件主力与美股备选，**慎用于港股纯不复权日线**）
-- **端点**：`GET https://query1.finance.yahoo.com/v8/finance/chart/{symbol}`
-- **核心参数**：`period1=<开始Unix秒>&period2=<结束Unix秒>&interval=1d&events=div,splits`
-  - 代码格式：港股 `0700.HK`（注意 Yahoo 港股一般为 **4 位**，如 `00700` 去首位零为 `0700.HK`；5 位新股或特殊代码需先校验）、美股 `AAPL`。
-- **实测重要避坑警示（2026-12-29 实测证实）**：
-  - **Yahoo Finance 的 `indicators.quote[0].close` 并非纯不复权原始成交价**——上游已悄悄按**拆股（Splits）和实物分派（如腾讯派京东/美团）**做过前复权折算！实测腾讯控股 `0700.HK` 在 Yahoo 返回 `2014-05-14` 为 `94.77`（真实盘面 `514`）、`2021-06-01` 为 `578.93`（真实盘面 `628`）。
-  - 因此，**A 股与港股纯不复权日线必须坚持「东方财富 `fqt=0` 为主力 + 腾讯财经 `kline/kline` 按 2 年切片为备选」**，Yahoo Finance 仅用于获取港美股 `events=div,splits` 除权事件。
+### 2.2 腾讯财经新版 `newfqkline/get`（Tier 3 — **港股 / 北交所 / 退市股主力与 A 股兜底**）
+- **端点**：`GET https://web.ifzq.gtimg.cn/appstock/app/newfqkline/get?param=<代码>,day,<开始日期>,<结束日期>,2000,`（注意末尾逗号保留空复权参数表示不复权）。
+- **代码格式**：沪市 `sh600900`、深市 `sz002739`、北交所 `bj920077` / `bj831039`、港股 `hk00700`。
+- **返回结构**：`data[代码]["day"]`，每项为 `[0]日期, [1]开盘, [2]收盘, [3]最高, [4]最低, [5]成交量, [6]扩展, [7]盘面换手率(仅验算不落盘), [8]成交额`。
+- **关键坑点与单位换算**：
+  1. **单次支持 `2,000` 条（约 8 年）**：按 7 年切片循环拉取即可（全面优于旧版 `kline/kline` 640 条无 `amount` 截断）。
+  2. **成交额 `[8]` 单位为万元/万港元**：入库必须 `× 10,000` 转为元/港元。
+  3. **【高危单位陷阱 · 科创板 `688xxx`】**：腾讯 K 线接口对主板/创业板（`60/00/30`）返回 `volume` 单位为**手（100 股）**，但对支持 200+1 股申报的**科创板（`688xxx`）直接返回「股」**！严禁对 `688xxx` 盲目 `× 100`（曾在 18 只科创板触发 100 倍放大，后由 VWAP 校验拦截并用 Baostock 修复）。
+  4. **港股创业板转主板（GEM → Main Board）**：如 `01066 威高股份`、`03613 同仁堂国药`，腾讯仅存转主板后新码阶段成交额，转板前早期 `amount` 自然为 `null`。
+- **推荐配额**：`max_concurrency = 1`、`min_interval = 0.60s`。
 
-### 2.4 BaoStock（免费免注册 Python 包，A 股深度回溯备选）
-- 当前虚拟环境未预装，按需安装 `baostock` 后可调用 `query_history_k_data_plus(..., frequency="d", adjustflag="3")`：
-  - 覆盖 A 股 **1990-12-19 开市至今**全量不复权日线；
-  - 原生附带历史每日 `peTTM`、`pbMRQ`、`psTTM`、`pcfNcfTTM` 及独立复权因子表 `query_adjust_factor`，非常适合 A 股深度历史交叉核验。
+### 2.3 新浪财经 `CN_MarketData.getKLineData`（Tier 3 — 北交所 `83/87/88→920` 连续日线兜底）
+- 用于补齐北交所旧码与新码续接日线（原始 `volume` 单位为股，不含 `amount`），详见 [web-endpoints-and-anti-bot.md](../../scenario-api-standards/references/web-endpoints-and-anti-bot.md)。
 
-## 3. 本地动态复权计算标准公式
+### 2.4 Yahoo Finance（**仅作港美股除权事件源，严禁作港股纯不复权日线主力**）
+- **实测避坑警示**：Yahoo Finance `indicators.quote[0].close` 已悄悄按**拆股（Splits）与实物分派**做过前复权折算（如腾讯 `0700.HK` 2014-05-14 返回 `94.77` 而非真实盘面 `514`），因此仅用于获取港美股 `events=div,splits` 除权事件。
+
+### 2.5 东方财富 `push2his.eastmoney.com`（**极高危红榜 · 默认禁用**）
+- 已于 `[INC-20270101-01]` 证实多线程即触发无状态码 TCP 静默断连（`Server disconnected`）。**禁止作为默认主力源**（`fetch_scenario_worker.py` 默认跳过，仅手动传 `--enable-em-bars` 才启用）。
+
+---
+
+## 3. VWAP 物理区间三级校验防火墙（防 10/100/10000 倍单位错配）
+
+任何写入或回填 `volume` / `amount` 的脚本必须内置每日均价物理校验：
+$$\text{VWAP} = \frac{\text{amount}}{\text{volume}}$$
+物理上当日成交均价必然落于 `[low, high]` 之间（常规股容差 `[low × 0.90, high × 1.10]`；港股 `< 0.10 HKD` 仙股因报价最小变动单位较大，容差 `[low × 0.85, high × 1.15]`）：
+
+| 偏离日占比（`vwap_outliers / vwap_checked`） | 判定级别 | 处理动作 |
+| :---: | :---: | --- |
+| **`≤ 2%`** | `ok` | 正常原子写盘 |
+| **`2% ~ 5%`** | `warning` | 允许写盘并在报告记 `vwap_warnings` 抽检（常见于 1990s 早期老股如 `SSE.600651`/`SSE.600602` 或早期新三板 `BSE.833819`） |
+| **`> 5%`** | `quarantined` | **拒绝写盘并隔离**，报告记 `vwap_quarantined`（可 100% 拦住 10/100/10000 倍单位错配，如科创板 `688xxx` 100 倍 `volume` 陷阱） |
+
+---
+
+## 4. 本地动态复权计算标准公式
 
 本地读取时，基于不复权收盘序列 $P_{\text{raw}}(t)$ 与 `ex_date <= as_of` 的已除权事件，实时计算**等比复权**：
 

@@ -19,11 +19,16 @@
    - 运行 `scripts/audit_crsp_renames.py --min-company-id <本批起始ID>` 自动扫描新入库公司的北交所换号股、核验表同码多名称及「变更证券简称」公告，按官方生效日补齐 `companies.json` 的 CRSP `listing_history`。
    - 运行 `scripts/verify_scenario_store.py` 直接通过 `ScenarioReadServiceImpl` 对全库执行日线、定点前复权月线、除权、财报与公告全量读回校验（可自动捕获如 1992 老八股 100 元面值分红单位错配、日线字段类型错误等异常），并核对剔除财报与包含财报的磁盘占用。
 
-## 2. 已实测的 6 类高频边界处理
+## 2. 已实测的 12 类高频边界处理
 
 | 边界场景 | 典型样本 | 标准处理口径 |
 | --- | --- | --- |
-| **东财 `push2his` 行情网关静默断连** | A/H 股普遍出现无状态码 `Server disconnected` | 已记入 [反爬事故与解封恢复日志](../../scenario-api-standards/references/incident-and-recovery-log.md)。`fetch_scenario_worker.py` **默认跳过 `push2his.eastmoney.com`**（仅显式传 `--enable-em-bars` 开启，且连败 3 次即进程级快跳），默认直连稳定源（腾讯/新浪/Yahoo；补全 A 股原始 `amount` 推荐使用 Tier 1 官方协议 `Baostock`）。 |
+| **东财 `push2his` 行情网关静默断连** | A/H 股普遍出现无状态码 `Server disconnected` | 已记入 [反爬事故与解封恢复日志](../../scenario-api-standards/references/incident-and-recovery-log.md)。`fetch_scenario_worker.py` **默认跳过 `push2his.eastmoney.com`**（仅显式传 `--enable-em-bars` 开启，且连败 3 次即进程级快跳）；A 股日线与原始 `amount` 改用 Tier 1 官方协议 `Baostock`，港/北交所改用腾讯 `newfqkline/get`。 |
+| **科创板（`SSE.688xxx`）成交量 100 倍放大陷阱** | 全库 18 只科创板（如 `688032 禾迈股份`、`688256 寒武纪`、`688981 中芯国际`） | 腾讯 K 线对主板/创业板返回「手（100 股）」，但对支持 200+1 股申报的科创板**直接返回「股」**。`fetch_scenario_worker.py` 已修补 `not code.startswith("688")`；`backfill_bars_and_capital.py` 通过 VWAP 物理校验自动拦截并隔离，必要时以 Baostock 真值（股、元）覆盖修复。 |
+| **VWAP 物理区间三级校验与长尾异常** | 告警：`SSE.600651`、`SSE.600602`、`BSE.833819`；隔离：`HKEX.00922`、`HKEX.02314` | 每日用 `amount / volume` 对照 `[low, high]`（常规 `0.90~1.10`，港股 `<0.10 HKD` 仙股 `0.85~1.15`）：`≤2%` 放行，`2%~5%` 告警放行（1990s 老股或早期新三板舍入），`>5%` **拒绝写盘并隔离**，严防 10/100/10000 倍单位错配污染底库。 |
+| **港股创业板转主板（GEM → Main Board）`amount` 截断与续传防空刷** | `01066 威高股份`、`03613 同仁堂国药`、`01666 同仁堂科技` | 腾讯 `newfqkline` 仅保留转主板后新代码下的成交额，转板前早期 `amount` 自然为 `null`（覆盖率 ~63%~72% 属客观数据源边界）。断点续传跳过条件须判定「`null == 0` **或**已回填比例 `≥ 50%`」，防止重跑分片时反复空刷。 |
+| **退市/私有化港股股本变动表返回空集** | `01839 中集车辆`、`01383 太阳城集团`、`03333 中国恒大` | 东财 `RPT_HKF10_INFO_EQUITY` 对个别已退市/私有化港股返回 0 条（退市 A 股如 `002770 科迪乳业` 正常有记录）。合法落盘 `{"schema_version": 1, ..., "records": []}` 并在报告归类为 `empty_capital`，不视为网络失败、不触发熔断。 |
+| **1990–1992 年老股票「100 元面值」历史分红单位差异** | 1992 年老八股等早期沪深标的 | 极早期部分接口按 100 元面值记录派息而非现行 1 元面值，易导致复权因子异常跳变；拉取与验收阶段须由 `verify_scenario_store.py` 读回校验自动检出并按 1 元面值归一化。 |
 | **已退市 A/港股解析官方 ID** | `天成控股(600112)`、`中国恒大(03333)`、`中航机电(002013)`、`ST金刚(300064)`、`同济堂(600090)`、`阳光城(000671)` | 巨潮在市股票表缺失退市股时，`register_companies.py` 自动回退 `topSearch/detailOfQuery` 与历史规则 `gssh0/gssz0 + code` 验真；港交所披露易 `prefix.do` 在市 `type=A` 未命中时自动回退已退市 `type=I`；日线自然截至退市日。 |
 | **北交所统一换号与日线自动续接** | `华维设计(833427→920427)`、`国义招标(831039→920039)`、`吉林碳谷(836077→920077)`、`梓橦宫(832566→920566)` | 腾讯 `bj83xxxx` 易返空，`fetch_scenario_worker.py` 对 `BSE` 自动启用**新浪财经 `CN_MarketData.getKLineData`**；若 `83/87/88` 旧码日线停在 `2025-10-08` 前，自动探测并合并 `bj920` + 后三位新码日线（严格保留 `volume` 十进制字符串），并在 `companies.json` 以 CRSP `listing_history` 显式标注 `exchange_code_migration` 与生效日。 |
 | **核验表非规范市场名与 B 股过滤** | `上海证券交易所`/`北京证券交易所`/`A股`/`SH`/`SZ`/`SZSE`；`京东方A` 附带 `SZSE.200725`（B 股） | `register_companies.py` 兼容全称、`SH`/`SZ`/`SSE`/`SZSE`/`HK` 缩写与 `"A股"`（按代码前缀自动归位至 `SSE`/`SZSE`/`BSE`），自动写入 ISO 10383 `market_segment`，并跳过深市 `200xxx` 与沪市 `900xxx` B 股以及全国股转系统（新三板）。 |

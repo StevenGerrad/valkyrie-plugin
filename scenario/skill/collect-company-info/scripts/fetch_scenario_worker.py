@@ -386,7 +386,8 @@ def fetch_daily_bars_tencent(cli: httpx.Client, exchange: str, code: str) -> lis
                 continue
             trade_date = str(row[0])[:10]
             raw_vol = Decimal(str(row[5]))
-            shares_vol = raw_vol * Decimal(100) if is_a_share else raw_vol
+            # 腾讯对科创板(688xxx)直接返回“股”，主板/创业板返回“手(100股)”
+            shares_vol = raw_vol * Decimal(100) if (is_a_share and not code.startswith("688")) else raw_vol
             bars_by_date[trade_date] = {
                 "trade_date": trade_date,
                 "open": _dec_str(row[1]),
@@ -499,7 +500,8 @@ def fetch_daily_bars(cli: httpx.Client, exchange: str, code: str) -> tuple[list[
                     parts = row.split(",")
                     trade_date = parts[0]
                     raw_vol = Decimal(parts[5])
-                    shares_vol = raw_vol * Decimal(100) if is_a_share else raw_vol
+                    # 防止科创板(688xxx)成交量单位误乘 100
+                    shares_vol = raw_vol * Decimal(100) if (is_a_share and not code.startswith("688")) else raw_vol
                     amount_val = _dec_str(parts[6]) if parts[6] not in ("", "-", None) else None
                     bars_by_date[trade_date] = {
                         "trade_date": trade_date,
