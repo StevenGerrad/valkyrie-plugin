@@ -13,8 +13,8 @@
 | 确认平台标记含义、转换正文或补回遗漏的格式 | [媒体渲染](render-media/SKILL.md) | 对照来源验证各标记的范围，保留正文和资源引用。 |
 | 根据 BV 号或链接查询投稿信息、采集原始字幕或转写音频 | [采集 Bilibili 信息](../ingestion/skill/collect-bilibili-info/SKILL.md) | 只查投稿信息时，返回来源信息即可。采集字幕时，登记并读回原稿，返回 `avatar_id`、`material_id` 和原稿路径。 |
 | 加工 Bilibili 字幕、按原稿区间重整或按反馈局部修订加工稿 | [加工材料](../ingestion/skill/process-material/SKILL.md) | 按任务选择对应子流程，正式采用后通过 `get_processed_material` 读回核对。 |
-| 按公司等场景整理已加工的字幕或迁移旧场景稿 | [场景稿整理](../ingestion/skill/organize-dataset/references/scenario.md) | 逐块按视频起止时间读回，正文与覆盖的加工段逐字一致，公司归属完成定点验收。 |
-| 从用户指定的带时间场景稿制作判断题与评分点（推荐 v2，直写 `dataset/`） | [判断数据集制作 v2](../ingestion/skill/organize-dataset/references/dataset_v2.md)（历史归档：[v1](../ingestion/skill/organize-dataset/references/dataset_v1.md)） | 直写发布至 `dataset/<slug>/dataset_v2/<BV>/<CID>/` 并正式读回，逐题核对实战问诊题面、作者判断、评分点与场景稿区间。 |
+| 按公司等场景整理已加工的字幕或迁移旧场景稿 | [场景稿整理](../agent/dataset/skill/organize-dataset/references/scenario.md) | 逐块按视频起止时间读回，正文与覆盖的加工段逐字一致，公司归属完成定点验收。 |
+| 从用户指定的带时间场景稿制作判断题与评分点（推荐 v2，直写 `dataset/`） | [判断数据集制作 v2](../agent/dataset/skill/organize-dataset/references/dataset_v2.md)（历史归档：[v1](../agent/dataset/skill/organize-dataset/references/dataset_v1.md)） | 直写发布至 `dataset/<slug>/dataset_v2/<BV>/<CID>/` 并正式读回，逐题核对实战问诊题面、作者判断、评分点与场景稿区间。 |
 | 按冻结数据集的 step 顺序编排数字人双轨并发训练、盲测、越界监控与熔断停批 | [数字人滚动训练与隔离编排](../agent/skill/train-avatar/SKILL.md) | 主代理零业务上下文调度子代理、逐个完成 `audit_subagent.py` 越界审计，持久化推进至 `COMPLETED` 或确定性熔断终态。 |
 | 在单步训练沙箱内从当步资料构建或增量迭代数字人本体 Skill 包 | 按三段式实验版本存放在 `../agent/training/skill`（当前最新：[v0.1.0](../agent/training/skill/v0/v0_1/v0_1_0/distill-avatar/SKILL.md) · 历史基线：[v0.0.5](../agent/training/skill/v0/v0_0/v0_0_5/distill-avatar/SKILL.md)） | 在 `steps/step_XXXX/workspace/` 内完成去实体化抽象提炼或增量更新，并提交候选版本封存。 |
 | 对已完成或熔断的训练实验做全链路复盘分析，或结合业界调研规划下一代版本迭代 | [实验复盘与迭代规划](../agent/skill/review-experiment/SKILL.md) | 先运行确定性统计脚本取得全量底表并附端到端真实 Case 归档至 `agent/training/docs/v<X>_<Y>_x/experiment/`；迭代规划须完成业界调研与版本定级并归档至 `agent/training/docs/v<X>_<Y>_x/release/` 等待用户审批。 |

@@ -32,12 +32,14 @@ dataset/<slug>/scenario_background/
 
 ## 2. 执行命令与前置条件
 
-- **前置条件**：目标视频涉及的全部 A/H 股公司已通过 `scenario/skill/collect-scenario-info/` 拉取并验收落盘至 `data/scenario/`。
+- **前置条件**：
+  - 公司层：目标视频涉及的全部 A 股/北交所/港股公司已通过 [collect-company-info](../../../../../scenario/skill/collect-company-info/SKILL.md) 拉取并验收落盘至 `data/scenario/companies/`；
+  - 市场与宏观层（Phase 1C 演进预留）：后续接入 [collect-market-macro-info](../../../../../scenario/skill/collect-market-macro-info/SKILL.md) 落盘大盘指数、资金面与利率汇率后，`manifest.json` 将按 `as_of` 横向挂载当日客观市场环境锚点（继续保持 0 语义加工、纯脚本生成）。
 - **执行命令**（支持按 `--max-step` 或 `--max-seq` 指定范围）：
 
 ```powershell
 F:/research/project/valkyrie-plugin/.venv/Scripts/python.exe `
-  ingestion/skill/organize-dataset/scripts/generate_scenario_background.py `
+  agent/dataset/skill/organize-dataset/scripts/generate_scenario_background.py `
   --slug shi_shi_jiu_cai `
   --dataset-id dataset_v2 `
   --max-step 20

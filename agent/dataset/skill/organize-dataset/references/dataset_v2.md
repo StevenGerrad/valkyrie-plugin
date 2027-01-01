@@ -1,8 +1,8 @@
 # 从场景稿制作判断数据集 v2（`dataset_v2` · 当前推荐）
 
-本流程独立于已弃用的 [dataset_v1](dataset_v1.md)，严格贯彻[数字人判断评测数据集设计规范](../../../../docs/spec/数字人判断评测数据集设计规范.md)确立的顶层准则，兼顾**持续对齐真实博主认知演进**与**辅助未来真实投资者实战决策（且每项判断均可精确回溯至博主客观原话与视频时间戳）**两大根本目标。
+本流程独立于已弃用的 [dataset_v1](dataset_v1.md)，严格贯彻[数字人判断评测数据集设计规范](../../../../../docs/spec/数字人判断评测数据集设计规范.md)确立的顶层准则，兼顾**持续对齐真实博主认知演进**与**辅助未来真实投资者实战决策（且每项判断均可精确回溯至博主客观原话与视频时间戳）**两大根本目标。
 
-**核心存储解耦**：v2 仍以 `data/<slug>/bilibili/video_subtitle/materials/<BV>/<CID>/chunk_by_scenario.json` 为上游输入（复用已按公司/话题切分的四字段场景稿），但**不再向 `data/` 写入 `dataset.json`**，而是直接落盘至数据集模块目录 **`dataset/<slug>/dataset_v2/<BV>/<CID>/`**，并由索引脚本装配全局冻结索引 **`dataset/<slug>/dataset_v2.json`**（结构与 `common_dataset` 100% 同构，零代码改动直通 `agent/dataset`）。
+**核心存储解耦**：v2 仍以 `data/<slug>/bilibili/video_subtitle/materials/<BV>/<CID>/chunk_by_scenario.json` 为上游输入（复用已按公司/话题切分的四字段场景稿），但**不再向 `data/` 写入 `dataset.json`**，而是直接落盘至数据集模块目录 **`dataset/<slug>/dataset_v2/<BV>/<CID>/`**，并由索引脚本装配全局冻结索引 **`dataset/<slug>/dataset_v2.json`**（结构与 `common_dataset` 100% 同构，零代码改动直通 `agent/`）。
 
 ---
 
@@ -35,8 +35,8 @@
 
 ## 读取用户指定的场景稿
 
-1. 按用户指定的范围处理。用 `data/avatar.json` 与对应渠道的 `material.json` 定位博主和资料。用户给投稿序号时，先用 `video_subtitle/submissions.json` 映射到 BV 与分 P；遇到 `processing.status == "skipped"` 的分 P（见[本地资料规范与管理](../../../../skill/manage-local-data/SKILL.md)）直接跳过并按 `reason` 汇报，不视为缺失异常。每份分 P 独立制作，输入 `data/<slug>/bilibili/video_subtitle/materials/<BV>/<CID>/chunk_by_scenario.json`。
-2. 检查场景稿每块都有 `key`、`start_time`、`end_time`、`text`，并以当前正式加工稿运行 `PY -B ingestion/skill/organize-dataset/scripts/scenario_chunks.py PROCESSED SCENARIO`。`PY` 为项目解释器，命令从工作区根目录运行。若选中的是两字段旧稿、文件缺失或校验失败，报告该份及原因，继续处理范围内其余合格的分 P。
+1. 按用户指定的范围处理。用 `data/avatar.json` 与对应渠道的 `material.json` 定位博主和资料。用户给投稿序号时，先用 `video_subtitle/submissions.json` 映射到 BV 与分 P；遇到 `processing.status == "skipped"` 的分 P（见[本地资料规范与管理](../../../../../skill/manage-local-data/SKILL.md)）直接跳过并按 `reason` 汇报，不视为缺失异常。每份分 P 独立制作，输入 `data/<slug>/bilibili/video_subtitle/materials/<BV>/<CID>/chunk_by_scenario.json`。
+2. 检查场景稿每块都有 `key`、`start_time`、`end_time`、`text`，并以当前正式加工稿运行 `PY -B agent/dataset/skill/organize-dataset/scripts/scenario_chunks.py PROCESSED SCENARIO`。`PY` 为项目解释器，命令从工作区根目录运行。若选中的是两字段旧稿、文件缺失或校验失败，报告该份及原因，继续处理范围内其余合格的分 P。
 3. 批量建批或试点盘点时，通过 `PY -B skill/manage-local-data/scripts/inventory.py --stage dataset_v2 --dataset-id dataset_v2` 盘点 `dataset/<slug>/dataset_v2/` 覆盖率或配合 `--export-manifest ... --batch-id ...` 冻结派工清单；主代理派工时直接传入 `published_at`、`scenario_sha256`、`sc_path`、`cand_path` 与目标 `dataset_id`（默认 `dataset_v2`）。
 
 ## 提取和出题
@@ -50,7 +50,7 @@
 
 v2 **不向 `data/` 目录写入任何数据集文件**；每期校验发布后，直接落盘至 `dataset/<slug>/<dataset_id>/<BV>/<CID>/`（默认 `<dataset_id>` 为 `dataset_v2`），目录内保存两份文件：
 - `chunk_by_scenario.json`：从 `data/` 对应分 P 原子冻结拷贝的同版本四字段场景稿；
-- `dataset.json`：UTF-8 编码的单期 v2 判断题，与 `agent/dataset` Schema v1 100% 兼容。
+- `dataset.json`：UTF-8 编码的单期 v2 判断题，与 `agent/` Schema v1 100% 兼容。
 
 顶层与样本字段定义如下：
 
@@ -73,19 +73,19 @@ v2 **不向 `data/` 目录写入任何数据集文件**；每期校验发布后�
 ## 校验、直写发布与全局索引装配
 
 1. **生成候选稿**：将候选稿写入 `.tmp/<批次ID>/<BV>-<CID>/dataset.json`，优先用 `read_file` 大块读取场景稿；若校验仅提示个别原话标点不匹配，直接用 `edit_file` 局部修改。
-2. **本地校验**：运行 `PY -B ingestion/skill/organize-dataset/scripts/validate_dataset_v2.py SCENARIO CANDIDATE`。脚本校验 Schema、哈希、原文与毫秒区间匹配、跨话题多问拼盘（`>2` 问号）、相对时间缺年份锚点、同题人称混用、私账盲猜与开户权限花絮、题干立场剧透、空洞复述结论、极端字面喂饭及长场景稿空卷守卫。
+2. **本地校验**：运行 `PY -B agent/dataset/skill/organize-dataset/scripts/validate_dataset_v2.py SCENARIO CANDIDATE`。脚本校验 Schema、哈希、原文与毫秒区间匹配、跨话题多问拼盘（`>2` 问号）、相对时间缺年份锚点、同题人称混用、私账盲猜与开户权限花絮、题干立场剧透、空洞复述结论、极端字面喂饭及长场景稿空卷守卫。
 3. **直写发布至 `dataset/<slug>/dataset_v2/`**：主代理验收通过后执行：
    ```powershell
-   PY -B ingestion/skill/organize-dataset/scripts/validate_dataset_v2.py SCENARIO CANDIDATE --publish --dataset-id dataset_v2
+   PY -B agent/dataset/skill/organize-dataset/scripts/validate_dataset_v2.py SCENARIO CANDIDATE --publish --dataset-id dataset_v2
    ```
    脚本自动解析 `<slug>/<BV>/<CID>`，在写锁内复核 `data/` 下 `processed.json` 与 `chunk_by_scenario.json` 一致后，将 `chunk_by_scenario.json` 与 `dataset.json` 原子写入 `dataset/<slug>/dataset_v2/<BV>/<CID>/` 并从目标路径读回二次校验（替换既有 v2 文件须传 `--replace-sha256 OLD_SHA256`），全程零写入 `data/`。
 4. **装配全局索引 `dataset/<slug>/dataset_v2.json`**：
    - **试点/增量装配**（仅纳入 `dataset_v2/` 下当前已完成生成的分 P）：
      ```powershell
-     PY -B ingestion/skill/organize-dataset/scripts/build_dataset_v2_index.py --avatar-id 1 --series-id custom-training --dataset-id dataset_v2 --allow-partial --force
+     PY -B agent/dataset/skill/organize-dataset/scripts/build_dataset_v2_index.py --avatar-id 1 --series-id custom-training --dataset-id dataset_v2 --allow-partial --force
      ```
    - **全量冻结装配**（校验系列内全部有效分 P 100% 齐备且哈希一致，并输出极性与步分布审计摘要）：
      ```powershell
-     PY -B ingestion/skill/organize-dataset/scripts/build_dataset_v2_index.py --avatar-id 1 --series-id custom-training --dataset-id dataset_v2 --title "判断评测数据集 v2"
+     PY -B agent/dataset/skill/organize-dataset/scripts/build_dataset_v2_index.py --avatar-id 1 --series-id custom-training --dataset-id dataset_v2 --title "判断评测数据集 v2"
      ```
-5. **中断恢复与批次留痕**：中断后对已落盘的 `dataset/<slug>/dataset_v2/<BV>/<CID>/dataset.json` 复用校验通过的分 P，其余按 [批次状态协议](../../../../skill/vibe-coding-execution/references/batches.md) 续做并交付正式读回结果。
+5. **中断恢复与批次留痕**：中断后对已落盘的 `dataset/<slug>/dataset_v2/<BV>/<CID>/dataset.json` 复用校验通过的分 P，其余按 [批次状态协议](../../../../../skill/vibe-coding-execution/references/batches.md) 续做并交付正式读回结果。

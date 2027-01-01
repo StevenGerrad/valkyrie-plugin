@@ -35,7 +35,7 @@ data/
 - **只读与写入边界**：只读查询已有正式资料时，使用 `valkyrie-mcp --avatar-id <ID>` 的 `list_materials`、`list_series_materials`、`get_material`；任何修改正式资料、索引或目录快照的写操作均须持工作区写锁并原子落盘后读回核验。
 - **冻结数据集与场景背景目录 (`dataset/`)**：与 `data/` 同级独立存放，按博主 `<slug>` 组织：
   - 冻结数据集：`dataset/<slug>/<dataset_id>.json` + `dataset/<slug>/<dataset_id>/<BV>/<CID>/{chunk_by_scenario.json, dataset.json}`（如 `common_dataset`、`dataset_v2`），一经导出即为不可变冻结副本；
-  - 配套客观场景背景索引（与具体数据集版本平级解耦）：`dataset/<slug>/scenario_background/{index.json, <BV>/<CID>/manifest.json, <BV>/<CID>/companies/<dir_name>.json}`，严格以 `(bvid, cid)` 为主键（无 `seq`），PDF 零拷贝仅通过 `doc_id` 与 `manifest.json` 服务端白名单指向 `data/scenario/`，详见 [场景背景索引规范](../../ingestion/skill/organize-dataset/references/scenario_background.md)；`data/scenario/` 底层契约详见 [场景存储格式契约](../../scenario/skill/collect-scenario-info/references/storage-schema.md)。
+  - 配套客观场景背景索引（与具体数据集版本平级解耦）：`dataset/<slug>/scenario_background/{index.json, <BV>/<CID>/manifest.json, <BV>/<CID>/companies/<dir_name>.json}`，严格以 `(bvid, cid)` 为主键（无 `seq`），PDF 零拷贝仅通过 `doc_id` 与 `manifest.json` 服务端白名单指向 `data/scenario/`，详见 [场景背景索引规范](../../agent/dataset/skill/organize-dataset/references/scenario_background.md)；`data/scenario/` 底层契约详见 [公司存储格式契约](../../scenario/skill/collect-company-info/references/storage-schema.md) 与 [市场宏观存储格式契约](../../scenario/skill/collect-market-macro-info/references/storage-schema.md)。
 
 ## 按内容形态查阅数据规范
 

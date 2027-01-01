@@ -32,5 +32,5 @@
 - 加工阶段计时由[常规加工](../../../ingestion/skill/process-material/references/processing.md#逐期计时和-token)和[区间重整](../../../ingestion/skill/process-material/references/realign-to-raw-cues.md#正式替换和读回)分别定义。
 - 阶段汇总给出样本数、中位数、P90 和首项开始至末项结束的时间。阶段可以重叠，整批耗时按实际起止时刻计算。用最后一份新原稿就绪时尚未最终核对的数量及后续耗时识别交付瓶颈。实际并发按不同执行者的重叠工作区间统计。
 - 用量优先宿主 usage（如 Antigravity 直接汇总 `transcript.jsonl` 中对应步骤的 `input_tokens`、`cache_read_tokens`、`output_tokens`），否则按一次派工或返工的起止快照取差，随 `staged` 或该次失败、重试事件记 `usage.scope: "attempt"`。同一尝试只记一处，重试可累加已明确归属的尝试。缓存输入是否已含在输入中因宿主而异，以对应宿主子流程口径为准。只有批次数据时保留批级值，逐期填“未取得”。
-- 场景稿沿用上述用量归属和批次耗时口径，逐份计时及记录路径见[场景稿整理](../../../ingestion/skill/organize-dataset/references/scenario.md#逐份耗时和-token)。
+- 场景稿沿用上述用量归属和批次耗时口径，逐份计时及记录路径见[场景稿整理](../../../agent/dataset/skill/organize-dataset/references/scenario.md#逐份耗时和-token)。
 

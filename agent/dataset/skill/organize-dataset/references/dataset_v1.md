@@ -4,8 +4,8 @@
 
 ## 读取用户指定的场景稿
 
-1. 按用户指定的范围处理。用 `data/avatar.json` 与对应渠道的 `material.json` 定位博主和资料。用户给投稿序号时，先用 `video_subtitle/submissions.json` 映射到 BV 与分 P；遇到 `processing.status == "skipped"` 的分 P（见[本地资料规范与管理](../../../../skill/manage-local-data/SKILL.md)）直接跳过并按 `reason` 汇报，不视为缺失异常。每份分 P 独立制作，输入对应目录当前的 `chunk_by_scenario.json`。
-2. 检查场景稿每块都有 `key`、`start_time`、`end_time`、`text`，并以当前正式加工稿运行 `PY -B ingestion/skill/organize-dataset/scripts/scenario_chunks.py PROCESSED SCENARIO`。`PY` 为项目解释器，命令从工作区根目录运行。若选中的是两字段旧稿、文件缺失或校验失败，报告该份及原因，继续处理范围内其余合格的分 P。用户另有迁移要求时，按[场景稿迁移流程](scenario.md#迁移旧稿和同步修订)办理。
+1. 按用户指定的范围处理。用 `data/avatar.json` 与对应渠道的 `material.json` 定位博主和资料。用户给投稿序号时，先用 `video_subtitle/submissions.json` 映射到 BV 与分 P；遇到 `processing.status == "skipped"` 的分 P（见[本地资料规范与管理](../../../../../skill/manage-local-data/SKILL.md)）直接跳过并按 `reason` 汇报，不视为缺失异常。每份分 P 独立制作，输入对应目录当前的 `chunk_by_scenario.json`。
+2. 检查场景稿每块都有 `key`、`start_time`、`end_time`、`text`，并以当前正式加工稿运行 `PY -B agent/dataset/skill/organize-dataset/scripts/scenario_chunks.py PROCESSED SCENARIO`。`PY` 为项目解释器，命令从工作区根目录运行。若选中的是两字段旧稿、文件缺失或校验失败，报告该份及原因，继续处理范围内其余合格的分 P。用户另有迁移要求时，按[场景稿迁移流程](scenario.md#迁移旧稿和同步修订)办理。
 3. 批量建批时直接通过 `PY -B skill/manage-local-data/scripts/inventory.py --export-manifest ... --stage dataset` 冻结清单；主代理派工时直接传入 `published_at`（视频发布日期）、`scenario_sha256`（来源场景稿完整字节的小写 SHA-256）、`sc_path` 与 `cand_path`，避免子代理重复计算哈希或缺失时间锚点。场景稿有修订时，读取修订后的正式稿，复核受影响的题目。
 
 ## 提取和出题
@@ -38,8 +38,8 @@
 ## 校验和保存
 
 1. 子代理读取长场景稿优先使用 `read_file` 大块读取，减少碎片化多轮翻阅；可将候选稿直接用 `write_file` 落盘，或用脚本按起止短锚点从场景块 `text` 切片提取 `original_text`。若校验仅提示个别原话标点不匹配，直接用 `edit_file` 局部修改，禁止为几处标点重写整份生成脚本。
-2. 将候选稿写到 `.tmp/<批次ID>/<BV>-<CID>/`，运行 `PY -B ingestion/skill/organize-dataset/scripts/validate_dataset.py SCENARIO CANDIDATE`。脚本逐题验证格式、重复题面、多问拼盘、猜标的回忆题、相对时间缺日期锚点、场景稿摘要、端点和原文摘录（如确属通用语境可传 `--allow-relative-time`）。
-3. 批量执行时，主代理验收以 `PY -B ingestion/skill/organize-dataset/scripts/validate_dataset.py SCENARIO CANDIDATE --publish` 退出码为准，无需逐份人工通读候选稿，避免主代理成为并发卡点。脚本在工作区写锁内重新核对来源，原子写入来源目录的 `dataset.json` 并读回验证。正式文件已是同一份内容时直接复用。替换既有数据集时先读回其内容和摘要，保留旧稿供复核，再给发布命令传入 `--replace-sha256 OLD_SHA256`。若来源或待替换文件已变更，读取新版并复核后续写。
-4. 中断后先对当前 `SCENARIO` 和正式 `dataset.json` 运行校验。通过且与已审核候选一致时复用，其他情况从当前稿件继续对应步骤。批次按[现有协议](../../../../skill/vibe-coding-execution/references/batches.md)记录逐份范围、版本摘要、候选与正式路径、样本数、跳过原因、耗时和可取得的用量。交付以正式读回结果为准。
+2. 将候选稿写到 `.tmp/<批次ID>/<BV>-<CID>/`，运行 `PY -B agent/dataset/skill/organize-dataset/scripts/validate_dataset.py SCENARIO CANDIDATE`。脚本逐题验证格式、重复题面、多问拼盘、猜标的回忆题、相对时间缺日期锚点、场景稿摘要、端点和原文摘录（如确属通用语境可传 `--allow-relative-time`）。
+3. 批量执行时，主代理验收以 `PY -B agent/dataset/skill/organize-dataset/scripts/validate_dataset.py SCENARIO CANDIDATE --publish` 退出码为准，无需逐份人工通读候选稿，避免主代理成为并发卡点。脚本在工作区写锁内重新核对来源，原子写入来源目录的 `dataset.json` 并读回验证。正式文件已是同一份内容时直接复用。替换既有数据集时先读回其内容和摘要，保留旧稿供复核，再给发布命令传入 `--replace-sha256 OLD_SHA256`。若来源或待替换文件已变更，读取新版并复核后续写。
+4. 中断后先对当前 `SCENARIO` 和正式 `dataset.json` 运行校验。通过且与已审核候选一致时复用，其他情况从当前稿件继续对应步骤。批次按[现有协议](../../../../../skill/vibe-coding-execution/references/batches.md)记录逐份范围、版本摘要、候选与正式路径、样本数、跳过原因、耗时和可取得的用量。交付以正式读回结果为准。
 
 用于评测时，作答会话只读取 `question`，逐题判分时再读取 `judgment`、`scoring_points` 和相应证据。用于训练时，按本轮已开放的材料范围读取对应的判断和理由。

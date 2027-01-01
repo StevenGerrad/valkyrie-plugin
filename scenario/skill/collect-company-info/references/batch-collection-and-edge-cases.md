@@ -1,6 +1,6 @@
 # 批量并发采集治理与实测边界处理手册
 
-本手册沉淀自 601 家公司 / 628 个上市市场（A 股 + 港股 + 北交所）的批量落盘实战，用于指导后续扩库时安全高效地使用 `scripts/` 下的可复用工具。
+本手册沉淀自 **780 家公司 / 812 只上市证券（覆盖 SSE/SZSE/BSE/HKEX 4 大交易所）** 的批量落盘实战，用于指导后续扩库时安全高效地使用 `scripts/` 下的可复用工具。所有外部接口调用并发与防封细节以 [场景外部 API 使用规范](../../scenario-api-standards/SKILL.md) 为准。
 
 ## 1. 标准需求驱动四步批量扩库流程
 
@@ -23,7 +23,7 @@
 
 | 边界场景 | 典型样本 | 标准处理口径 |
 | --- | --- | --- |
-| **东财日线接口高频断连** | A/H 股普遍出现 `Server disconnected` | `fetch_scenario_worker.py` 对东财仅做 **1 次快速探测（`retries=1`）**，且同一分片进程内连续失败达 **3 次**即自动触发**进程级快跳（`_EM_BARS_DISABLED`）**，剩余标的直连腾讯 `kline/kline`（A 股，自动手→股）、新浪（北交所）或 Yahoo Finance（港股）。 |
+| **东财 `push2his` 行情网关静默断连** | A/H 股普遍出现无状态码 `Server disconnected` | 已记入 [反爬事故与解封恢复日志](../../scenario-api-standards/references/incident-and-recovery-log.md)。`fetch_scenario_worker.py` **默认跳过 `push2his.eastmoney.com`**（仅显式传 `--enable-em-bars` 开启，且连败 3 次即进程级快跳），默认直连稳定源（腾讯/新浪/Yahoo；补全 A 股原始 `amount` 推荐使用 Tier 1 官方协议 `Baostock`）。 |
 | **已退市 A/港股解析官方 ID** | `天成控股(600112)`、`中国恒大(03333)`、`中航机电(002013)`、`ST金刚(300064)`、`同济堂(600090)`、`阳光城(000671)` | 巨潮在市股票表缺失退市股时，`register_companies.py` 自动回退 `topSearch/detailOfQuery` 与历史规则 `gssh0/gssz0 + code` 验真；港交所披露易 `prefix.do` 在市 `type=A` 未命中时自动回退已退市 `type=I`；日线自然截至退市日。 |
 | **北交所统一换号与日线自动续接** | `华维设计(833427→920427)`、`国义招标(831039→920039)`、`吉林碳谷(836077→920077)`、`梓橦宫(832566→920566)` | 腾讯 `bj83xxxx` 易返空，`fetch_scenario_worker.py` 对 `BSE` 自动启用**新浪财经 `CN_MarketData.getKLineData`**；若 `83/87/88` 旧码日线停在 `2025-10-08` 前，自动探测并合并 `bj920` + 后三位新码日线（严格保留 `volume` 十进制字符串），并在 `companies.json` 以 CRSP `listing_history` 显式标注 `exchange_code_migration` 与生效日。 |
 | **核验表非规范市场名与 B 股过滤** | `上海证券交易所`/`北京证券交易所`/`A股`/`SH`/`SZ`/`SZSE`；`京东方A` 附带 `SZSE.200725`（B 股） | `register_companies.py` 兼容全称、`SH`/`SZ`/`SSE`/`SZSE`/`HK` 缩写与 `"A股"`（按代码前缀自动归位至 `SSE`/`SZSE`/`BSE`），自动写入 ISO 10383 `market_segment`，并跳过深市 `200xxx` 与沪市 `900xxx` B 股以及全国股转系统（新三板）。 |

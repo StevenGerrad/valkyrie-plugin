@@ -31,6 +31,7 @@ core / ingestion / scenario  ←  agent.common  ←  agent.dataset  ←  agent.t
 
 | 任务目标 | 入口 |
 | --- | --- |
+| 整理视频场景稿、制作 `dataset_v2` 判断数据集与生成 `scenario_background` 伴生背景索引 | [数据集整理](dataset/skill/organize-dataset/SKILL.md) |
 | 驱动数字人多版本滚动训练、三通道并发盲测与越界监控 | [数字人滚动训练与隔离编排](skill/train-avatar/SKILL.md) |
 | 对已完成或熔断的实验执行脚本量化复盘与下一代迭代规划 | [实验复盘与迭代规划](skill/review-experiment/SKILL.md) |
 | 改造状态机/策略/背景 MCP 后的红队防泄露与低成本冒烟准出 | [数字人训练实验规范](skill/train-lab-standard/SKILL.md) |

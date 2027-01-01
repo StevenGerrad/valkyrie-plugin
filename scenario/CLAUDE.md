@@ -4,7 +4,7 @@
 
 ## 读写与依赖边界
 
-- **严格读写分离**：`scenario` 的正式 Python 代码（`storage` / `service` / `interaction.mcp`）**仅提供本地只读查询**，不封装远端行情或公告写入接口；对 `data/scenario/` 的增量拉取、登记与验收统一由 [collect-scenario-info](skill/collect-scenario-info/SKILL.md) 驱动。
+- **严格读写分离**：`scenario` 的正式 Python 代码（`storage` / `service` / `interaction.mcp`）**仅提供本地只读查询**，不封装远端行情或公告写入接口；对 `data/scenario/` 的增量拉取、登记与验收统一由 [collect-company-info](skill/collect-company-info/SKILL.md) 与 [collect-market-macro-info](skill/collect-market-macro-info/SKILL.md) 驱动，所有外部接口调用须遵循 [scenario-api-standards](skill/scenario-api-standards/SKILL.md)。
 - **单向依赖红线**：`scenario` 不得反向依赖 `ingestion`、`agent`、`training`。
 - **打包边界**：[pyproject.toml](../pyproject.toml) 已排除 `scenario.docs*`、`scenario.skill*`、`scenario.test*`，正式业务代码禁止导入这三个目录。
 
@@ -21,7 +21,10 @@ scenario/
 │   ├── service/scenario_read/        # 核心只读服务 Protocol、dto/（Pydantic 冻结无冗余出参）与 impl/（历史代码透明路由 + CRSP as_of 投影）
 │   └── interaction/mcp/server.py     # 薄适配层（CLI 入口 valkyrie-scenario-mcp）：仅做参数校验、调 Service 与序列化，严禁写业务逻辑或复权计算
 ├── docs/                             # 顶层分期规划与数据源调研档案（不打包）
-├── skill/collect-scenario-info/      # 数据采集、入库与验收 Skill 及存储 Schema 规范（不打包）
+├── skill/                            # 场景采集与 API 规范 Skill 族（不打包）
+│   ├── scenario-api-standards/       # 外部 API 公开性分级、官方文档、按厂商分时并发与反爬/解封日志
+│   ├── collect-company-info/         # 公司与上市证券采集、需求范围索引、分片脚本与全库验收
+│   └── collect-market-macro-info/    # 大盘指数、资金面、利率汇率（及后续统计/政策/商品）采集规范
 └── test/                             # 单元测试与 MCP stdio 集成测试（不打包）
 ```
 
@@ -57,12 +60,14 @@ scenario/
   ```
 - **底库结构与数据一致性验收**：改动 `companies.json` 或仓储解析逻辑后，执行：
   ```powershell
-  .\.venv\Scripts\python.exe scenario/skill/collect-scenario-info/scripts/verify_scenario_store.py
+  .\.venv\Scripts\python.exe scenario/skill/collect-company-info/scripts/verify_scenario_store.py
   ```
 
 ## 权威文档与上下游指针
 
 - 顶层分期规划与实体边界：[docs/spec/模块顶层规划.md](docs/spec/模块顶层规划.md)
 - 公开金融与宏观数据源调研：[docs/relatedwork/261226_场景模块金融与宏观公开数据源调研.md](docs/relatedwork/261226_场景模块金融与宏观公开数据源调研.md)
-- 采集落盘流程与存储 Schema 唯一真相源：[skill/collect-scenario-info/SKILL.md](skill/collect-scenario-info/SKILL.md) · [storage-schema.md](skill/collect-scenario-info/references/storage-schema.md)
-- 下游数据集背景索引契约（消费 `ScenarioReadService`）：[scenario_background.md](../ingestion/skill/organize-dataset/references/scenario_background.md)
+- 外部 API 公开性、并发规范与反爬日志：[skill/scenario-api-standards/SKILL.md](skill/scenario-api-standards/SKILL.md)
+- 公司采集落盘流程与存储 Schema 唯一真相源：[skill/collect-company-info/SKILL.md](skill/collect-company-info/SKILL.md) · [storage-schema.md](skill/collect-company-info/references/storage-schema.md)
+- 市场与宏观采集规范与存储 Schema 唯一真相源：[skill/collect-market-macro-info/SKILL.md](skill/collect-market-macro-info/SKILL.md) · [storage-schema.md](skill/collect-market-macro-info/references/storage-schema.md)
+- 下游数据集背景索引契约（消费 `ScenarioReadService`）：[scenario_background.md](../agent/dataset/skill/organize-dataset/references/scenario_background.md)

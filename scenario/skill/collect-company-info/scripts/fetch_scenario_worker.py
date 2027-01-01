@@ -1,4 +1,4 @@
-"""场景底库分片拉取与生产仓储读回验收通用脚本（严格遵循 collect-scenario-info Skill）。"""
+"""场景公司底库分片拉取与生产仓储读回验收通用脚本（遵循 collect-company-info 与 scenario-api-standards Skill）。"""
 
 from __future__ import annotations
 
@@ -461,7 +461,7 @@ def fetch_daily_bars_sina(cli: httpx.Client, exchange: str, code: str) -> list[d
 
 _EM_BARS_LOCK = threading.Lock()
 _EM_BARS_CONSEC_FAILS = 0
-_EM_BARS_DISABLED = False
+_EM_BARS_DISABLED = True  # 默认跳过高危 push2his.eastmoney.com（仅显式 --enable-em-bars 开启）
 _EM_BARS_SKIP_THRESHOLD = 3
 
 
@@ -1406,7 +1406,12 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=1, help="并发线程数（默认 1，外部免费接口建议 2~3）")
     parser.add_argument("--max-rate-limit-hits", type=int, default=3, help="累计命中 HTTP 429/403 达此阈值即硬熔断（默认 3）")
     parser.add_argument("--max-consecutive-failures", type=int, default=5, help="连续失败公司数达此阈值即硬熔断（默认 5）")
+    parser.add_argument("--enable-em-bars", action="store_true", help="显式启用高危东财 push2his 日线探测（默认禁用，遵循 scenario-api-standards）")
     args = parser.parse_args()
+
+    global _EM_BARS_DISABLED, _EM_BARS_CONSEC_FAILS
+    _EM_BARS_CONSEC_FAILS = 0
+    _EM_BARS_DISABLED = not bool(args.enable_em_bars)
 
     CIRCUIT_BREAKER.configure(
         max_rate_limit_hits=args.max_rate_limit_hits,

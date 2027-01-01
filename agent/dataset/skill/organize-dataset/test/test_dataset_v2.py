@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-#: 将 `ingestion/skill/organize-dataset/scripts` 加入模块搜索路径，以便直接导入测试脚本。
+#: 将 `agent/dataset/skill/organize-dataset/scripts` 加入模块搜索路径，以便直接导入测试脚本。
 _SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
