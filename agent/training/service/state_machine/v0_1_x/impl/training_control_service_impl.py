@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 import logging
 from pathlib import Path
 
 from agent.common.avatar_guard import require_registered_avatar
 from agent.common.errors import (
     InvalidStateTransitionError,
+    SubmissionValidationError,
     TokenPermissionError,
 )
 from agent.common.index import (
@@ -56,6 +58,8 @@ from agent.training.service.state_machine.v0_1_x.dto.training_control_service_dt
     ExperimentStatusDetail,
     InitExperimentParam,
     PrepareStepParam,
+    QuotaFallbackRebindDetail,
+    RebindQuotaFallbackParam,
     ReportViolationParam,
     StepGateDecisionDetail,
     V01StrategyPolicyOverrideSpec,
@@ -65,6 +69,7 @@ from agent.training.service.state_machine.v0_1_x.impl.sandbox_policy import (
     GenRef as _GenRef,
     chunk_coords_by_time_bucket as _chunk_coords_by_time_bucket,
     next_generation_id as _next_generation_id,
+    resolve_model_with_circuit_breaker,
     resolve_token_max_as_of,
     resolve_v01_sandbox_dirs,
     utc_now as _utc_now,
@@ -92,12 +97,20 @@ from agent.training.service.state_machine.v0_1_x.strategy.evaluation.actor_execu
     resolve_eval_execution_strategy,
 )
 from agent.training.service.state_machine.v0_1_x.strategy.evolution.candidate_branching.dto.candidate_evolution_strategy_dto import (
+    CandidateEvolutionStrategyCode,
     CandidateScorecard,
     PlanCandidateBranchesParam,
     select_pareto_winner,
 )
 from agent.training.service.state_machine.v0_1_x.strategy.evolution.candidate_branching.impl.candidate_evolution_strategy_registry import (
     resolve_candidate_evolution_strategy,
+)
+from agent.training.service.state_machine.v0_1_x.strategy.fallback.quota_fallback.dto.quota_fallback_strategy_dto import (
+    ResolveQuotaFallbackParam,
+    is_quota_exhaustion_error,
+)
+from agent.training.service.state_machine.v0_1_x.strategy.fallback.quota_fallback.impl.quota_fallback_strategy_registry import (
+    resolve_quota_fallback_strategy,
 )
 from agent.training.service.state_machine.v0_1_x.strategy.repair.repair_planning.dto.repair_feedback_strategy_dto import (
     PlanRepairParam,
@@ -397,52 +410,120 @@ class TrainingControlServiceImpl:
         v01_policy = resolved_cfg.v01_policy.to_entity()
         is_warmup = exp.is_warmup_step(exp.current_step)
 
-        # 1. 按候选演化策略初始化 B1 草稿沙箱并签发 B1 令牌
+        # 1. 按候选演化策略初始化 B1 草稿沙箱并签发 B1 令牌（支持 v0.1.1 多路只读提炼 + 单架构师）
         evo_strategy = resolve_candidate_evolution_strategy(
             v01_policy.candidate_evolution_strategy,
         )
-        b1_branches = evo_strategy.plan_branches(
-            PlanCandidateBranchesParam(
-                stage="B1",
-                candidate_parallel_k=v01_policy.candidate_parallel_k,
-                trainer_model_profile=v01_policy.trainer_model_profile,
-                repairer_model_profiles=v01_policy.repairer_model_profiles,
-                consolidator_model_profile=v01_policy.consolidator_model_profile,
-                eval_model_profiles=v01_policy.eval_model_profiles,
-            ),
-        )
         tokens: dict[str, ShardTokenEntity] = {}
         parent_ref: GenerationIndex | None = _GenRef(parent_gen) if parent_gen else None
+        candidate_ids_list: list[str] = []
 
-        for br in b1_branches:
+        if (
+            v01_policy.candidate_evolution_strategy
+            == CandidateEvolutionStrategyCode.MULTI_EXTRACTOR_SINGLE_ARCHITECT
+        ):
             self._snapshot_repo.prepare_workspace(
                 avatar,
                 exp,
                 exp.current_step,
                 parent_ref,
                 skill_version=exp.skill_version,
-                candidate_id=br.candidate_id,
+                candidate_id="main",
             )
-            shard_id = "train" if br.candidate_id == "main" else f"train_{br.candidate_id}"
-            tok_str = ShardTokenEntity.mint_token(
-                WorkerRole.B1_TRAINER, exp.current_step, shard_id, 1,
+            candidate_ids_list.append("main")
+            ext_branches = evo_strategy.plan_branches(
+                PlanCandidateBranchesParam(
+                    stage="B1_EXTRACTOR",
+                    candidate_parallel_k=v01_policy.candidate_parallel_k,
+                    trainer_model_profile=v01_policy.trainer_model_profile,
+                    extractor_model_profiles=v01_policy.extractor_model_profiles,
+                    repairer_model_profiles=v01_policy.repairer_model_profiles,
+                    consolidator_model_profile=v01_policy.consolidator_model_profile,
+                    eval_model_profiles=v01_policy.eval_model_profiles,
+                ),
             )
-            tokens[tok_str] = ShardTokenEntity(
-                token=tok_str,
-                role=WorkerRole.B1_TRAINER,
-                shard_id=shard_id,
-                attempt=1,
-                status=TokenStatus.ISSUED,
-                keys=(),
-                target_generation_id=cand_gen,
-                issued_at=now,
-                candidate_id=br.candidate_id,
-                pass_index=1,
-                model_profile=br.model_profile,
-                repair_operator=br.operator,
+            used_ext_peers: list[str] = []
+            for br in ext_branches:
+                shard_id = br.operator
+                actual_prof, req_prof, fb_reason = resolve_model_with_circuit_breaker(
+                    exp,
+                    v01_policy,
+                    br.model_profile,
+                    now=now,
+                    peer_profiles=tuple(used_ext_peers),
+                    seed=f"{exp.experiment_id}:{exp.current_step}:{shard_id}",
+                )
+                used_ext_peers.append(actual_prof)
+                tok_str = ShardTokenEntity.mint_token(
+                    WorkerRole.B1_EXTRACTOR, exp.current_step, shard_id, 1,
+                )
+                tokens[tok_str] = ShardTokenEntity(
+                    token=tok_str,
+                    role=WorkerRole.B1_EXTRACTOR,
+                    shard_id=shard_id,
+                    attempt=1,
+                    status=TokenStatus.ISSUED,
+                    keys=(),
+                    target_generation_id=cand_gen,
+                    issued_at=now,
+                    candidate_id="main",
+                    pass_index=1,
+                    model_profile=actual_prof,
+                    requested_model_profile=req_prof,
+                    fallback_reason=fb_reason,
+                    repair_operator=br.operator,
+                )
+        else:
+            b1_branches = evo_strategy.plan_branches(
+                PlanCandidateBranchesParam(
+                    stage="B1",
+                    candidate_parallel_k=v01_policy.candidate_parallel_k,
+                    trainer_model_profile=v01_policy.trainer_model_profile,
+                    extractor_model_profiles=v01_policy.extractor_model_profiles,
+                    repairer_model_profiles=v01_policy.repairer_model_profiles,
+                    consolidator_model_profile=v01_policy.consolidator_model_profile,
+                    eval_model_profiles=v01_policy.eval_model_profiles,
+                ),
             )
+            for br in b1_branches:
+                self._snapshot_repo.prepare_workspace(
+                    avatar,
+                    exp,
+                    exp.current_step,
+                    parent_ref,
+                    skill_version=exp.skill_version,
+                    candidate_id=br.candidate_id,
+                )
+                candidate_ids_list.append(br.candidate_id)
+                shard_id = "train" if br.candidate_id == "main" else f"train_{br.candidate_id}"
+                actual_prof, req_prof, fb_reason = resolve_model_with_circuit_breaker(
+                    exp,
+                    v01_policy,
+                    br.model_profile,
+                    now=now,
+                    seed=f"{exp.experiment_id}:{exp.current_step}:{shard_id}",
+                )
+                tok_str = ShardTokenEntity.mint_token(
+                    WorkerRole.B1_TRAINER, exp.current_step, shard_id, 1,
+                )
+                tokens[tok_str] = ShardTokenEntity(
+                    token=tok_str,
+                    role=WorkerRole.B1_TRAINER,
+                    shard_id=shard_id,
+                    attempt=1,
+                    status=TokenStatus.ISSUED,
+                    keys=(),
+                    target_generation_id=cand_gen,
+                    issued_at=now,
+                    candidate_id=br.candidate_id,
+                    pass_index=1,
+                    model_profile=actual_prof,
+                    requested_model_profile=req_prof,
+                    fallback_reason=fb_reason,
+                    repair_operator=br.operator,
+                )
 
-        # 2. 轨道 A：非热身步按评测执行策略签发 A1 前向盲测令牌（支持多遍/多模型）
+        # 2. 轨道 A：非热身步按评测执行策略签发 A1 前向盲测令牌（支持多遍/多模型与熔断自动兜底）
         if is_warmup:
             track_a = TrackAStatus.SKIPPED_WARMUP
         else:
@@ -468,7 +549,17 @@ class TrainingControlServiceImpl:
                     ),
                 )
                 fwd_gen = parent_gen or "v0000"
+                pass_peers: list[str] = []
                 for plan in pass_plans:
+                    actual_prof, req_prof, fb_reason = resolve_model_with_circuit_breaker(
+                        exp,
+                        v01_policy,
+                        plan.model_profile,
+                        now=now,
+                        peer_profiles=tuple(pass_peers),
+                        seed=f"{exp.experiment_id}:{exp.current_step}:fwd_p{plan.pass_index}",
+                    )
+                    pass_peers.append(actual_prof)
                     chunks = _chunk_coords_by_time_bucket(
                         plan.coords, catalog, policy.actor_shard_size,
                     )
@@ -488,7 +579,9 @@ class TrainingControlServiceImpl:
                             issued_at=now,
                             candidate_id="main",
                             pass_index=plan.pass_index,
-                            model_profile=plan.model_profile,
+                            model_profile=actual_prof,
+                            requested_model_profile=req_prof,
+                            fallback_reason=fb_reason,
                         )
                 track_a = TrackAStatus.FORWARD_TESTING
 
@@ -501,8 +594,8 @@ class TrainingControlServiceImpl:
             tokens=tokens,
             created_at=now,
             sub_phase=StepSubPhase.NORMAL,
-            candidate_ids=tuple(br.candidate_id for br in b1_branches),
-            selected_candidate_id=b1_branches[0].candidate_id,
+            candidate_ids=tuple(candidate_ids_list),
+            selected_candidate_id=candidate_ids_list[0],
         )
         updated_exp = self._state_repo.commit_step_state(
             avatar, exp, step_state, expected_revision=param.expected_revision,
@@ -611,6 +704,8 @@ class TrainingControlServiceImpl:
             candidate_id=orig.candidate_id,
             pass_index=orig.pass_index,
             model_profile=orig.model_profile,
+            requested_model_profile=orig.requested_model_profile or orig.model_profile,
+            fallback_reason=orig.fallback_reason,
             repair_operator=orig.repair_operator,
             eval_track_override=orig.eval_track_override,
         )
@@ -647,6 +742,130 @@ class TrainingControlServiceImpl:
             self._report_violation_sync, resolved, experiment, token, param,
         )
 
+    def _rebind_quota_fallback_sync(
+        self,
+        avatar: ResolvedAvatarIndex,
+        experiment: ExperimentIndex,
+        token: DispatchTokenIndex,
+        param: RebindQuotaFallbackParam,
+    ) -> QuotaFallbackRebindDetail:
+        """在确认真额度/限流报错后熔断原模型档案并按兜底策略无缝重签替补令牌（不计入越界重试次数）。"""
+        if not is_quota_exhaustion_error(param.quota_error):
+            raise SubmissionValidationError(
+                "上报的错误信息不属于厂商额度耗尽/429限流故障，严禁触发额度兜底重绑："
+                f"{param.quota_error[:200]}",
+            )
+
+        exp = self._state_repo.get_experiment(avatar, experiment)
+        if exp is None:
+            raise LookupError(f"训练实验不存在：{experiment.get_experiment_index()}")
+        if exp.status.is_terminal():
+            raise InvalidStateTransitionError(f"实验已处于终态（{exp.status.value}）")
+        step_state = self._state_repo.get_step_state(avatar, exp, exp.current_step)
+        if step_state is None:
+            raise InvalidStateTransitionError("当前步尚未初始化")
+
+        tok_id = token.get_dispatch_token_index()
+        orig = step_state.tokens.get(tok_id)
+        if orig is None or orig.status != TokenStatus.ISSUED:
+            raise TokenPermissionError(f"待兜底重绑的令牌无效或非 ISSUED 状态：{tok_id}")
+
+        now = _utc_now()
+        resolved_cfg = self._resolve_effective_config(avatar, exp)
+        v01_policy = resolved_cfg.v01_policy.to_entity()
+
+        failed_profile = orig.model_profile
+        if failed_profile:
+            if v01_policy.quota_cooldown_minutes <= 0:
+                exp.exhausted_profiles[failed_profile] = "permanent"
+            else:
+                exp.exhausted_profiles[failed_profile] = (
+                    now + timedelta(minutes=v01_policy.quota_cooldown_minutes)
+                ).isoformat()
+
+        # 识别同分片/同题兄弟遍次正在使用的模型档案，以尽量保持异构
+        peer_profiles = tuple(
+            dict.fromkeys(
+                t.model_profile
+                for t in step_state.tokens.values()
+                if t.token != orig.token
+                and t.status != TokenStatus.REVOKED
+                and t.role == orig.role
+                and t.eval_track_override == orig.eval_track_override
+                and t.keys == orig.keys
+                and t.model_profile
+            ),
+        )
+        fb_strategy = resolve_quota_fallback_strategy(v01_policy.quota_fallback_strategy)
+        fb_res = fb_strategy.resolve_fallback(
+            ResolveQuotaFallbackParam(
+                requested_model_profile=failed_profile,
+                fallback_model_profiles=v01_policy.fallback_model_profiles,
+                exhausted_profiles=exp.active_exhausted_profiles(now),
+                peer_model_profiles=peer_profiles,
+                seed=f"{exp.experiment_id}:{step_state.step}:{orig.shard_id}",
+            ),
+        )
+        if not fb_res.should_fallback or not fb_res.selected_model_profile:
+            raise InvalidStateTransitionError(fb_res.reason)
+
+        orig.status = TokenStatus.REVOKED
+        orig.violation_reason = f"QUOTA_FALLBACK: {param.quota_error[:240]}"
+        new_tok_str = ShardTokenEntity.mint_token(
+            orig.role, step_state.step, orig.shard_id, orig.attempt,
+        )
+        new_tok = ShardTokenEntity(
+            token=new_tok_str,
+            role=orig.role,
+            shard_id=orig.shard_id,
+            attempt=orig.attempt,
+            status=TokenStatus.ISSUED,
+            keys=orig.keys,
+            target_generation_id=orig.target_generation_id,
+            issued_at=now,
+            candidate_id=orig.candidate_id,
+            pass_index=orig.pass_index,
+            model_profile=fb_res.selected_model_profile,
+            requested_model_profile=orig.requested_model_profile or orig.model_profile,
+            fallback_reason=fb_res.reason,
+            repair_operator=orig.repair_operator,
+            eval_track_override=orig.eval_track_override,
+        )
+        step_state.tokens[new_tok_str] = new_tok
+        updated = self._state_repo.commit_step_state(
+            avatar, exp, step_state, expected_revision=param.expected_revision,
+        )
+        r_dir, w_dir = resolve_v01_sandbox_dirs(
+            self._snapshot_repo, avatar, updated, step_state, new_tok,
+        )
+        catalog = self._dataset_repo.get_dataset(avatar, updated)
+        return QuotaFallbackRebindDetail(
+            rebound=True,
+            requested_model_profile=new_tok.requested_model_profile,
+            actual_model_profile=new_tok.model_profile,
+            replacement_token=ActiveTokenInfo.from_entity(
+                new_tok,
+                allowed_read_dir=r_dir,
+                allowed_write_dir=w_dir,
+                max_as_of=resolve_token_max_as_of(catalog, step_state, new_tok),
+            ),
+            exhausted_profiles=dict(updated.exhausted_profiles),
+            revision=updated.revision,
+            reason=fb_res.reason,
+        )
+
+    async def rebind_quota_fallback_token(
+        self,
+        avatar: AvatarIndex,
+        experiment: ExperimentIndex,
+        token: DispatchTokenIndex,
+        param: RebindQuotaFallbackParam,
+    ) -> QuotaFallbackRebindDetail:
+        resolved = await require_registered_avatar(self._avatar_service, avatar)
+        return await asyncio.to_thread(
+            self._rebind_quota_fallback_sync, resolved, experiment, token, param,
+        )
+
     def _merge_step_into_pool(
         self,
         avatar: ResolvedAvatarIndex,
@@ -675,13 +894,19 @@ class TrainingControlServiceImpl:
         )
 
         pool = self._eval_repo.get_regression_pool(avatar, exp)
-        # 同步更新老题在本次回归中的最新得分与引用节点
+        # 同步更新老题在本次回归中的最新得分、得分来源轨道与引用节点
         if reg_agg_scores or preds_reg:
             def _refresh(ref: PoolQuestionRefEntity) -> PoolQuestionRefEntity:
-                new_score = reg_agg_scores.get(ref.coord, ref.last_score)
+                has_reg = ref.coord in reg_agg_scores
+                new_score = reg_agg_scores[ref.coord] if has_reg else ref.last_score
+                new_source = "regression" if has_reg else ref.last_score_source
                 pred = preds_reg.get(ref.coord)
                 new_refs = pred.cited_refs if (pred and pred.cited_refs) else ref.last_cited_refs
-                if new_score == ref.last_score and new_refs == ref.last_cited_refs:
+                if (
+                    new_score == ref.last_score
+                    and new_source == ref.last_score_source
+                    and new_refs == ref.last_cited_refs
+                ):
                     return ref
                 return PoolQuestionRefEntity(
                     coord=ref.coord,
@@ -691,6 +916,7 @@ class TrainingControlServiceImpl:
                     related_topics=ref.related_topics,
                     last_cited_refs=new_refs,
                     last_score=new_score,
+                    last_score_source=new_source,
                 )
 
             pool.company_slots = {
@@ -702,9 +928,15 @@ class TrainingControlServiceImpl:
         for seq_no in step_entity.seqs:
             for sample in samples_map.get(seq_no, []):
                 pred = preds_reg.get(sample.coord) or preds_fwd.get(sample.coord)
-                sc = reg_agg_scores.get(sample.coord)
-                if sc is None:
-                    sc = fwd_agg_scores.get(sample.coord)
+                if sample.coord in reg_agg_scores:
+                    sc: float | None = reg_agg_scores[sample.coord]
+                    sc_source: str | None = "regression"
+                elif sample.coord in fwd_agg_scores:
+                    sc = fwd_agg_scores[sample.coord]
+                    sc_source = "forward"
+                else:
+                    sc = None
+                    sc_source = None
                 new_refs.append(
                     PoolQuestionRefEntity(
                         coord=sample.coord,
@@ -714,6 +946,7 @@ class TrainingControlServiceImpl:
                         related_topics=sample.related_topics,
                         last_cited_refs=pred.cited_refs if pred else (),
                         last_score=sc,
+                        last_score_source=sc_source,
                     ),
                 )
         pool.merge_promoted_step(
@@ -1074,6 +1307,7 @@ class TrainingControlServiceImpl:
                         stage="R1",
                         candidate_parallel_k=v01_policy.candidate_parallel_k,
                         trainer_model_profile=v01_policy.trainer_model_profile,
+                        extractor_model_profiles=v01_policy.extractor_model_profiles,
                         repairer_model_profiles=v01_policy.repairer_model_profiles,
                         consolidator_model_profile=v01_policy.consolidator_model_profile,
                         eval_model_profiles=v01_policy.eval_model_profiles,
@@ -1085,6 +1319,7 @@ class TrainingControlServiceImpl:
                 )
                 new_cids = list(step_state.candidate_ids)
                 repair_keys = tuple(dict.fromkeys((*r_plan.failed_coords, *r_plan.anchor_coords)))
+                used_r_peers: list[str] = []
                 for br in r_branches:
                     self._snapshot_repo.prepare_workspace(
                         avatar,
@@ -1098,6 +1333,15 @@ class TrainingControlServiceImpl:
                     if br.candidate_id not in new_cids:
                         new_cids.append(br.candidate_id)
                     sid = f"repair_{br.candidate_id}"
+                    actual_prof, req_prof, fb_reason = resolve_model_with_circuit_breaker(
+                        exp,
+                        v01_policy,
+                        br.model_profile,
+                        now=now,
+                        peer_profiles=tuple(used_r_peers),
+                        seed=f"{exp.experiment_id}:{step_state.step}:{sid}",
+                    )
+                    used_r_peers.append(actual_prof)
                     t_str = ShardTokenEntity.mint_token(
                         WorkerRole.R1_REPAIRER, step_state.step, sid, 1,
                     )
@@ -1112,7 +1356,9 @@ class TrainingControlServiceImpl:
                         issued_at=now,
                         candidate_id=br.candidate_id,
                         pass_index=1,
-                        model_profile=br.model_profile,
+                        model_profile=actual_prof,
+                        requested_model_profile=req_prof,
+                        fallback_reason=fb_reason,
                         repair_operator=br.operator,
                     )
                 step_state.candidate_ids = tuple(new_cids)
@@ -1261,11 +1507,28 @@ class TrainingControlServiceImpl:
                     candidate_id="consolidate",
                     source_skill_dir=promoted_dir,
                 )
-                # 从当前已学题池抽取最多 min(6, pool_size) 道老题供整理后等价验收
+                # 严格优先从已实测回归（last_score_source == "regression"）的老题中预估验收样本，避免学前分错配
                 pool = self._eval_repo.get_regression_pool(avatar, exp)
                 all_pool_refs = pool.eligible_questions(set())
-                verify_refs = all_pool_refs[-min(6, len(all_pool_refs)) :]
+                regressed_refs = [
+                    r for r in all_pool_refs
+                    if r.last_score_source == "regression" and r.last_score is not None
+                ]
+                verify_candidates = (
+                    regressed_refs
+                    or [r for r in all_pool_refs if r.last_score is not None]
+                    or all_pool_refs
+                )
+                sample_cap = min(v01_policy.consolidation_verify_sample_size, len(verify_candidates))
+                verify_refs = verify_candidates[-sample_cap:] if sample_cap > 0 else []
                 step_state.consolidation_verify_coords = tuple(r.coord for r in verify_refs)
+                actual_prof, req_prof, fb_reason = resolve_model_with_circuit_breaker(
+                    exp,
+                    v01_policy,
+                    v01_policy.consolidator_model_profile,
+                    now=now,
+                    seed=f"{exp.experiment_id}:{step_state.step}:consolidate",
+                )
                 t_str = ShardTokenEntity.mint_token(
                     WorkerRole.S1_CONSOLIDATOR, step_state.step, "consolidate", 1,
                 )
@@ -1280,7 +1543,9 @@ class TrainingControlServiceImpl:
                     issued_at=now,
                     candidate_id="consolidate",
                     pass_index=1,
-                    model_profile=v01_policy.consolidator_model_profile,
+                    model_profile=actual_prof,
+                    requested_model_profile=req_prof,
+                    fallback_reason=fb_reason,
                     repair_operator="consolidate",
                 )
                 updated_exp = self._state_repo.commit_step_state(

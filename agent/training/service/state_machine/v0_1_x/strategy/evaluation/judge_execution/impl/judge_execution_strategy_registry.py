@@ -7,6 +7,9 @@ from collections.abc import Iterable, Mapping
 from agent.training.service.state_machine.v0_1_x.strategy.evaluation.judge_execution.dto.judge_execution_strategy_dto import (
     JudgeExecutionStrategyCode,
 )
+from agent.training.service.state_machine.v0_1_x.strategy.evaluation.judge_execution.impl.cross_family_single_judge_strategy import (
+    CrossFamilySingleJudgeStrategy,
+)
 from agent.training.service.state_machine.v0_1_x.strategy.evaluation.judge_execution.impl.host_subagent_double_check_judge_strategy import (
     HostSubagentDoubleCheckJudgeStrategy,
 )
@@ -32,6 +35,7 @@ def build_default_judge_execution_strategies() -> dict[
         HostSubagentSingleJudgeStrategy(),
         HostSubagentDoubleCheckJudgeStrategy(),
         SubagentApiT0SingleJudgeStrategy(),
+        CrossFamilySingleJudgeStrategy(),
         MultiJudgePanelStrategy(),
     )
     return {item.get_code(): item for item in items}

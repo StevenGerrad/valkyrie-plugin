@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from agent.common.enums import ScoringPointType
+from agent.common.errors import RevisionConflictError, SubmissionValidationError
 from agent.common.index import QuestionCoord
 from agent.dataset.entity.dataset_entity import (
     DatasetItemMetaEntity,
@@ -32,14 +33,19 @@ from agent.training.service.state_machine.v0_1_x.dto.training_control_service_dt
     EvaluateStepGateParam,
     InitExperimentParam,
     PrepareStepParam,
+    RebindQuotaFallbackParam,
     V01StrategyPolicyOverrideSpec,
 )
 from agent.training.service.state_machine.v0_1_x.dto.training_worker_service_dto import (
     CommitCandidateParam,
     GetTrainingInfoParam,
     PointScoreInput,
+    ProvenanceNodeUpsertInput,
+    ProvenancePatchInput,
+    ProvenanceSourceInput,
     QuestionPredictionInput,
     QuestionScoreInput,
+    SubmitExtractionNoteParam,
     SubmitPredictionsParam,
     SubmitScoresParam,
 )
@@ -263,7 +269,7 @@ class TestV01xStateMachine(unittest.TestCase):
                 # Step 1: Warmup
                 st = await ctrl.prepare_step(av, exp, PrepareStepParam(expected_revision=st.revision))
                 b1_tok = st.step_progress.active_tokens[0]  # type: ignore[union-attr]
-                self.assertEqual(b1_tok.model_profile, "gemini_4_helium_medium_host")
+                self.assertEqual(b1_tok.model_profile, "gemini_4_helium_high_host")
                 info = await work.get_training_info(av, _Id(b1_tok.dispatch_token), GetTrainingInfoParam())
                 self.assertEqual(info.dataset_id, "ds_v2")
                 self.assertEqual(len(info.units), 1)
@@ -392,12 +398,14 @@ class TestV01xStateMachine(unittest.TestCase):
                 self.assertEqual(len(r1_toks), 2)
                 self.assertEqual(
                     {t.model_profile for t in r1_toks},
-                    {"codex_gpt_6_1_terra_medium", "gemini_4_helium_medium_host"},
+                    {"codex_gpt_6_1_sol_medium", "gemini_4_helium_medium_host"},
                 )
                 for r_tok in r1_toks:
                     rpkt = await work.get_repair_packet(av, _Id(r_tok.dispatch_token))
                     self.assertEqual(rpkt.dataset_id, "ds_v2")
                     self.assertGreaterEqual(len(rpkt.failed_items), 1)
+                    self.assertGreaterEqual(len(rpkt.valid_source_anchors), 1)
+                    self.assertTrue(rpkt.valid_source_anchors[0]["ref"].startswith("bilibili:"))
                     await work.commit_candidate_generation(
                         av, _Id(r_tok.dispatch_token), CommitCandidateParam(change_summary=f"repair {r_tok.candidate_id}"),
                     )
@@ -439,9 +447,10 @@ class TestV01xStateMachine(unittest.TestCase):
 
                 st = await ctrl.get_experiment_status(av, exp)  # type: ignore[assignment]
                 s1_tok = [t for t in st.step_progress.active_tokens if t.role == WorkerRole.S1_CONSOLIDATOR][0]  # type: ignore[union-attr]
-                self.assertEqual(s1_tok.model_profile, "codex_gpt_6_1_terra_medium")
+                self.assertEqual(s1_tok.model_profile, "codex_gpt_6_1_sol_medium")
                 cpkt = await work.get_consolidation_packet(av, _Id(s1_tok.dispatch_token))
                 self.assertGreater(cpkt.current_markdown_chars, 0)
+                self.assertIn("fat_rules", cpkt.structural_health)
                 await work.commit_candidate_generation(
                     av, _Id(s1_tok.dispatch_token), CommitCandidateParam(change_summary="consolidated"),
                 )
@@ -480,6 +489,279 @@ class TestV01xStateMachine(unittest.TestCase):
                 dec_final = await ctrl.evaluate_step_gate(av, exp, EvaluateStepGateParam(expected_revision=st.revision))
                 self.assertEqual(dec_final.decision, GateDecisionKind.PROMOTE)
                 self.assertEqual(dec_final.experiment_status, ExperimentStatus.COMPLETED)
+
+            asyncio.run(_run())
+
+    def test_v011_multi_extractor_cross_family_judge_quota_fallback_and_atomic_commit(self) -> None:
+        """端到端验证 v0.1.1：B1 双路只读提炼->架构师、跨家族单裁判、额度熔断兜底、伪 ref 拦截与原子提交。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp).resolve()
+            skeleton = ws / "skeleton"
+            (skeleton / "references").mkdir(parents=True, exist_ok=True)
+            (skeleton / "SKILL.md").write_text(
+                "# 总纲\n```mermaid\nflowchart TD\n    A[\"[F-MASTER-01]\"] --> B[\"[W-VAL-01]\"]\n```\n",
+                encoding="utf-8",
+            )
+            (skeleton / "references" / "核心估值与行业逻辑.md").write_text(
+                "# 估值\n## [W-VAL-01] 估值流程\n- **[R-VAL-01] 基础规则**：" + ("详述" * 400) + "\n",
+                encoding="utf-8",
+            )
+            (skeleton / "references" / "provenance.json").write_text(
+                '{"schema_version": 1, "generation_id": "v0000", "nodes": {'
+                '"F-MASTER-01": {"layer": "L1_FLOW", "title": "总纲", "doc_path": "SKILL.md", "derived_from": ["W-VAL-01"], "sources": [], "updated_step": 0},'
+                '"W-VAL-01": {"layer": "L2_WORKFLOW", "title": "估值流程", "doc_path": "references/核心估值与行业逻辑.md", "derived_from": ["R-VAL-01"], "sources": [], "updated_step": 0},'
+                '"R-VAL-01": {"layer": "L3_RULE", "title": "基础规则", "doc_path": "references/核心估值与行业逻辑.md", "derived_from": [], "sources": [{"ref": "bilibili:BV1TEST0001:10001", "t": "t=0-10", "date": "2021-06-07"}], "updated_step": 0}'
+                "}}",
+                encoding="utf-8",
+            )
+
+            avatar_svc = _FakeAvatarService()
+            ds_repo = _FakeDatasetRepo()
+            state_repo = LocalExperimentStateRepository(ws / "training")
+            eval_repo = LocalEvaluationShardRepository(ws / "training")
+            snap_repo = LocalGenerationSnapshotRepository(
+                ws / "training", ws / "skills", skeleton_dir_override=skeleton,
+            )
+
+            ctrl = V01xControl(avatar_svc, ds_repo, state_repo, eval_repo, snap_repo)  # type: ignore[arg-type]
+            work = V01xWorker(avatar_svc, ds_repo, state_repo, eval_repo, snap_repo)  # type: ignore[arg-type]
+
+            async def _run() -> None:
+                av, ds, exp = _Id(1), _Id("ds_v2"), _Id("exp_v011_e2e")
+                st = await ctrl.init_experiment(
+                    av,
+                    ds,
+                    InitExperimentParam(
+                        experiment_id="exp_v011_e2e",
+                        warmup_end_step=1,
+                        max_step=2,
+                        core_policy=CoreGatePolicyOverrideSpec(
+                            min_effective_questions=1,
+                            min_regression_questions=1,
+                        ),
+                    ),
+                )
+                self.assertEqual(st.skill_version, "v0.1.1")
+
+                # Step 1 Warmup: 必须先签发 2 个 B1_EXTRACTOR（只读，0 写权限）
+                st = await ctrl.prepare_step(av, exp, PrepareStepParam(expected_revision=st.revision))
+                ext_toks = [
+                    t for t in st.step_progress.active_tokens  # type: ignore[union-attr]
+                    if t.role == WorkerRole.B1_EXTRACTOR
+                ]
+                self.assertEqual(len(ext_toks), 2)
+                for et in ext_toks:
+                    self.assertIsNotNone(et.allowed_read_dir)
+                    self.assertIsNone(et.allowed_write_dir)
+
+                # 模拟 Codex 通道命中额度限流：先确认非额度错误被拒绝，再确认真额度错误自动切换至 DeepSeek-V4-Pro
+                codex_ext = [t for t in ext_toks if "codex" in t.model_profile][0]
+                with self.assertRaises(SubmissionValidationError):
+                    await ctrl.rebind_quota_fallback_token(
+                        av,
+                        exp,
+                        _Id(codex_ext.dispatch_token),
+                        RebindQuotaFallbackParam(
+                            expected_revision=st.revision,
+                            quota_error="sandbox permission denied",
+                        ),
+                    )
+                fb = await ctrl.rebind_quota_fallback_token(
+                    av,
+                    exp,
+                    _Id(codex_ext.dispatch_token),
+                    RebindQuotaFallbackParam(
+                        expected_revision=st.revision,
+                        quota_error="You've hit your usage limit for Codex (429)",
+                    ),
+                )
+                self.assertTrue(fb.rebound)
+                self.assertEqual(fb.requested_model_profile, "codex_gpt_6_1_sol_medium")
+                self.assertEqual(fb.actual_model_profile, "deepseek_v4_pro_thinking")
+                self.assertIn("codex_gpt_6_1_sol_medium", fb.exhausted_profiles)
+
+                # 两个 B1_EXTRACTOR 提交笔记后自动签发 B1_TRAINER 架构师令牌
+                st = await ctrl.get_experiment_status(av, exp)  # type: ignore[assignment]
+                active_ext = [
+                    t for t in st.step_progress.active_tokens  # type: ignore[union-attr]
+                    if t.role == WorkerRole.B1_EXTRACTOR
+                ]
+                self.assertEqual(len(active_ext), 2)
+                for idx, et in enumerate(active_ext, 1):
+                    t_info = await work.get_training_info(av, _Id(et.dispatch_token), GetTrainingInfoParam())
+                    self.assertGreaterEqual(len(t_info.structural_health.get("fat_rules", [])), 1)
+                    res_n = await work.submit_extraction_note(
+                        av,
+                        _Id(et.dispatch_token),
+                        SubmitExtractionNoteParam(
+                            summary=f"提炼员{idx}摘要",
+                            key_points=[f"核心要点{idx}"],
+                            causal_chains=[f"次要因果{idx}"],
+                            refactoring_hints=["拆分 R-VAL-01"],
+                        ),
+                    )
+                    self.assertEqual(res_n.architect_ready, idx == len(active_ext))
+
+                st = await ctrl.get_experiment_status(av, exp)  # type: ignore[assignment]
+                b1_tok = [
+                    t for t in st.step_progress.active_tokens  # type: ignore[union-attr]
+                    if t.role == WorkerRole.B1_TRAINER
+                ][0]
+                self.assertEqual(b1_tok.model_profile, "gemini_4_helium_high_host")
+                b1_info = await work.get_training_info(av, _Id(b1_tok.dispatch_token), GetTrainingInfoParam())
+                self.assertEqual(len(b1_info.extraction_notes), 2)
+
+                # 验证伪造的非 bilibili: 前缀 ref 被 provenance_service 强拦截，且工作区不受损
+                with self.assertRaises(SubmissionValidationError):
+                    await work.commit_candidate_generation(
+                        av,
+                        _Id(b1_tok.dispatch_token),
+                        CommitCandidateParam(
+                            change_summary="测试伪 ref 拦截",
+                            provenance_patch=ProvenancePatchInput(
+                                upserts=[
+                                    ProvenanceNodeUpsertInput(
+                                        node_id="R-VAL-01",
+                                        new_sources=[
+                                            ProvenanceSourceInput(
+                                                ref="step_0009/repair_b/generalize_merge",
+                                                locator="t=0-10",
+                                                published_date="2021-06-07",
+                                            ),
+                                        ],
+                                    ),
+                                ],
+                            ),
+                        ),
+                    )
+                self.assertTrue(Path(b1_info.workspace_dir).exists())
+
+                # 正常合法提交 Step 1 Warmup 并晋升
+                await work.commit_candidate_generation(
+                    av,
+                    _Id(b1_tok.dispatch_token),
+                    CommitCandidateParam(
+                        change_summary="warmup v0.1.1",
+                        provenance_patch=ProvenancePatchInput(
+                            upserts=[
+                                ProvenanceNodeUpsertInput(
+                                    node_id="R-VAL-01",
+                                    new_sources=[
+                                        ProvenanceSourceInput(
+                                            ref="bilibili:BV1TEST0001:10001",
+                                            locator="t=0-10",
+                                            published_date="2021-06-07",
+                                            claim_note="验证 claim_note 透传",
+                                        ),
+                                    ],
+                                ),
+                            ],
+                        ),
+                    ),
+                )
+                st = await ctrl.get_experiment_status(av, exp)  # type: ignore[assignment]
+                g1 = await ctrl.evaluate_step_gate(av, exp, EvaluateStepGateParam(expected_revision=st.revision))
+                self.assertEqual(g1.decision, GateDecisionKind.PROMOTE_WARMUP)
+
+                # Step 2: 验证跨家族 1:1 单裁判（DeepSeek 答卷 -> Gemini 判；Gemini 答卷 -> DeepSeek 判）
+                # 且先前冷却中的 codex_gpt_6_1_sol_medium 在 Step 2 新签 B1_EXTRACTOR 时自动熔断绕开！
+                st2 = await ctrl.prepare_step(av, exp, PrepareStepParam(expected_revision=g1.revision))
+                ext2 = [
+                    t for t in st2.step_progress.active_tokens  # type: ignore[union-attr]
+                    if t.role == WorkerRole.B1_EXTRACTOR
+                ]
+                self.assertNotIn("codex_gpt_6_1_sol_medium", {t.model_profile for t in ext2})
+                self.assertIn("deepseek_v4_pro_thinking", {t.model_profile for t in ext2})
+
+                a1_toks = [
+                    t for t in st2.step_progress.active_tokens  # type: ignore[union-attr]
+                    if t.role == WorkerRole.A1_FORWARD_ACTOR
+                ]
+                self.assertEqual(
+                    [t.model_profile for t in a1_toks],
+                    ["deepseek_v4_1_1214_flash_thinking", "gemini_4_helium_medium_host"],
+                )
+                for tok in a1_toks:
+                    q_sh = await work.get_exam_questions(av, _Id(tok.dispatch_token))
+                    await work.submit_exam_predictions(
+                        av,
+                        _Id(tok.dispatch_token),
+                        SubmitPredictionsParam(
+                            answers=[
+                                QuestionPredictionInput(key=q.key, answer="看好", reasoning="理由")
+                                for q in q_sh.questions
+                            ],
+                        ),
+                    )
+                st2_after = await ctrl.get_experiment_status(av, exp)  # type: ignore[assignment]
+                a2_toks = [
+                    t for t in st2_after.step_progress.active_tokens  # type: ignore[union-attr]
+                    if t.role == WorkerRole.A2_FORWARD_JUDGE
+                ]
+                self.assertEqual(len(a2_toks), 2)
+                by_pass = {t.pass_index: t.model_profile for t in a2_toks}
+                # Pass 1 为 DeepSeek -> 裁判必须为 Gemini；Pass 2 为 Gemini -> 裁判必须为 DeepSeek
+                self.assertEqual(by_pass[1], "gemini_4_helium_low_host")
+                self.assertEqual(by_pass[2], "deepseek_v4_1_1214_flash_thinking")
+
+            asyncio.run(_run())
+
+    def test_v011_commit_candidate_preserves_workspace_on_revision_conflict(self) -> None:
+        """验证 commit_candidate_generation 遭遇乐观锁冲突时完整保留草稿工作区并回滚未生效候选拷贝。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp).resolve()
+            skeleton = ws / "skeleton"
+            skeleton.mkdir(parents=True, exist_ok=True)
+            (skeleton / "SKILL.md").write_text("# Demo Skill\n", encoding="utf-8")
+
+            avatar_svc = _FakeAvatarService()
+            ds_repo = _FakeDatasetRepo()
+            state_repo = LocalExperimentStateRepository(ws / "training")
+            eval_repo = LocalEvaluationShardRepository(ws / "training")
+            snap_repo = LocalGenerationSnapshotRepository(
+                ws / "training", ws / "skills", skeleton_dir_override=skeleton,
+            )
+            ctrl = V01xControl(avatar_svc, ds_repo, state_repo, eval_repo, snap_repo)  # type: ignore[arg-type]
+            work = V01xWorker(avatar_svc, ds_repo, state_repo, eval_repo, snap_repo)  # type: ignore[arg-type]
+
+            async def _run() -> None:
+                av, ds, exp = _Id(1), _Id("ds_v2"), _Id("exp_atomic_lock")
+                st = await ctrl.init_experiment(
+                    av,
+                    ds,
+                    InitExperimentParam(
+                        experiment_id="exp_atomic_lock",
+                        warmup_end_step=1,
+                        max_step=1,
+                        v01_policy=V01StrategyPolicyOverrideSpec(
+                            candidate_evolution_strategy=CandidateEvolutionStrategyCode.SINGLE_TRAJECTORY,
+                        ),
+                    ),
+                )
+                st = await ctrl.prepare_step(av, exp, PrepareStepParam(expected_revision=st.revision))
+                b1_tok = st.step_progress.active_tokens[0]  # type: ignore[union-attr]
+                ws_dir = Path(st.step_progress.workspace_dir)  # type: ignore[union-attr]
+                self.assertTrue(ws_dir.exists())
+
+                # 模拟并发写冲突：在 commit_step_state 时强行抛出 RevisionConflictError
+                orig_commit = state_repo.commit_step_state
+
+                def _boom(*args: object, **kwargs: object) -> object:
+                    raise RevisionConflictError("simulated concurrent revision conflict")
+
+                state_repo.commit_step_state = _boom  # type: ignore[method-assign]
+                try:
+                    with self.assertRaises(RevisionConflictError):
+                        await work.commit_candidate_generation(
+                            av, _Id(b1_tok.dispatch_token), CommitCandidateParam(change_summary="boom"),
+                        )
+                finally:
+                    state_repo.commit_step_state = orig_commit  # type: ignore[method-assign]
+
+                # 冲突后原草稿工作区 100% 完好保留，且未生效的 candidate/v0001 已被清理回滚
+                self.assertTrue((ws_dir / "SKILL.md").exists())
+                cand_dir = ws / "training" / "demo_avatar" / "exp_atomic_lock" / "steps" / "step_0001" / "candidate" / "v0001"
+                self.assertFalse(cand_dir.exists())
 
             asyncio.run(_run())
 

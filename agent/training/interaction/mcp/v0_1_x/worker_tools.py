@@ -15,7 +15,9 @@ from agent.training.service.state_machine.v0_1_x.dto.training_worker_service_dto
     CommitCandidateParam,
     ConsolidationPacketDetail,
     ExamShardDetail,
+    ExtractionNoteSubmitResult,
     GetTrainingInfoParam,
+    NonBlankText,
     PositiveInt,
     PredictionSubmitResult,
     ProvenancePatchInput,
@@ -24,6 +26,7 @@ from agent.training.service.state_machine.v0_1_x.dto.training_worker_service_dto
     RepairPacketDetail,
     ScoreSubmitResult,
     ScoringShardDetail,
+    SubmitExtractionNoteParam,
     SubmitPredictionsParam,
     SubmitScoresParam,
     TrainingInfoDetail,
@@ -115,7 +118,8 @@ def register_v01_worker_tools(
 
     @server.tool(
         description=(
-            "【训练子代理 B1 专用 · 0.1.x】凭一次性令牌读取当步（及可选不超过 current_step 的历史步）训练资料与既有规则摘要。"
+            "【训练子代理 B1_EXTRACTOR / B1_TRAINER 专用 · 0.1.x】凭一次性令牌读取当步（及可选不超过 current_step 的历史步）"
+            "训练资料、既有规则摘要、上游多路提炼笔记与 L1/L2/L3 软粒度健康体检单。"
         ),
     )
     async def get_training_info(
@@ -129,6 +133,33 @@ def register_v01_worker_tools(
                 require_avatar(avatar_id),
                 make_token_id(dispatch_token),
                 GetTrainingInfoParam(lookback_steps=lookback_steps),
+            )
+
+    @server.tool(
+        description=(
+            "【只读提炼子代理 B1_EXTRACTOR 专用 · 0.1.x】提交本步资料提炼出的结构化规则要点、次要因果链与拆合建议"
+            "（零写树权限）；全部提炼员交齐后自动签发 B1_TRAINER 单架构师令牌。"
+        ),
+    )
+    async def submit_extraction_note(
+        avatar_id: LocalId,
+        dispatch_token: TokenText,
+        summary: Annotated[str, Field(min_length=1, max_length=2000)],
+        key_points: Annotated[list[NonBlankText], Field(min_length=1)],
+        causal_chains: list[str] = [],
+        refactoring_hints: list[str] = [],
+    ) -> ExtractionNoteSubmitResult:
+        """提交 B1 只读提炼员结构化笔记并检查架构师触发屏障。"""
+        with log_run(), error_guard():
+            return await worker_service.submit_extraction_note(
+                require_avatar(avatar_id),
+                make_token_id(dispatch_token),
+                SubmitExtractionNoteParam(
+                    summary=summary,
+                    key_points=key_points,
+                    causal_chains=causal_chains,
+                    refactoring_hints=refactoring_hints,
+                ),
             )
 
     @server.tool(

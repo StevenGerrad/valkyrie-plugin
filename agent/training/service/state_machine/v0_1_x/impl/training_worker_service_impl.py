@@ -18,6 +18,7 @@ from agent.common.index import (
     QuestionCoord,
     ResolvedAvatarIndex,
 )
+from agent.common.time_lock import format_cst_iso
 from agent.dataset.service.background_read.background_read_service import (
     BackgroundReadService,
 )
@@ -31,6 +32,7 @@ from agent.training.entity.evaluation_entity import (
 )
 from agent.training.entity.experiment_entity import (
     EvalTrack,
+    ExperimentEntity,
     ShardTokenEntity,
     StepSubPhase,
     TokenExecutionContext,
@@ -49,6 +51,7 @@ from agent.training.service.common.provenance.provenance_service import (
     find_changed_rule_ids,
     list_existing_rule_summaries,
     measure_skill_markdown_chars,
+    scan_skill_health_hints,
 )
 from agent.training.service.state_machine.v0_1_x.dto.training_worker_service_dto import (
     CandidateCommitResult,
@@ -56,6 +59,8 @@ from agent.training.service.state_machine.v0_1_x.dto.training_worker_service_dto
     ConsolidationPacketDetail,
     ExamQuestionInfo,
     ExamShardDetail,
+    ExtractionNoteInfo,
+    ExtractionNoteSubmitResult,
     GetTrainingInfoParam,
     PredictionSubmitResult,
     QuestionCoordModel,
@@ -66,6 +71,7 @@ from agent.training.service.state_machine.v0_1_x.dto.training_worker_service_dto
     ScoreSubmitResult,
     ScoringQuestionInfo,
     ScoringShardDetail,
+    SubmitExtractionNoteParam,
     SubmitPredictionsParam,
     SubmitScoresParam,
     SubmittedPredictionInfo,
@@ -76,10 +82,12 @@ from agent.training.service.state_machine.v0_1_x.impl.sandbox_policy import (
     GenRef as _GenRef,
     chunk_coords as _chunk_coords,
     chunk_coords_by_time_bucket as _chunk_coords_by_time_bucket,
+    resolve_model_with_circuit_breaker,
     resolve_token_max_as_of,
     resolve_v01_sandbox_dirs,
     utc_now as _utc_now,
 )
+from core.file import save as _save_json
 from agent.training.service.state_machine.v0_1_x.config import (
     ResolvedV01ExperimentConfig,
     resolve_v01_experiment_config,
@@ -275,12 +283,14 @@ class TrainingWorkerServiceImpl:
             candidate_id=ctx.token.candidate_id,
             pass_index=ctx.token.pass_index,
             model_profile=ctx.token.model_profile,
+            requested_model_profile=ctx.token.requested_model_profile or ctx.token.model_profile,
+            fallback_reason=ctx.token.fallback_reason,
         )
         self._eval_repo.save_prediction_shard(
             avatar, ctx.experiment, ctx.step_state.step, track, shard_entity,
         )
 
-        # 核销作答令牌并按裁判执行策略派生独立裁判令牌
+        # 核销作答令牌并按裁判执行策略派生独立裁判令牌（支持跨家族 1:1 错位与熔断兜底）
         ctx.token.status = TokenStatus.CONSUMED
         ctx.token.consumed_at = now
         judge_role = (
@@ -293,10 +303,21 @@ class TrainingWorkerServiceImpl:
         v01_policy = resolved_cfg.v01_policy.to_entity()
         judge_strategy = resolve_judge_execution_strategy(v01_policy.judge_execution_strategy)
         judge_passes = judge_strategy.plan_judge_passes(
-            PlanJudgePassesParam(judge_model_profiles=v01_policy.judge_model_profiles),
+            PlanJudgePassesParam(
+                judge_model_profiles=v01_policy.judge_model_profiles,
+                actor_model_profile=ctx.token.model_profile,
+            ),
         )
         chunks = _chunk_coords(ctx.token.keys, policy.judge_shard_size)
         for j_plan in judge_passes:
+            actual_j_prof, req_j_prof, j_fb_reason = resolve_model_with_circuit_breaker(
+                ctx.experiment,
+                v01_policy,
+                j_plan.model_profile,
+                now=now,
+                peer_profiles=(ctx.token.model_profile,) if ctx.token.model_profile else (),
+                seed=f"{ctx.experiment.experiment_id}:{ctx.step_state.step}:{ctx.token.shard_id}:j{j_plan.judge_pass_index}",
+            )
             for j_idx, ch in enumerate(chunks, 1):
                 suffix = f"j{j_idx:02d}" if len(judge_passes) == 1 else f"jp{j_plan.judge_pass_index}_j{j_idx:02d}"
                 j_sid = f"{ctx.token.shard_id}_{suffix}"
@@ -314,7 +335,9 @@ class TrainingWorkerServiceImpl:
                     issued_at=now,
                     candidate_id=ctx.token.candidate_id,
                     pass_index=ctx.token.pass_index,
-                    model_profile=j_plan.model_profile,
+                    model_profile=actual_j_prof,
+                    requested_model_profile=req_j_prof,
+                    fallback_reason=j_fb_reason,
                     eval_track_override=ctx.token.eval_track_override,
                 )
 
@@ -446,6 +469,8 @@ class TrainingWorkerServiceImpl:
             candidate_id=ctx.token.candidate_id,
             pass_index=ctx.token.pass_index,
             model_profile=ctx.token.model_profile,
+            requested_model_profile=ctx.token.requested_model_profile or ctx.token.model_profile,
+            fallback_reason=ctx.token.fallback_reason,
         )
         self._eval_repo.save_score_shard(
             avatar, ctx.experiment, ctx.step_state.step, track, shard_entity,
@@ -508,6 +533,14 @@ class TrainingWorkerServiceImpl:
                 )
                 catalog = self._dataset_repo.get_dataset(avatar, ctx.experiment)
                 for plan in arb_plans:
+                    actual_a_prof, req_a_prof, a_fb_reason = resolve_model_with_circuit_breaker(
+                        ctx.experiment,
+                        v01_policy,
+                        plan.model_profile,
+                        now=now,
+                        peer_profiles=v01_policy.eval_model_profiles[:2],
+                        seed=f"{ctx.experiment.experiment_id}:{ctx.step_state.step}:{track.value}:p{plan.pass_index}",
+                    )
                     chunks = (
                         _chunk_coords_by_time_bucket(plan.coords, catalog, policy.actor_shard_size)
                         if catalog is not None
@@ -530,7 +563,9 @@ class TrainingWorkerServiceImpl:
                             issued_at=now,
                             candidate_id=ctx.token.candidate_id,
                             pass_index=plan.pass_index,
-                            model_profile=plan.model_profile,
+                            model_profile=actual_a_prof,
+                            requested_model_profile=req_a_prof,
+                            fallback_reason=a_fb_reason,
                         )
                         arb_minted = True
 
@@ -544,8 +579,16 @@ class TrainingWorkerServiceImpl:
                     ctx.step_state.track_a_status = TrackAStatus.DONE
                 elif not any(
                     t.status == TokenStatus.ISSUED
-                    and t.role in (WorkerRole.B1_TRAINER, WorkerRole.B2_REGRESSION_ACTOR, WorkerRole.B3_REGRESSION_JUDGE)
-                    and (t.role == WorkerRole.B1_TRAINER or t.effective_eval_track() == EvalTrack.REGRESSION)
+                    and t.role in (
+                        WorkerRole.B1_EXTRACTOR,
+                        WorkerRole.B1_TRAINER,
+                        WorkerRole.B2_REGRESSION_ACTOR,
+                        WorkerRole.B3_REGRESSION_JUDGE,
+                    )
+                    and (
+                        t.role in (WorkerRole.B1_EXTRACTOR, WorkerRole.B1_TRAINER)
+                        or t.effective_eval_track() == EvalTrack.REGRESSION
+                    )
                     for t in ctx.step_state.tokens.values()
                 ):
                     ctx.step_state.track_b_status = TrackBStatus.DONE
@@ -572,7 +615,9 @@ class TrainingWorkerServiceImpl:
         token: DispatchTokenIndex,
         param: GetTrainingInfoParam,
     ) -> TrainingInfoDetail:
-        ctx = self._require_issued_token(avatar, token, (WorkerRole.B1_TRAINER,))
+        ctx = self._require_issued_token(
+            avatar, token, (WorkerRole.B1_TRAINER, WorkerRole.B1_EXTRACTOR),
+        )
         catalog = self._dataset_repo.get_dataset(avatar, ctx.experiment)
         if catalog is None:
             raise LookupError(f"冻结数据集不存在：{ctx.experiment.dataset_id}")
@@ -602,7 +647,32 @@ class TrainingWorkerServiceImpl:
         wdir = self._snapshot_repo.step_workspace_dir(
             avatar, ctx.experiment, ctx.step_state.step, candidate_id=ctx.token.candidate_id,
         )
-        existing_rules = list_existing_rule_summaries(Path(wdir), limit=15)
+        wpath = Path(wdir)
+        resolved_cfg = self._resolve_effective_config(avatar, ctx.experiment)
+        v01_policy = resolved_cfg.v01_policy.to_entity()
+        existing_rules = list_existing_rule_summaries(wpath, limit=15)
+        health = scan_skill_health_hints(
+            wpath,
+            fat_rule_chars_warning=v01_policy.fat_rule_chars_warning,
+            fat_rule_subclauses_warning=v01_policy.fat_rule_subclauses_warning,
+            workflow_max_rules_warning=v01_policy.workflow_max_rules_warning,
+            workflow_max_chars_warning=v01_policy.workflow_max_chars_warning,
+        )
+        notes_out: list[ExtractionNoteInfo] = []
+        if ctx.token.role == WorkerRole.B1_TRAINER:
+            for sid in sorted(ctx.step_state.extraction_notes.keys()):
+                raw_n = ctx.step_state.extraction_notes[sid]
+                notes_out.append(
+                    ExtractionNoteInfo(
+                        shard_id=sid,
+                        model_profile=str(raw_n.get("model_profile", "")),
+                        summary=str(raw_n.get("summary", "")),
+                        key_points=[str(x) for x in raw_n.get("key_points", [])],
+                        causal_chains=[str(x) for x in raw_n.get("causal_chains", [])],
+                        refactoring_hints=[str(x) for x in raw_n.get("refactoring_hints", [])],
+                        submitted_at=str(raw_n.get("submitted_at", "")),
+                    ),
+                )
         return TrainingInfoDetail(
             experiment_id=ctx.experiment.experiment_id,
             dataset_id=ctx.experiment.dataset_id,
@@ -612,6 +682,8 @@ class TrainingWorkerServiceImpl:
             units=units_out,
             existing_rule_summaries=existing_rules,
             as_of_cutoff=resolve_token_max_as_of(catalog, ctx.step_state, ctx.token),
+            extraction_notes=notes_out,
+            structural_health=health,
         )
 
     async def get_training_info(
@@ -622,6 +694,96 @@ class TrainingWorkerServiceImpl:
     ) -> TrainingInfoDetail:
         resolved = await require_registered_avatar(self._avatar_service, avatar)
         return await asyncio.to_thread(self._get_training_info_sync, resolved, token, param)
+
+    def _submit_extraction_note_sync(
+        self,
+        avatar: ResolvedAvatarIndex,
+        token: DispatchTokenIndex,
+        param: SubmitExtractionNoteParam,
+    ) -> ExtractionNoteSubmitResult:
+        """封存 `B1_EXTRACTOR` 的只读提炼笔记；全员收齐后自动签发 `B1_TRAINER` 单架构师令牌。"""
+        ctx = self._require_issued_token(avatar, token, (WorkerRole.B1_EXTRACTOR,))
+        now = _utc_now()
+        step_no = ctx.step_state.step
+        note_payload = {
+            "shard_id": ctx.token.shard_id,
+            "model_profile": ctx.token.model_profile,
+            "requested_model_profile": ctx.token.requested_model_profile or ctx.token.model_profile,
+            "fallback_reason": ctx.token.fallback_reason,
+            "summary": param.summary.strip(),
+            "key_points": [x.strip() for x in param.key_points if x.strip()],
+            "causal_chains": [x.strip() for x in param.causal_chains if x.strip()],
+            "refactoring_hints": [x.strip() for x in param.refactoring_hints if x.strip()],
+            "submitted_at": now.isoformat(),
+        }
+        ctx.step_state.extraction_notes[ctx.token.shard_id] = note_payload
+        ctx.token.status = TokenStatus.CONSUMED
+        ctx.token.consumed_at = now
+
+        # 同步在步骤目录下持久化独立可读 JSON 笔记，便于事后全链路复盘
+        wdir = Path(
+            self._snapshot_repo.step_workspace_dir(
+                avatar, ctx.experiment, step_no, candidate_id=ctx.token.candidate_id,
+            ),
+        )
+        note_file = wdir.parent / "extraction_notes" / f"{ctx.token.shard_id}.json"
+        _save_json(note_file, note_payload)
+
+        still_extracting = ctx.step_state.has_issued_tokens(WorkerRole.B1_EXTRACTOR)
+        architect_ready = False
+        if not still_extracting:
+            has_trainer = any(
+                t.role == WorkerRole.B1_TRAINER and t.status != TokenStatus.REVOKED
+                for t in ctx.step_state.tokens.values()
+            )
+            if not has_trainer:
+                resolved_cfg = self._resolve_effective_config(avatar, ctx.experiment)
+                v01_policy = resolved_cfg.v01_policy.to_entity()
+                actual_prof, req_prof, fb_reason = resolve_model_with_circuit_breaker(
+                    ctx.experiment,
+                    v01_policy,
+                    v01_policy.trainer_model_profile,
+                    now=now,
+                    seed=f"{ctx.experiment.experiment_id}:{step_no}:train",
+                )
+                b1_tok_str = ShardTokenEntity.mint_token(
+                    WorkerRole.B1_TRAINER, step_no, "train", 1,
+                )
+                ctx.step_state.tokens[b1_tok_str] = ShardTokenEntity(
+                    token=b1_tok_str,
+                    role=WorkerRole.B1_TRAINER,
+                    shard_id="train",
+                    attempt=1,
+                    status=TokenStatus.ISSUED,
+                    keys=(),
+                    target_generation_id=ctx.step_state.candidate_generation_id,
+                    issued_at=now,
+                    candidate_id="main",
+                    pass_index=1,
+                    model_profile=actual_prof,
+                    requested_model_profile=req_prof,
+                    fallback_reason=fb_reason,
+                    repair_operator="architect_synthesize",
+                )
+            architect_ready = True
+
+        self._state_repo.commit_step_state(
+            avatar, ctx.experiment, ctx.step_state, expected_revision=ctx.experiment.revision,
+        )
+        return ExtractionNoteSubmitResult(
+            step=step_no,
+            shard_id=ctx.token.shard_id,
+            architect_ready=architect_ready,
+        )
+
+    async def submit_extraction_note(
+        self,
+        avatar: AvatarIndex,
+        token: DispatchTokenIndex,
+        param: SubmitExtractionNoteParam,
+    ) -> ExtractionNoteSubmitResult:
+        resolved = await require_registered_avatar(self._avatar_service, avatar)
+        return await asyncio.to_thread(self._submit_extraction_note_sync, resolved, token, param)
 
     def _get_repair_packet_sync(
         self, avatar: ResolvedAvatarIndex, token: DispatchTokenIndex,
@@ -647,6 +809,7 @@ class TrainingWorkerServiceImpl:
         )
 
         failed_items: list[RepairFailureItemInfo] = []
+        valid_anchors_by_seq: dict[int, dict[str, str]] = {}
         for coord in failed_coords:
             sample = by_coord.get(coord)
             pred = preds_map.get(coord)
@@ -658,6 +821,12 @@ class TrainingWorkerServiceImpl:
                 if item_meta is not None
                 else False
             )
+            if item_meta is not None and coord.seq not in valid_anchors_by_seq:
+                valid_anchors_by_seq[coord.seq] = {
+                    "seq": str(coord.seq),
+                    "ref": f"bilibili:{item_meta.bvid}:{item_meta.cid}",
+                    "published_date": format_cst_iso(item_meta.published_at)[:10],
+                }
             failed_items.append(
                 RepairFailureItemInfo(
                     key=QuestionCoordModel.from_entity(coord),
@@ -701,6 +870,7 @@ class TrainingWorkerServiceImpl:
             failed_items=failed_items,
             anchor_items=anchor_items,
             as_of_cutoff=resolve_token_max_as_of(catalog, ctx.step_state, ctx.token),
+            valid_source_anchors=[valid_anchors_by_seq[s] for s in sorted(valid_anchors_by_seq.keys())],
         )
 
     async def get_repair_packet(
@@ -717,6 +887,15 @@ class TrainingWorkerServiceImpl:
             avatar, ctx.experiment, ctx.step_state.step, candidate_id=ctx.token.candidate_id,
         )
         wpath = Path(wdir)
+        resolved_cfg = self._resolve_effective_config(avatar, ctx.experiment)
+        v01_policy = resolved_cfg.v01_policy.to_entity()
+        health = scan_skill_health_hints(
+            wpath,
+            fat_rule_chars_warning=v01_policy.fat_rule_chars_warning,
+            fat_rule_subclauses_warning=v01_policy.fat_rule_subclauses_warning,
+            workflow_max_rules_warning=v01_policy.workflow_max_rules_warning,
+            workflow_max_chars_warning=v01_policy.workflow_max_chars_warning,
+        )
         return ConsolidationPacketDetail(
             experiment_id=ctx.experiment.experiment_id,
             current_step=ctx.step_state.step,
@@ -726,6 +905,7 @@ class TrainingWorkerServiceImpl:
             current_markdown_chars=measure_skill_markdown_chars(wpath),
             existing_rule_summaries=list_existing_rule_summaries(wpath, limit=30),
             verify_question_count=len(ctx.step_state.consolidation_verify_coords),
+            structural_health=health,
         )
 
     async def get_consolidation_packet(
@@ -775,8 +955,9 @@ class TrainingWorkerServiceImpl:
             change_summary=param.change_summary.strip(),
             created_at=now,
         )
+        # 先拷贝封存但暂不删除草稿沙箱，待状态机乐观锁持久化成功后再清理，防止并发冲突导致工作区丢失
         sealed_dir = self._snapshot_repo.seal_candidate(
-            avatar, ctx.experiment, version, candidate_id=cand_id,
+            avatar, ctx.experiment, version, candidate_id=cand_id, remove_workspace=False,
         )
 
         ctx.token.status = TokenStatus.CONSUMED
@@ -881,7 +1062,17 @@ class TrainingWorkerServiceImpl:
                             eval_repeat_k=v01_policy.eval_repeat_k,
                         ),
                     )
+                    b2_peers: list[str] = []
                     for plan in pass_plans:
+                        actual_b2_prof, req_b2_prof, b2_fb_reason = resolve_model_with_circuit_breaker(
+                            ctx.experiment,
+                            v01_policy,
+                            plan.model_profile,
+                            now=now,
+                            peer_profiles=tuple(b2_peers),
+                            seed=f"{ctx.experiment.experiment_id}:{step_no}:reg_{cand_id}_p{plan.pass_index}",
+                        )
+                        b2_peers.append(actual_b2_prof)
                         chunks = _chunk_coords_by_time_bucket(
                             plan.coords, catalog, policy.actor_shard_size,
                         )
@@ -901,7 +1092,9 @@ class TrainingWorkerServiceImpl:
                                 issued_at=now,
                                 candidate_id=cand_id,
                                 pass_index=plan.pass_index,
-                                model_profile=plan.model_profile,
+                                model_profile=actual_b2_prof,
+                                requested_model_profile=req_b2_prof,
+                                fallback_reason=b2_fb_reason,
                             )
                     ctx.step_state.track_b_status = TrackBStatus.REGRESSION_TESTING
 
@@ -918,7 +1111,13 @@ class TrainingWorkerServiceImpl:
                 if catalog is not None
                 else _chunk_coords(verify_coords, policy.actor_shard_size)
             )
-            verify_actor_profile = v01_policy.eval_model_profiles[0]
+            actual_rv_prof, req_rv_prof, rv_fb_reason = resolve_model_with_circuit_breaker(
+                ctx.experiment,
+                v01_policy,
+                v01_policy.eval_model_profiles[0],
+                now=now,
+                seed=f"{ctx.experiment.experiment_id}:{step_no}:rv_{cand_id}",
+            )
             for idx, ch in enumerate(chunks, 1):
                 sid = f"rv_{cand_id}_{idx:02d}"
                 rv_tok_str = ShardTokenEntity.mint_token(
@@ -935,45 +1134,112 @@ class TrainingWorkerServiceImpl:
                     issued_at=now,
                     candidate_id=cand_id,
                     pass_index=1,
-                    model_profile=verify_actor_profile,
+                    model_profile=actual_rv_prof,
+                    requested_model_profile=req_rv_prof,
+                    fallback_reason=rv_fb_reason,
                     eval_track_override=EvalTrack.REPAIR_VERIFY,
                 )
             if not ctx.step_state.has_issued_tokens(WorkerRole.R1_REPAIRER):
                 ctx.step_state.sub_phase = StepSubPhase.REPAIR_VERIFYING
 
-        # ---- 分支 3：S1 周期整理提交 -> 签发 CONSOLIDATION_VERIFY 等价验收令牌 ----
+        # ---- 分支 3：S1 周期整理提交 -> 优先命中被改规则的已回归老题，按 B2 同标尺签发 CONSOLIDATION_VERIFY ----
         elif ctx.token.role == WorkerRole.S1_CONSOLIDATOR:
             catalog = self._dataset_repo.get_dataset(avatar, ctx.experiment)
-            verify_coords = ctx.step_state.consolidation_verify_coords
-            chunks = (
-                _chunk_coords_by_time_bucket(verify_coords, catalog, policy.actor_shard_size)
-                if catalog is not None
-                else _chunk_coords(verify_coords, policy.actor_shard_size)
+            active_gen_dir = (
+                Path(
+                    self._snapshot_repo.generation_skill_dir(
+                        avatar, ctx.experiment, _GenRef(ctx.experiment.active_generation_id),
+                    ),
+                )
+                if ctx.experiment.active_generation_id
+                else None
             )
-            verify_actor_profile = v01_policy.eval_model_profiles[0]
-            for idx, ch in enumerate(chunks, 1):
-                sid = f"cv_{cand_id}_{idx:02d}"
-                cv_tok_str = ShardTokenEntity.mint_token(
-                    WorkerRole.B2_REGRESSION_ACTOR, step_no, sid, 1,
+            changed_rules = find_changed_rule_ids(active_gen_dir, Path(sealed_dir))
+            pool = self._eval_repo.get_regression_pool(avatar, ctx.experiment)
+            all_pool_refs = pool.eligible_questions(set())
+            regressed_refs = [
+                r for r in all_pool_refs
+                if r.last_score_source == "regression" and r.last_score is not None
+            ]
+            verify_pool = (
+                regressed_refs
+                or [r for r in all_pool_refs if r.last_score is not None]
+                or all_pool_refs
+            )
+            ranked_verify = sorted(
+                verify_pool,
+                key=lambda r: (
+                    0 if (changed_rules and (set(r.last_cited_refs) & changed_rules)) else 1,
+                    -r.step,
+                    r.coord,
+                ),
+            )
+            sample_cap = min(v01_policy.consolidation_verify_sample_size, len(ranked_verify))
+            verify_coords = tuple(r.coord for r in ranked_verify[:sample_cap])
+            ctx.step_state.consolidation_verify_coords = verify_coords
+
+            if verify_coords:
+                eval_strategy = resolve_eval_execution_strategy(
+                    v01_policy.eval_execution_strategy,
                 )
-                ctx.step_state.tokens[cv_tok_str] = ShardTokenEntity(
-                    token=cv_tok_str,
-                    role=WorkerRole.B2_REGRESSION_ACTOR,
-                    shard_id=sid,
-                    attempt=1,
-                    status=TokenStatus.ISSUED,
-                    keys=ch,
-                    target_generation_id=cand_gen_id,
-                    issued_at=now,
-                    candidate_id=cand_id,
-                    pass_index=1,
-                    model_profile=verify_actor_profile,
-                    eval_track_override=EvalTrack.CONSOLIDATION_VERIFY,
+                cv_pass_plans = eval_strategy.plan_initial_passes(
+                    PlanInitialEvalPassesParam(
+                        coords=verify_coords,
+                        eval_model_profiles=v01_policy.eval_model_profiles,
+                        eval_repeat_k=v01_policy.eval_repeat_k,
+                    ),
                 )
+                cv_peers: list[str] = []
+                for plan in cv_pass_plans:
+                    actual_cv_prof, req_cv_prof, cv_fb_reason = resolve_model_with_circuit_breaker(
+                        ctx.experiment,
+                        v01_policy,
+                        plan.model_profile,
+                        now=now,
+                        peer_profiles=tuple(cv_peers),
+                        seed=f"{ctx.experiment.experiment_id}:{step_no}:cv_{cand_id}_p{plan.pass_index}",
+                    )
+                    cv_peers.append(actual_cv_prof)
+                    chunks = (
+                        _chunk_coords_by_time_bucket(plan.coords, catalog, policy.actor_shard_size)
+                        if catalog is not None
+                        else _chunk_coords(plan.coords, policy.actor_shard_size)
+                    )
+                    for idx, ch in enumerate(chunks, 1):
+                        sid = f"cv_{cand_id}_p{plan.pass_index}_{idx:02d}"
+                        cv_tok_str = ShardTokenEntity.mint_token(
+                            WorkerRole.B2_REGRESSION_ACTOR, step_no, sid, 1,
+                        )
+                        ctx.step_state.tokens[cv_tok_str] = ShardTokenEntity(
+                            token=cv_tok_str,
+                            role=WorkerRole.B2_REGRESSION_ACTOR,
+                            shard_id=sid,
+                            attempt=1,
+                            status=TokenStatus.ISSUED,
+                            keys=ch,
+                            target_generation_id=cand_gen_id,
+                            issued_at=now,
+                            candidate_id=cand_id,
+                            pass_index=plan.pass_index,
+                            model_profile=actual_cv_prof,
+                            requested_model_profile=req_cv_prof,
+                            fallback_reason=cv_fb_reason,
+                            eval_track_override=EvalTrack.CONSOLIDATION_VERIFY,
+                        )
             ctx.step_state.sub_phase = StepSubPhase.CONSOLIDATION_VERIFYING
 
-        self._state_repo.commit_step_state(
-            avatar, ctx.experiment, ctx.step_state, expected_revision=ctx.experiment.revision,
+        try:
+            self._state_repo.commit_step_state(
+                avatar, ctx.experiment, ctx.step_state, expected_revision=ctx.experiment.revision,
+            )
+        except Exception:
+            # 乐观锁或状态持久化失败时，仅撤回未生效的候选拷贝并完整保留草稿沙箱供安全重试
+            self._snapshot_repo.cleanup_sealed_candidate_only(
+                avatar, ctx.experiment, step_no, version, candidate_id=cand_id,
+            )
+            raise
+        self._snapshot_repo.cleanup_workspace(
+            avatar, ctx.experiment, step_no, candidate_id=cand_id,
         )
         return CandidateCommitResult(
             step=step_no,

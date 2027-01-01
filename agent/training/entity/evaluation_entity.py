@@ -109,8 +109,12 @@ class PredictionShardEntity:
     candidate_id: str = "main"
     #: 评测遍次（1 基）。
     pass_index: int = 1
-    #: 执行该作答分片的模型档案编码。
+    #: 实际执行该作答分片的模型档案编码。
     model_profile: str = ""
+    #: 原本请求执行的模型档案编码（发生额度兜底时保留原值）。
+    requested_model_profile: str = ""
+    #: 触发额度兜底时的结构化原因说明。
+    fallback_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -191,8 +195,12 @@ class ScoreShardEntity:
     candidate_id: str = "main"
     #: 对应被评答卷的评测遍次（1 基）。
     pass_index: int = 1
-    #: 对应被评答卷或裁判的模型档案编码。
+    #: 实际执行该裁判分片的模型档案编码。
     model_profile: str = ""
+    #: 原本请求执行的裁判模型档案编码（发生额度兜底时保留原值）。
+    requested_model_profile: str = ""
+    #: 触发额度兜底时的结构化原因说明。
+    fallback_reason: str | None = None
 
 
 @dataclass(frozen=True)

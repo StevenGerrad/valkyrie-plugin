@@ -44,6 +44,8 @@ class ProvenanceSourceAnchor:
     locator: str
     #: 资料原始发布日期（如 `2021-06-07`）。
     published_date: str
+    #: 可选简短证据归因备注（`<= 40` 字，说明该片段支撑哪条核心判断）。
+    claim_note: str = ""
 
 
 @dataclass(frozen=True)

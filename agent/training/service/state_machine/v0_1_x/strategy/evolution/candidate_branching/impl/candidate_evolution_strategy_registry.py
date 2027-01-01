@@ -16,6 +16,9 @@ from agent.training.service.state_machine.v0_1_x.strategy.evolution.candidate_br
 from agent.training.service.state_machine.v0_1_x.strategy.evolution.candidate_branching.impl.conditional_local_pareto_k2_evolution_strategy import (
     ConditionalLocalParetoK2EvolutionStrategy,
 )
+from agent.training.service.state_machine.v0_1_x.strategy.evolution.candidate_branching.impl.multi_extractor_single_architect_evolution_strategy import (
+    MultiExtractorSingleArchitectEvolutionStrategy,
+)
 from agent.training.service.state_machine.v0_1_x.strategy.evolution.candidate_branching.impl.single_trajectory_evolution_strategy import (
     SingleTrajectoryEvolutionStrategy,
 )
@@ -29,6 +32,7 @@ def build_default_candidate_evolution_strategies() -> dict[
         SingleTrajectoryEvolutionStrategy(),
         AlwaysParallelBestOfKEvolutionStrategy(),
         ConditionalLocalParetoK2EvolutionStrategy(),
+        MultiExtractorSingleArchitectEvolutionStrategy(),
     )
     return {item.get_code(): item for item in items}
 

@@ -13,6 +13,16 @@ from agent.training.entity.experiment_entity import (
     StepStateEntity,
     WorkerRole,
 )
+from agent.training.service.state_machine.v0_1_x.dto.v01_policy_model import (
+    V01StrategyPolicyEntity,
+)
+from agent.training.service.state_machine.v0_1_x.strategy.fallback.quota_fallback.dto.quota_fallback_strategy_dto import (
+    QuotaFallbackStrategyCode,
+    ResolveQuotaFallbackParam,
+)
+from agent.training.service.state_machine.v0_1_x.strategy.fallback.quota_fallback.impl.quota_fallback_strategy_registry import (
+    resolve_quota_fallback_strategy,
+)
 from agent.training.storage.generation_snapshot_repository import (
     GenerationSnapshotRepository,
 )
@@ -111,7 +121,7 @@ def resolve_token_max_as_of(
     step_entity = catalog.get_step(step_state.step)
     step_ceiling = step_entity.published_to if step_entity is not None else None
 
-    if token.role == WorkerRole.B1_TRAINER:
+    if token.role in (WorkerRole.B1_TRAINER, WorkerRole.B1_EXTRACTOR):
         return format_cst_iso(step_ceiling) if step_ceiling is not None else None
 
     if token.role == WorkerRole.R1_REPAIRER:
@@ -152,6 +162,11 @@ def resolve_v01_sandbox_dirs(
     """按 `0.1.x` 七类角色槽位与候选标识实时解析 `(allowed_read_dir, allowed_write_dir)`。"""
     if token.role in (WorkerRole.A2_FORWARD_JUDGE, WorkerRole.B3_REGRESSION_JUDGE):
         return None, None
+    if token.role == WorkerRole.B1_EXTRACTOR:
+        wdir = snapshot_repo.step_workspace_dir(
+            avatar, experiment, step_state.step, candidate_id=token.candidate_id,
+        )
+        return wdir, None
     if token.role in (
         WorkerRole.B1_TRAINER,
         WorkerRole.R1_REPAIRER,
@@ -176,3 +191,49 @@ def resolve_v01_sandbox_dirs(
             candidate_id=token.candidate_id,
         ), None
     return None, None
+
+
+def resolve_model_with_circuit_breaker(
+    experiment: ExperimentEntity,
+    v01_policy: V01StrategyPolicyEntity,
+    requested_profile: str,
+    *,
+    now: datetime,
+    peer_profiles: tuple[str, ...] = (),
+    seed: str = "",
+) -> tuple[str, str, str | None]:
+    """在签发令牌前检查熔断冷却表；若请求档案尚在冷却期，按兜底策略自动解析健康替补模型。
+
+    :param experiment: 当前实验主实体（含 `exhausted_profiles` 熔断冷却表）。
+    :param v01_policy: 当前生效的 `v0.1.x` 策略配置。
+    :param requested_profile: 策略原本请求的模型档案编码。
+    :param now: 当前 UTC 时间戳。
+    :param peer_profiles: 同分片/同题其他并发遍次正在使用的模型档案（用于尽量保持异构）。
+    :param seed: 确定性随机种子。
+    :returns: `(actual_model_profile, requested_model_profile, fallback_reason)` 三元组。
+    """
+    if not requested_profile:
+        return "", "", None
+    exhausted = experiment.active_exhausted_profiles(now)
+    if requested_profile not in exhausted:
+        return requested_profile, requested_profile, None
+    if v01_policy.quota_fallback_strategy == QuotaFallbackStrategyCode.FAIL_FAST:
+        return requested_profile, requested_profile, None
+
+    fb_strategy = resolve_quota_fallback_strategy(v01_policy.quota_fallback_strategy)
+    res = fb_strategy.resolve_fallback(
+        ResolveQuotaFallbackParam(
+            requested_model_profile=requested_profile,
+            fallback_model_profiles=v01_policy.fallback_model_profiles,
+            exhausted_profiles=exhausted,
+            peer_model_profiles=peer_profiles,
+            seed=seed,
+        ),
+    )
+    if res.should_fallback and res.selected_model_profile:
+        return (
+            res.selected_model_profile,
+            requested_profile,
+            f"circuit_breaker_active ({res.reason})",
+        )
+    return requested_profile, requested_profile, None

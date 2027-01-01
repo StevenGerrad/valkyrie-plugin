@@ -17,6 +17,7 @@ from collections import Counter, defaultdict
 import json
 from pathlib import Path
 import re
+from statistics import median
 from typing import Any
 
 #: 场景稿中不代表具体公司/个股的通用分类键。
@@ -26,11 +27,18 @@ GENERIC_TOPICS: frozenset[str] = frozenset(
 
 
 def _find_project_root() -> Path:
-    """从当前脚本路径向上定位仓库根目录（包含 `dataset/` 与 `training/`）。
+    """从当前脚本路径向上定位仓库根目录（同时包含 `pyproject.toml`、`dataset/` 与 `training/`）。
 
     :returns: 项目根目录绝对路径。
     """
     current = Path(__file__).resolve()
+    for parent in current.parents:
+        if (
+            (parent / "pyproject.toml").is_file()
+            and (parent / "dataset").is_dir()
+            and (parent / "training").is_dir()
+        ):
+            return parent
     for parent in current.parents:
         if (parent / "dataset").is_dir() and (parent / "training").is_dir():
             return parent
@@ -100,41 +108,77 @@ def _load_dataset_context(
 
 
 def _load_eval_records(exp_dir: Path) -> dict[str, list[dict[str, Any]]]:
-    """读取实验全部步骤的前向与历史回归答卷及判分记录。
+    """读取实验全部步骤的前向、回归、R1回补验证与S1整理验收答卷及判分记录（原生支持 `0.1.x` 多遍与兜底留痕）。
 
     :param exp_dir: 单次实验持久化目录。
-    :returns: 按 `forward` 与 `regression` 分组的题目评测记录列表。
+    :returns: 按轨道分组的题目评测记录列表。
     """
-    records: dict[str, list[dict[str, Any]]] = {"forward": [], "regression": []}
+    records: dict[str, list[dict[str, Any]]] = {
+        "forward": [],
+        "regression": [],
+        "repair_verify": [],
+        "consolidation_verify": [],
+    }
     steps_dir = exp_dir / "steps"
     if not steps_dir.is_dir():
         return records
 
+    track_dirs = (
+        ("forward", "forward_eval"),
+        ("regression", "regression_eval"),
+        ("repair_verify", "repair_verify_eval"),
+        ("consolidation_verify", "consolidation_verify_eval"),
+    )
     for step_dir in sorted(steps_dir.glob("step_*")):
         step_num = int(step_dir.name.split("_")[1])
-        for track, sub in (("forward", "forward_eval"), ("regression", "regression_eval")):
+        for track, sub in track_dirs:
             scores_dir = step_dir / sub / "scores"
             preds_dir = step_dir / sub / "predictions"
             if not scores_dir.is_dir():
                 continue
-            pred_map: dict[tuple[int, int], tuple[str, dict[str, Any]]] = {}
+            pred_map: dict[tuple[str, int, int, int], tuple[str, dict[str, Any], dict[str, Any]]] = {}
+            pred_fallback_map: dict[tuple[int, int], tuple[str, dict[str, Any], dict[str, Any]]] = {}
             if preds_dir.is_dir():
                 for pf in sorted(preds_dir.glob("*.json")):
                     pdata = json.loads(pf.read_text(encoding="utf-8"))
+                    p_cand = str(pdata.get("candidate_id", "main"))
+                    p_pass = int(pdata.get("pass_index", 1))
+                    p_meta = {
+                        "actual_model_profile": str(pdata.get("actual_model_profile") or pdata.get("model_profile", "")),
+                        "requested_model_profile": str(pdata.get("requested_model_profile") or pdata.get("model_profile", "")),
+                        "fallback_reason": pdata.get("fallback_reason"),
+                    }
                     for ans in pdata.get("answers", []):
                         key = (int(ans["key"]["seq"]), int(ans["key"]["sample_index"]))
-                        pred_map[key] = (str(pf), ans)
+                        pred_map[(p_cand, p_pass, key[0], key[1])] = (str(pf), ans, p_meta)
+                        pred_fallback_map[key] = (str(pf), ans, p_meta)
             for sf in sorted(scores_dir.glob("*.json")):
                 sdata = json.loads(sf.read_text(encoding="utf-8"))
+                s_cand = str(sdata.get("candidate_id", "main"))
+                s_pass = int(sdata.get("pass_index", 1))
+                j_actual = str(sdata.get("actual_model_profile") or sdata.get("model_profile", ""))
+                j_req = str(sdata.get("requested_model_profile") or sdata.get("model_profile", ""))
+                j_fb = sdata.get("fallback_reason")
                 for q in sdata.get("scores", []):
                     key = (int(q["key"]["seq"]), int(q["key"]["sample_index"]))
-                    pred_file, pred_obj = pred_map.get(key, ("", {}))
+                    pred_file, pred_obj, p_meta = pred_map.get(
+                        (s_cand, s_pass, key[0], key[1]),
+                        pred_fallback_map.get(key, ("", {}, {})),
+                    )
                     records[track].append(
                         {
                             "step": step_num,
                             "score_file": str(sf),
                             "pred_file": pred_file,
                             "shard_id": sf.stem,
+                            "candidate_id": s_cand,
+                            "pass_index": s_pass,
+                            "actor_model_profile": p_meta.get("actual_model_profile", ""),
+                            "actor_requested_profile": p_meta.get("requested_model_profile", ""),
+                            "actor_fallback_reason": p_meta.get("fallback_reason"),
+                            "judge_model_profile": j_actual,
+                            "judge_requested_profile": j_req,
+                            "judge_fallback_reason": j_fb,
                             "seq": key[0],
                             "sample_index": key[1],
                             "noise_flag": bool(q.get("noise_flag", False)),
@@ -146,25 +190,44 @@ def _load_eval_records(exp_dir: Path) -> dict[str, list[dict[str, Any]]]:
 
 
 def _score_question(rec: dict[str, Any]) -> float | None:
-    """计算单道评测题的有效得分（`hit=1.0`, `partial=0.5`, `miss=0.0`）。
+    """按官方 `0.5 * conclusion + 0.5 * reason` 权重口径实时计算单题得分（与 `QuestionScoreEntity` 100% 对齐）。
 
     :param rec: 单题评测记录。
     :returns: 区间 `[0.0, 1.0]` 的题目得分；若为噪声题或无可判采分点则返回 `None`。
     """
     if rec.get("noise_flag"):
         return None
-    vals: list[float] = []
+    concl_vals: list[float] = []
+    reason_vals: list[float] = []
     for pt in rec.get("points", []):
         verdict = pt.get("verdict")
         if verdict == "unscorable":
             continue
         if verdict == "hit":
-            vals.append(1.0)
+            w = 1.0
         elif verdict == "partial":
-            vals.append(0.5)
+            w = 0.5
         elif verdict == "miss":
-            vals.append(0.0)
-    return (sum(vals) / len(vals)) if vals else None
+            w = 0.0
+        else:
+            continue
+        if str(pt.get("type", "")) == "conclusion":
+            concl_vals.append(w)
+        else:
+            reason_vals.append(w)
+    if not concl_vals and not reason_vals:
+        return None
+    concl_mean = (sum(concl_vals) / len(concl_vals)) if concl_vals else (sum(reason_vals) / len(reason_vals))
+    if reason_vals:
+        return 0.5 * concl_mean + 0.5 * (sum(reason_vals) / len(reason_vals))
+    return concl_mean
+
+
+def _aggregate_passes(vals: list[float]) -> float:
+    """按 `0.1.x` `2+1` 聚合口径：3 遍及以上取中位数，2 遍取均值，1 遍取原值。"""
+    if len(vals) >= 3:
+        return float(median(vals))
+    return sum(vals) / len(vals)
 
 
 def _summarize_experiment(
@@ -200,12 +263,16 @@ def _summarize_experiment(
 
     track_stats: dict[str, Any] = {}
     for track in ("forward", "regression"):
-        q_scores: list[float] = []
+        grouped_scores: dict[tuple[int, int, int], list[float]] = defaultdict(list)
+        by_actor_model: dict[str, list[float]] = defaultdict(list)
+        fallback_events = 0
         noise_cnt = 0
         unscorable_q = 0
         pt_counter: Counter[str] = Counter()
         type_counter: dict[str, Counter[str]] = defaultdict(Counter)
         for rec in records[track]:
+            if rec.get("actor_fallback_reason") or rec.get("judge_fallback_reason"):
+                fallback_events += 1
             if rec["noise_flag"]:
                 noise_cnt += 1
                 continue
@@ -213,13 +280,17 @@ def _summarize_experiment(
             if sc is None:
                 unscorable_q += 1
                 continue
-            q_scores.append(sc)
+            grouped_scores[(rec["step"], rec["seq"], rec["sample_index"])].append(sc)
+            act_prof = rec.get("actor_model_profile") or "unknown"
+            by_actor_model[act_prof].append(sc)
             for pt in rec["points"]:
                 verdict = str(pt.get("verdict", "unknown"))
                 pt_counter[verdict] += 1
                 ptype = str(pt.get("type", "unknown"))
                 type_counter[ptype][verdict] += 1
 
+        q_scores = [_aggregate_passes(vals) for vals in grouped_scores.values()]
+        pass3_triggered = sum(1 for vals in grouped_scores.values() if len(vals) >= 3)
         scorable_pts = pt_counter["hit"] + pt_counter["partial"] + pt_counter["miss"]
         lost_equiv = pt_counter["miss"] * 1.0 + pt_counter["partial"] * 0.5
         by_type = {}
@@ -234,8 +305,20 @@ def _summarize_experiment(
                     "hit_rate": round(cnt["hit"] / ts, 4),
                     "miss_rate": round(cnt["miss"] / ts, 4),
                 }
+        model_breakdown = {
+            prof: {
+                "passes": len(vals),
+                "mean": round(sum(vals) / len(vals), 4),
+                "zero_rate": round(sum(1 for x in vals if x == 0.0) / len(vals), 4),
+            }
+            for prof, vals in sorted(by_actor_model.items())
+            if prof != "unknown" or len(by_actor_model) == 1
+        }
         track_stats[track] = {
             "effective_questions": len(q_scores),
+            "raw_pass_records": sum(len(v) for v in grouped_scores.values()),
+            "pass3_arbitration_count": pass3_triggered,
+            "quota_fallback_records": fallback_events,
             "noise_questions": noise_cnt,
             "unscorable_questions": unscorable_q,
             "question_mean": round(sum(q_scores) / len(q_scores), 4) if q_scores else None,
@@ -248,6 +331,7 @@ def _summarize_experiment(
             "partial": pt_counter["partial"],
             "miss": pt_counter["miss"],
             "by_point_type": by_type,
+            "by_actor_model": model_breakdown,
         }
 
     # 2. 前向新老标的泛化切分
@@ -567,6 +651,11 @@ def _summarize_experiment(
             "total": audit_total,
             "failed": audit_fails,
             "thinking_verified": thinking_present if check_thinking else None,
+        },
+        "v01_auxiliary_tracks": {
+            "repair_verify_records": len(records.get("repair_verify", [])),
+            "consolidation_verify_records": len(records.get("consolidation_verify", [])),
+            "exhausted_profiles": exp_meta.get("exhausted_profiles", {}),
         },
     }
     return summary, records

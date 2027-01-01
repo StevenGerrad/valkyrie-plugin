@@ -129,7 +129,9 @@ class WorkerRole(StrEnum):
     A1_FORWARD_ACTOR = "A1_FORWARD_ACTOR"
     #: 轨道 A 前向新题独立判分者。
     A2_FORWARD_JUDGE = "A2_FORWARD_JUDGE"
-    #: 轨道 B 数字人增量训练者。
+    #: 轨道 B 异构只读知识提炼者（v0.1.1+ 多路提炼，零写树权限）。
+    B1_EXTRACTOR = "B1_EXTRACTOR"
+    #: 轨道 B 数字人增量训练者（单架构师统稿与写树）。
     B1_TRAINER = "B1_TRAINER"
     #: 轨道 B 训后历史回归盲测作答者。
     B2_REGRESSION_ACTOR = "B2_REGRESSION_ACTOR"
@@ -285,6 +287,29 @@ class ExperimentEntity:
     updated_at: datetime
     #: 版本专属策略扩展配置字典（0.0.x 为空，0.1.x 及未来版本按自身类型解析）。
     strategy_config: dict[str, Any] = field(default_factory=dict)
+    #: 跨厂商额度熔断冷却表（`profile_code -> 冷却截止 ISO 时间或 "permanent"`）。
+    exhausted_profiles: dict[str, str] = field(default_factory=dict)
+
+    def active_exhausted_profiles(self, now: datetime) -> frozenset[str]:
+        """实时过滤出当前仍处于额度熔断冷却期内的模型档案集合。
+
+        :param now: 当前 UTC 时间戳。
+        :returns: 仍处于冷却期的模型档案编码集合。
+        """
+        active: set[str] = set()
+        for prof, until_raw in self.exhausted_profiles.items():
+            if not prof:
+                continue
+            if until_raw == "permanent":
+                active.add(prof)
+                continue
+            try:
+                until_dt = datetime.fromisoformat(until_raw)
+                if until_dt > now:
+                    active.add(prof)
+            except ValueError:
+                active.add(prof)
+        return frozenset(active)
 
     def get_avatar_index(self) -> int:
         """读取所属数字人的整数标识。
@@ -344,8 +369,12 @@ class ShardTokenEntity:
     candidate_id: str = "main"
     #: 同一分片的重复评测遍次（1 基；`2+1` 仲裁补签时为 3）。
     pass_index: int = 1
-    #: 建议/绑定的模型档案编码（如 `deepseek_flash_default`、`codex_sol_low`）。
+    #: 建议/绑定的实际执行模型档案编码（如 `deepseek_v4_1_1214_flash_thinking`）。
     model_profile: str = ""
+    #: 原本请求执行的模型档案编码（未发生额度兜底时与 `model_profile` 一致）。
+    requested_model_profile: str = ""
+    #: 若触发了额度耗尽自动兜底，记录结构化切换原因。
+    fallback_reason: str | None = None
     #: 多候选回补时的算子提示（如 `"refine_exception"` / `"generalize_merge"`）。
     repair_operator: str = ""
     #: 可选覆盖的评测轨道（供 `REPAIR_VERIFY` / `CONSOLIDATION_VERIFY` 复用 B2/B3 令牌机制）。
@@ -384,6 +413,7 @@ class ShardTokenEntity:
         prefix_map: dict[WorkerRole, str] = {
             WorkerRole.A1_FORWARD_ACTOR: "a1",
             WorkerRole.A2_FORWARD_JUDGE: "a2",
+            WorkerRole.B1_EXTRACTOR: "b1e",
             WorkerRole.B1_TRAINER: "b1",
             WorkerRole.B2_REGRESSION_ACTOR: "b2",
             WorkerRole.B3_REGRESSION_JUDGE: "b3",
@@ -427,6 +457,8 @@ class StepStateEntity:
     repair_anchor_coords: tuple[QuestionCoord, ...] = ()
     #: S1 周期整理等价性验收锁定的抽样老题坐标元组。
     consolidation_verify_coords: tuple[QuestionCoord, ...] = ()
+    #: B1_EXTRACTOR 多路只读提炼笔记映射（`shard_id -> 结构化提炼字典`）。
+    extraction_notes: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def list_issued_tokens(self) -> list[ShardTokenEntity]:
         """筛选当前仍处于待执行（`ISSUED`）状态的全部活跃令牌。

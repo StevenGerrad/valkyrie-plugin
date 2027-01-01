@@ -18,10 +18,11 @@ class V01xTrainingMcpStdioTest(unittest.IsolatedAsyncioTestCase):
     async def test_v01x_stdio_tools_grouped_config_and_worker_mode(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             workspace = build_synthetic_workspace(Path(directory))
-            # 为 v0.1.0 准备合成空白骨架目录
-            sk_dir = workspace / "agent" / "training" / "skill" / "v0" / "v0_1" / "v0_1_0" / "distill-avatar" / "assets" / "avatar-skeleton"
-            sk_dir.mkdir(parents=True, exist_ok=True)
-            (sk_dir / "SKILL.md").write_text("# v0.1.0 Skeleton\n", encoding="utf-8")
+            # 为 v0.1.1 与 v0.1.0 准备合成空白骨架目录
+            for ver_dir in ("v0_1_0", "v0_1_1"):
+                sk_dir = workspace / "agent" / "training" / "skill" / "v0" / "v0_1" / ver_dir / "distill-avatar" / "assets" / "avatar-skeleton"
+                sk_dir.mkdir(parents=True, exist_ok=True)
+                (sk_dir / "SKILL.md").write_text(f"# {ver_dir} Skeleton\n", encoding="utf-8")
 
             params = StdioServerParameters(
                 command=sys.executable,
@@ -45,12 +46,14 @@ class V01xTrainingMcpStdioTest(unittest.IsolatedAsyncioTestCase):
                         "get_experiment_status",
                         "prepare_step",
                         "report_subagent_violation",
+                        "rebind_quota_fallback_token",
                         "evaluate_step_gate",
                         "get_exam_questions",
                         "submit_exam_predictions",
                         "get_scoring_packet",
                         "submit_exam_scores",
                         "get_training_info",
+                        "submit_extraction_note",
                         "get_repair_packet",
                         "get_consolidation_packet",
                         "commit_candidate_generation",
@@ -62,7 +65,11 @@ class V01xTrainingMcpStdioTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(def_res.structured_content["core_policy"]["actor_shard_size"], 5)
                 self.assertEqual(
                     def_res.structured_content["v01_policy"]["trainer_model_profile"],
-                    "gemini_4_helium_medium_host",
+                    "gemini_4_helium_high_host",
+                )
+                self.assertEqual(
+                    def_res.structured_content["v01_policy"]["judge_execution_strategy"],
+                    "cross_family_single_judge",
                 )
 
                 init_res = await client.call_tool(
@@ -106,7 +113,7 @@ class V01xTrainingMcpStdioTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(t_info.is_error)
                 self.assertEqual(t_info.structured_content["dataset_id"], "common_dataset")
 
-            # 验证 --mode worker 仅暴露 8 个子代理工具，物理屏蔽主代理管控工具
+            # 验证 --mode worker 仅暴露 9 个子代理工具，物理屏蔽主代理管控工具
             worker_params = StdioServerParameters(
                 command=sys.executable,
                 args=[
@@ -121,9 +128,10 @@ class V01xTrainingMcpStdioTest(unittest.IsolatedAsyncioTestCase):
             )
             async with Client(worker_params) as worker_client:
                 wtools = await worker_client.list_tools()
-                self.assertEqual(len(wtools.tools), 8)
+                self.assertEqual(len(wtools.tools), 9)
                 self.assertNotIn("init_experiment", {t.name for t in wtools.tools})
-                self.assertNotIn("get_default_experiment_config", {t.name for t in wtools.tools})
+                self.assertNotIn("rebind_quota_fallback_token", {t.name for t in wtools.tools})
+                self.assertIn("submit_extraction_note", {t.name for t in wtools.tools})
                 self.assertIn("get_repair_packet", {t.name for t in wtools.tools})
                 self.assertIn("get_consolidation_packet", {t.name for t in wtools.tools})
 

@@ -106,6 +106,7 @@ class GenerationSnapshotRepository(Protocol):
         version: GenerationVersionEntity,
         *,
         candidate_id: str | None = None,
+        remove_workspace: bool = True,
     ) -> str:
         """校验 `SKILL.md` 后写入版本实体元数据与文件哈希清单，并将草稿沙箱原子封存为只读候选。
 
@@ -113,9 +114,33 @@ class GenerationSnapshotRepository(Protocol):
         :param experiment: 实验身份索引。
         :param version: 待封存的数字人代际版本实体。
         :param candidate_id: 可选多候选沙箱标识。
+        :param remove_workspace: 是否在复制封存后立即清理草稿沙箱（`v0.1.x` 可延后至状态持久化成功后再删以保证原子性）。
         :returns: 封存后的只读候选 `skill` 目录规范路径字符串。
         :raises SubmissionValidationError: `SKILL.md` 缺失或内容为空。
         """
+        ...
+
+    def cleanup_workspace(
+        self,
+        avatar: ResolvedAvatarIndex,
+        experiment: ExperimentIndex,
+        step: int,
+        *,
+        candidate_id: str | None = None,
+    ) -> None:
+        """在状态机乐观锁持久化成功后清理指定候选的草稿工作区目录。"""
+        ...
+
+    def cleanup_sealed_candidate_only(
+        self,
+        avatar: ResolvedAvatarIndex,
+        experiment: ExperimentIndex,
+        step: int,
+        generation: GenerationIndex,
+        *,
+        candidate_id: str | None = None,
+    ) -> None:
+        """在状态持久化失败回滚时仅清理尚未提交生效的只读候选拷贝，完整保留原始草稿工作区。"""
         ...
 
     def promote_candidate(

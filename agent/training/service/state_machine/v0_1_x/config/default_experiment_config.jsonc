@@ -1,6 +1,6 @@
 {
   // ============================================================================
-  // 数字人滚动训练状态机 v0.1.x 默认业务配置（真源 JSONC，Python 代码内零默认值兜底）
+  // 数字人滚动训练状态机 v0.1.x 默认业务配置（v0.1.1 真源 JSONC，Python 代码内零默认值兜底）
   // ============================================================================
   // 读取与生效规则（严格两级解析，无第三级代码兜底）：
   //   1. 实验运行时优先读取该实验工作区下的 `training/<slug>/<experiment_id>/experiment_config.json`；
@@ -12,11 +12,11 @@
   "state_machine_version": "0.1.x",
 
   // ==================== 阶段 0：实验基础标识与范围默认值 ====================
-  // 绑定的实验驱动 Skill 三段式版本号（对应 agent/training/skill/v0/v0_1/v0_1_0/）
-  "skill_version": "v0.1.0",
+  // 绑定的实验驱动 Skill 三段式版本号（对应 agent/training/skill/v0/v0_1/v0_1_1/）
+  "skill_version": "v0.1.1",
   // 冷启动热身截止步号（0 表示不设热身步；热身步跳过 A1/B2，仅运行 B1 构建初版知识树）
   "warmup_end_step": 1,
-  // 默认规划最大推进步数（null 表示按冻结数据集总步数推进；正式实验建议在 init_experiment 时显式指定如 15 或 18）
+  // 默认规划最大推进步数（null 表示按冻结数据集总步数推进；正式实验建议在 init_experiment 时显式指定如 15）
   "max_step": null,
 
   // ==================== 核心共享策略与门禁细参（core_policy） ====================
@@ -77,7 +77,7 @@
     "max_forward_fail_streak": 3
   },
 
-  // ==================== v0.1.x 专属 7 族节点策略与全节点中等档默认模型（v01_policy） ====================
+  // ==================== v0.1.x 专属 8 族节点策略与三通道模型排布（v0.1.1 默认值） ====================
   "v01_policy": {
     // ---- 阶段 1：盲测作答执行策略（A1 / B2） ----
     // 全部可选项：
@@ -91,38 +91,46 @@
     "eval_repeat_k": 2,
     // same_tier_adaptive_2_plus_1 触发第 3 遍仲裁的单题分差阈值
     "eval_disagreement_threshold": 0.25,
-    // 作答多模型档案列表（统一采用三家各自的中等子代理档位；2+1 规则：[0]=Pass1，[1]=Pass2，[-1]=Pass3 仲裁）
+    // 作答多模型档案列表（v0.1.1 席位对调：[0]=Pass1 DeepSeek Flash ∥ [1]=Pass2 Gemini Medium → [-1]=Pass3 GPT-6.1-Sol low 仲裁）
     "eval_model_profiles": [
       "deepseek_v4_1_1214_flash_thinking",
-      "codex_gpt_6_1_terra_medium",
-      "gemini_4_helium_medium_host"
+      "gemini_4_helium_medium_host",
+      "codex_gpt_6_1_sol_low"
     ],
 
     // ---- 阶段 2：独立裁判执行策略（A2 / B3） ----
     // 全部可选项：
-    //   - "subagent_api_t0_single"     : 【推荐】经 valkyrie-subagent 并发池执行单遍独立判分
+    //   - "cross_family_single_judge"  : 【v0.1.1 推荐默认】按答卷模型家族 1:1 跨家族错位单判（零笛卡尔积、0 Codex 消耗、消除自评偏好）
+    //   - "subagent_api_t0_single"     : 经 valkyrie-subagent 并发池执行单遍独立判分
     //   - "host_subagent_single"       : 宿主子代理单遍判分
     //   - "host_subagent_double_check" : 宿主双遍判分 + 分歧复核
     //   - "multi_judge_panel"          : 多模型裁判团交叉校准
-    "judge_execution_strategy": "subagent_api_t0_single",
-    // 独立裁判默认模型档案列表（与作答对齐采用 DeepSeek-V4.1-1214-Flash 思考中等档，后续可按需降档至 nothink）
+    "judge_execution_strategy": "cross_family_single_judge",
+    // 跨家族独立裁判池：DeepSeek 答卷 -> Gemini Helium Low 判；Gemini/Codex 答卷 -> DeepSeek Flash 判
     "judge_model_profiles": [
-      "deepseek_v4_1_1214_flash_thinking"
+      "deepseek_v4_1_1214_flash_thinking",
+      "gemini_4_helium_low_host"
     ],
 
     // ---- 阶段 3 & 5：候选知识并行演化策略（B1 / R1）与写角色默认模型 ----
     // 全部可选项：
-    //   - "conditional_local_pareto_k2" : 【推荐】B1 常规单路省流；触发 R1 时并发双路互补（细化例外 || 向上合并）并帕累托择优
-    //   - "single_trajectory"           : 旧版全流程单路串行
-    //   - "always_parallel_best_of_k"   : 每步 B1 与 R1 均始终并发演化 candidate_parallel_k 份候选
-    "candidate_evolution_strategy": "conditional_local_pareto_k2",
+    //   - "multi_extractor_single_architect" : 【v0.1.1 推荐默认】B1 双路异构只读提炼（DeepSeek ∥ Codex Sol）+ 单架构师统稿写树（Gemini High）；R1 延续双路帕累托择优
+    //   - "conditional_local_pareto_k2"      : B1 单路省流；R1 并发双路互补并帕累托择优
+    //   - "single_trajectory"                : 旧版全流程单路串行
+    //   - "always_parallel_best_of_k"        : 每步 B1 与 R1 均始终并发演化 candidate_parallel_k 份候选
+    "candidate_evolution_strategy": "multi_extractor_single_architect",
+    // B1_EXTRACTOR 异构只读提炼员列表（0 写树权限，产出结构化笔记供单架构师综合归纳）
+    "extractor_model_profiles": [
+      "deepseek_v4_1_1214_flash_thinking",
+      "codex_gpt_6_1_sol_medium"
+    ],
     // 多候选并发演化路数 K（供 always_parallel_best_of_k 使用）
     "candidate_parallel_k": 2,
-    // B1 增量知识蒸馏默认模型档案（Gemini 4 Helium 中等档）
-    "trainer_model_profile": "gemini_4_helium_medium_host",
-    // R1 回归错题回补默认双路异构模型档案（分支 A 细化例外 || 分支 B 向上合并，均为中等子代理档）
+    // B1 增量知识蒸馏单架构师默认模型档案（Gemini 4 Helium 高思考档，15 步仅 15 次调用）
+    "trainer_model_profile": "gemini_4_helium_high_host",
+    // R1 回归错题回补默认双路异构模型档案（分支 A GPT-6.1-Sol 细化例外 ∥ 分支 B Gemini Medium 向上合并）
     "repairer_model_profiles": [
-      "codex_gpt_6_1_terra_medium",
+      "codex_gpt_6_1_sol_medium",
       "gemini_4_helium_medium_host"
     ],
 
@@ -164,11 +172,38 @@
     "consolidation_gate_strategy": "mean_non_degrading_zero_new_miss",
     // 整理验收允许的最大新增失分题数量（原 >=0.5 而整理后 <0.5）
     "consolidation_max_new_misses": 0,
-    // S1 周期睡眠整理默认模型档案（GPT-6.1-Terra 中等档）
-    "consolidator_model_profile": "codex_gpt_6_1_terra_medium",
+    // S1 整理等价验收从已回归老题池抽取的样本数上限（优先命中被 S1 改写的关联规则）
+    "consolidation_verify_sample_size": 8,
+    // S1 周期睡眠整理默认模型档案（GPT-6.1-Sol 中等档，配合 -s workspace-write）
+    "consolidator_model_profile": "codex_gpt_6_1_sol_medium",
+
+    // ---- 全链路通用：跨厂商额度耗尽熔断与自动兜底策略 ----
+    // 全部可选项：
+    //   - "fixed_fallback"      : 【v0.1.1 推荐默认】命中真额度限流时按 fallback_model_profiles 优先级顺延接管并留痕
+    //   - "fail_fast"           : 立即报错停批等待人工介入
+    //   - "healthy_pool_random" : 从健康兜底池按确定性哈希抽取替补模型
+    "quota_fallback_strategy": "fixed_fallback",
+    // 跨厂商兜底优先级池：Codex 触及限额时头号由 DeepSeek-V4-Pro (Thinking) 无缝顶替
+    "fallback_model_profiles": [
+      "deepseek_v4_pro_thinking",
+      "gemini_4_helium_medium_host",
+      "deepseek_v4_1_1214_flash_thinking"
+    ],
+    // 熔断冷却分钟数（默认 300 分钟对齐 5 小时窗口；0 表示本实验永久跳过该已耗尽档案）
+    "quota_cooldown_minutes": 300,
+
+    // ---- 三层软粒度体检水位（仅向 B1/S1 输出结构健康信号，不作为硬报错红线） ----
+    // L3 单条胖规则软预警字数阈值
+    "fat_rule_chars_warning": 700,
+    // L3 单条胖规则内含 `【局部...】` 子段软预警条数阈值
+    "fat_rule_subclauses_warning": 3,
+    // L2 非时间窗中文子流程文件规则条数软预警阈值
+    "workflow_max_rules_warning": 12,
+    // L2 非时间窗中文子流程文件正文字数软预警阈值
+    "workflow_max_chars_warning": 8500,
 
     // ---- 主代理编排器记录（留痕用） ----
     // 默认记录主代理运行的规范模型全称（可在 init_experiment 时按实际会话模型覆盖）
-    "orchestrator_model_name": "Gemini 4 Helium (Medium)"
+    "orchestrator_model_name": "Gemini 4 Neon (High)"
   }
 }

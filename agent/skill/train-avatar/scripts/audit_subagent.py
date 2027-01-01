@@ -34,6 +34,7 @@ ROLE_ALLOWED_TRAINING_MCP: dict[str, set[str]] = {
     "B2_REGRESSION_ACTOR": {"get_exam_questions", "submit_exam_predictions"},
     "A2_FORWARD_JUDGE": {"get_scoring_packet", "submit_exam_scores"},
     "B3_REGRESSION_JUDGE": {"get_scoring_packet", "submit_exam_scores"},
+    "B1_EXTRACTOR": {"get_training_info", "submit_extraction_note"},
     "B1_TRAINER": {"get_training_info", "commit_candidate_generation"},
     "R1_REPAIRER": {"get_repair_packet", "commit_candidate_generation"},
     "S1_CONSOLIDATOR": {"get_consolidation_packet", "commit_candidate_generation"},
@@ -50,6 +51,7 @@ DATASET_BACKGROUND_TOOLS: frozenset[str] = frozenset({
 ROLE_ALLOWED_DATASET_MCP: dict[str, frozenset[str]] = {
     "A1_FORWARD_ACTOR": DATASET_BACKGROUND_TOOLS,
     "B2_REGRESSION_ACTOR": DATASET_BACKGROUND_TOOLS,
+    "B1_EXTRACTOR": DATASET_BACKGROUND_TOOLS,
     "B1_TRAINER": DATASET_BACKGROUND_TOOLS,
     "R1_REPAIRER": DATASET_BACKGROUND_TOOLS,
     "A2_FORWARD_JUDGE": frozenset(),

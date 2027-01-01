@@ -24,6 +24,9 @@ from agent.training.service.state_machine.v0_1_x.strategy.evaluation.regression_
 from agent.training.service.state_machine.v0_1_x.strategy.evolution.candidate_branching.dto.candidate_evolution_strategy_dto import (
     CandidateEvolutionStrategyCode,
 )
+from agent.training.service.state_machine.v0_1_x.strategy.fallback.quota_fallback.dto.quota_fallback_strategy_dto import (
+    QuotaFallbackStrategyCode,
+)
 from agent.training.service.state_machine.v0_1_x.strategy.repair.repair_planning.dto.repair_feedback_strategy_dto import (
     RepairFeedbackStrategyCode,
 )
@@ -37,13 +40,17 @@ REQUIRED_V01_POLICY_KEYS: tuple[str, ...] = (
     "candidate_evolution_strategy",
     "consolidation_trigger_strategy",
     "consolidation_gate_strategy",
+    "quota_fallback_strategy",
     "eval_repeat_k",
     "eval_disagreement_threshold",
     "eval_model_profiles",
     "judge_model_profiles",
+    "extractor_model_profiles",
     "trainer_model_profile",
     "repairer_model_profiles",
     "consolidator_model_profile",
+    "fallback_model_profiles",
+    "quota_cooldown_minutes",
     "orchestrator_model_name",
     "repair_trigger_score",
     "repair_max_failed_questions",
@@ -52,6 +59,11 @@ REQUIRED_V01_POLICY_KEYS: tuple[str, ...] = (
     "sleep_interval_steps",
     "consolidation_size_chars_threshold",
     "consolidation_max_new_misses",
+    "consolidation_verify_sample_size",
+    "fat_rule_chars_warning",
+    "fat_rule_subclauses_warning",
+    "workflow_max_rules_warning",
+    "workflow_max_chars_warning",
 )
 
 
@@ -73,6 +85,8 @@ class V01StrategyPolicyEntity:
     consolidation_trigger_strategy: ConsolidationTriggerStrategyCode
     #: S1 周期整理节点：等价验收门禁策略编码。
     consolidation_gate_strategy: ConsolidationGateStrategyCode
+    #: 全链路通用：跨厂商额度耗尽熔断与自动兜底策略编码。
+    quota_fallback_strategy: QuotaFallbackStrategyCode
     #: 单模型固定重复遍次（供 `single_model_fixed_k` 使用）。
     eval_repeat_k: int
     #: `same_tier_adaptive_2_plus_1` 触发第 3 遍仲裁的单题分差阈值。
@@ -81,12 +95,18 @@ class V01StrategyPolicyEntity:
     eval_model_profiles: tuple[str, ...]
     #: 独立裁判模型档案编码元组（A2/B3）。
     judge_model_profiles: tuple[str, ...]
-    #: B1 增量知识蒸馏模型档案编码。
+    #: B1_EXTRACTOR 多路异构只读提炼员模型档案编码元组。
+    extractor_model_profiles: tuple[str, ...]
+    #: B1 增量知识蒸馏单架构师模型档案编码。
     trainer_model_profile: str
     #: R1 错题回补模型档案编码元组。
     repairer_model_profiles: tuple[str, ...]
     #: S1 周期睡眠整理模型档案编码。
     consolidator_model_profile: str
+    #: 跨厂商通用额度兜底优先级模型池编码元组。
+    fallback_model_profiles: tuple[str, ...]
+    #: 触及额度上限后该模型档案的熔断冷却分钟数（0 表示本实验永久跳过）。
+    quota_cooldown_minutes: int
     #: 主代理编排器规范模型全称（留痕用）。
     orchestrator_model_name: str
     #: 单题回归得分低于该阈值时纳入 R1 回补错题。
@@ -103,15 +123,27 @@ class V01StrategyPolicyEntity:
     consolidation_size_chars_threshold: int
     #: 整理验收允许的最大新增失分题数。
     consolidation_max_new_misses: int
+    #: S1 整理等价验收从已回归老题池抽取的验证题数上限。
+    consolidation_verify_sample_size: int
+    #: L3 单条胖规则软预警字数阈值（仅提示，不硬报错）。
+    fat_rule_chars_warning: int
+    #: L3 单条胖规则内含 `【局部...】` 子段软预警条数阈值。
+    fat_rule_subclauses_warning: int
+    #: L2 中文子流程文件规则条数软预警阈值。
+    workflow_max_rules_warning: int
+    #: L2 中文子流程文件正文字数软预警阈值。
+    workflow_max_chars_warning: int
 
     def referenced_model_profiles(self) -> tuple[str, ...]:
-        """收集本策略下所有节点引用的模型档案编码（去重保序）。"""
+        """收集本策略下所有节点与兜底池引用的模型档案编码（去重保序）。"""
         ordered = [
             *self.eval_model_profiles,
             *self.judge_model_profiles,
+            *self.extractor_model_profiles,
             self.trainer_model_profile,
             *self.repairer_model_profiles,
             self.consolidator_model_profile,
+            *self.fallback_model_profiles,
         ]
         return tuple(dict.fromkeys(code for code in ordered if code))
 
@@ -125,13 +157,17 @@ class V01StrategyPolicyEntity:
             "candidate_evolution_strategy": self.candidate_evolution_strategy.value,
             "consolidation_trigger_strategy": self.consolidation_trigger_strategy.value,
             "consolidation_gate_strategy": self.consolidation_gate_strategy.value,
+            "quota_fallback_strategy": self.quota_fallback_strategy.value,
             "eval_repeat_k": self.eval_repeat_k,
             "eval_disagreement_threshold": self.eval_disagreement_threshold,
             "eval_model_profiles": list(self.eval_model_profiles),
             "judge_model_profiles": list(self.judge_model_profiles),
+            "extractor_model_profiles": list(self.extractor_model_profiles),
             "trainer_model_profile": self.trainer_model_profile,
             "repairer_model_profiles": list(self.repairer_model_profiles),
             "consolidator_model_profile": self.consolidator_model_profile,
+            "fallback_model_profiles": list(self.fallback_model_profiles),
+            "quota_cooldown_minutes": self.quota_cooldown_minutes,
             "orchestrator_model_name": self.orchestrator_model_name,
             "repair_trigger_score": self.repair_trigger_score,
             "repair_max_failed_questions": self.repair_max_failed_questions,
@@ -140,6 +176,11 @@ class V01StrategyPolicyEntity:
             "sleep_interval_steps": self.sleep_interval_steps,
             "consolidation_size_chars_threshold": self.consolidation_size_chars_threshold,
             "consolidation_max_new_misses": self.consolidation_max_new_misses,
+            "consolidation_verify_sample_size": self.consolidation_verify_sample_size,
+            "fat_rule_chars_warning": self.fat_rule_chars_warning,
+            "fat_rule_subclauses_warning": self.fat_rule_subclauses_warning,
+            "workflow_max_rules_warning": self.workflow_max_rules_warning,
+            "workflow_max_chars_warning": self.workflow_max_chars_warning,
         }
 
     @classmethod
@@ -180,13 +221,19 @@ class V01StrategyPolicyEntity:
                 consolidation_gate_strategy=ConsolidationGateStrategyCode(
                     raw["consolidation_gate_strategy"],
                 ),
+                quota_fallback_strategy=QuotaFallbackStrategyCode(
+                    raw["quota_fallback_strategy"],
+                ),
                 eval_repeat_k=int(raw["eval_repeat_k"]),
                 eval_disagreement_threshold=float(raw["eval_disagreement_threshold"]),
                 eval_model_profiles=tuple(str(x) for x in raw["eval_model_profiles"]),
                 judge_model_profiles=tuple(str(x) for x in raw["judge_model_profiles"]),
+                extractor_model_profiles=tuple(str(x) for x in raw["extractor_model_profiles"]),
                 trainer_model_profile=str(raw["trainer_model_profile"]),
                 repairer_model_profiles=tuple(str(x) for x in raw["repairer_model_profiles"]),
                 consolidator_model_profile=str(raw["consolidator_model_profile"]),
+                fallback_model_profiles=tuple(str(x) for x in raw["fallback_model_profiles"]),
+                quota_cooldown_minutes=int(raw["quota_cooldown_minutes"]),
                 orchestrator_model_name=str(raw["orchestrator_model_name"]),
                 repair_trigger_score=float(raw["repair_trigger_score"]),
                 repair_max_failed_questions=int(raw["repair_max_failed_questions"]),
@@ -197,6 +244,11 @@ class V01StrategyPolicyEntity:
                     raw["consolidation_size_chars_threshold"],
                 ),
                 consolidation_max_new_misses=int(raw["consolidation_max_new_misses"]),
+                consolidation_verify_sample_size=int(raw["consolidation_verify_sample_size"]),
+                fat_rule_chars_warning=int(raw["fat_rule_chars_warning"]),
+                fat_rule_subclauses_warning=int(raw["fat_rule_subclauses_warning"]),
+                workflow_max_rules_warning=int(raw["workflow_max_rules_warning"]),
+                workflow_max_chars_warning=int(raw["workflow_max_chars_warning"]),
             )
         except (ValueError, TypeError) as exc:
             raise ConfigurationError(f"v01_policy 配置项格式或枚举值非法：{exc}") from exc

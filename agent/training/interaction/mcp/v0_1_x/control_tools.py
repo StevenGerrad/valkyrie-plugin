@@ -19,6 +19,8 @@ from agent.training.service.state_machine.v0_1_x.dto.training_control_service_dt
     NonNegativeInt,
     PositiveInt,
     PrepareStepParam,
+    QuotaFallbackRebindDetail,
+    RebindQuotaFallbackParam,
     ReportViolationParam,
     SkillVersionText,
     SlugIdentifier,
@@ -50,7 +52,7 @@ def register_v01_control_tools(
     @server.tool(
         description=(
             "【主代理专用 · 0.1.x】只读读取外置 default_experiment_config.jsonc 默认业务配置、"
-            "规范全称模型快照、子代理运行护栏默认值及全部 9 族策略可选枚举项（阶段 0 规划必调）。"
+            "规范全称模型快照、子代理运行护栏默认值及全部 10 族策略可选枚举项（阶段 0 规划必调）。"
         ),
     )
     async def get_default_experiment_config() -> DefaultExperimentConfigDetail:
@@ -143,6 +145,32 @@ def register_v01_control_tools(
                 ReportViolationParam(
                     expected_revision=expected_revision,
                     violation_reason=violation_reason,
+                ),
+            )
+
+    @server.tool(
+        description=(
+            "【主代理专用 · 0.1.x】当某子代理通道触发真额度耗尽/429限流时，将该模型档案加入冷却熔断表并按"
+            " quota_fallback_strategy 无缝重绑至健康兜底模型（优先 DeepSeek-V4-Pro），留痕 requested/actual_model_profile；"
+            "严禁对越界/400/参数错误触发兜底。"
+        ),
+    )
+    async def rebind_quota_fallback_token(
+        avatar_id: LocalId,
+        experiment_id: SlugIdentifier,
+        dispatch_token: TokenText,
+        expected_revision: PositiveInt,
+        quota_error: Annotated[str, Field(min_length=1, max_length=2000)],
+    ) -> QuotaFallbackRebindDetail:
+        """触发额度耗尽熔断并为分片无缝重签健康兜底模型令牌。"""
+        with log_run(), error_guard():
+            return await control_service.rebind_quota_fallback_token(
+                require_avatar(avatar_id),
+                make_experiment_id(experiment_id),
+                make_token_id(dispatch_token),
+                RebindQuotaFallbackParam(
+                    expected_revision=expected_revision,
+                    quota_error=quota_error,
                 ),
             )
 

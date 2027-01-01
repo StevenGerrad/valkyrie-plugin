@@ -104,6 +104,7 @@ class LocalExperimentStateRepository:
                 "regression_cochran_target_size": pol.regression_cochran_target_size,
             },
             "strategy_config": dict(entity.strategy_config),
+            "exhausted_profiles": dict(entity.exhausted_profiles),
             "revision": entity.revision,
             "created_at": entity.created_at.isoformat(),
             "updated_at": entity.updated_at.isoformat(),
@@ -201,6 +202,11 @@ class LocalExperimentStateRepository:
             created_at=datetime.fromisoformat(str(raw["created_at"])),
             updated_at=datetime.fromisoformat(str(raw["updated_at"])),
             strategy_config=merged_strategy_config,
+            exhausted_profiles={
+                str(k): str(v)
+                for k, v in (raw.get("exhausted_profiles") or {}).items()
+                if str(k)
+            },
         )
 
     @staticmethod
@@ -226,6 +232,8 @@ class LocalExperimentStateRepository:
                 "candidate_id": tok.candidate_id,
                 "pass_index": tok.pass_index,
                 "model_profile": tok.model_profile,
+                "requested_model_profile": tok.requested_model_profile or tok.model_profile,
+                "fallback_reason": tok.fallback_reason,
                 "repair_operator": tok.repair_operator,
                 "eval_track_override": (
                     tok.eval_track_override.value if tok.eval_track_override is not None else None
@@ -254,6 +262,7 @@ class LocalExperimentStateRepository:
                 {"seq": c.seq, "sample_index": c.sample_index}
                 for c in entity.consolidation_verify_coords
             ],
+            "extraction_notes": dict(entity.extraction_notes),
         }
 
     @staticmethod
@@ -286,6 +295,14 @@ class LocalExperimentStateRepository:
                 candidate_id=str(t.get("candidate_id", "main")),
                 pass_index=int(t.get("pass_index", 1)),
                 model_profile=str(t.get("model_profile", "")),
+                requested_model_profile=str(
+                    t.get("requested_model_profile") or t.get("model_profile", ""),
+                ),
+                fallback_reason=(
+                    str(t["fallback_reason"])
+                    if t.get("fallback_reason") is not None
+                    else None
+                ),
                 repair_operator=str(t.get("repair_operator", "")),
                 eval_track_override=(
                     EvalTrack(t["eval_track_override"])
@@ -318,6 +335,11 @@ class LocalExperimentStateRepository:
                 QuestionCoord(seq=int(c["seq"]), sample_index=int(c["sample_index"]))
                 for c in raw.get("consolidation_verify_coords", [])
             ),
+            extraction_notes={
+                str(k): dict(v)
+                for k, v in (raw.get("extraction_notes") or {}).items()
+                if isinstance(v, dict)
+            },
         )
 
     @staticmethod

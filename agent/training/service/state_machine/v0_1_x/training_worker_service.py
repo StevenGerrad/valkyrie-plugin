@@ -8,11 +8,13 @@ from agent.training.service.state_machine.v0_1_x.dto.training_worker_service_dto
     CommitCandidateParam,
     ConsolidationPacketDetail,
     ExamShardDetail,
+    ExtractionNoteSubmitResult,
     GetTrainingInfoParam,
     PredictionSubmitResult,
     RepairPacketDetail,
     ScoreSubmitResult,
     ScoringShardDetail,
+    SubmitExtractionNoteParam,
     SubmitPredictionsParam,
     SubmitScoresParam,
     TrainingInfoDetail,
@@ -58,7 +60,16 @@ class TrainingWorkerService(Protocol):
         token: DispatchTokenIndex,
         param: GetTrainingInfoParam,
     ) -> TrainingInfoDetail:
-        """供训练子代理（B1）读取当步及可选已解锁历史步训练段落与同轨旧规则摘要。"""
+        """供训练子代理（B1_EXTRACTOR / B1_TRAINER）读取当步及可选已解锁历史步训练段落、提炼笔记与健康体检单。"""
+        ...
+
+    async def submit_extraction_note(
+        self,
+        avatar: AvatarIndex,
+        token: DispatchTokenIndex,
+        param: SubmitExtractionNoteParam,
+    ) -> ExtractionNoteSubmitResult:
+        """供 `B1_EXTRACTOR` 只读提炼子代理提交结构化要点与拆合建议，全员收齐后自动签发 `B1_TRAINER` 架构师令牌。"""
         ...
 
     async def get_repair_packet(

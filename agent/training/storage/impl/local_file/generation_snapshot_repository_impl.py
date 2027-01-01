@@ -229,6 +229,7 @@ class LocalGenerationSnapshotRepository:
         version: GenerationVersionEntity,
         *,
         candidate_id: str | None = None,
+        remove_workspace: bool = True,
     ) -> str:
         """校验 `SKILL.md` 后写入版本实体元数据与哈希清单，并同盘原子封存为只读候选。"""
         with self._lock.acquire():
@@ -249,10 +250,11 @@ class LocalGenerationSnapshotRepository:
             cand_gen_dir.mkdir(parents=True, exist_ok=True)
             cand_skill_dir = cand_gen_dir / "skill"
 
-            # 先完整复制到只读候选目录，再尽力清理草稿目录；
-            # 兼容 Windows 下 Codex 子进程以 -C 占用草稿目录 CWD 句柄导致 shutil.move 报 WinError 5 的场景。
+            # 先完整复制到只读候选目录，再按调用方要求决定是否立即清理草稿目录；
+            # 兼容 Windows 下 Codex 子进程以 -C 占用草稿目录 CWD 句柄，同时允许状态机先提交乐观锁再清理。
             shutil.copytree(workspace_dir, cand_skill_dir)
-            shutil.rmtree(workspace_dir, ignore_errors=True)
+            if remove_workspace:
+                shutil.rmtree(workspace_dir, ignore_errors=True)
 
             save(
                 cand_gen_dir / "version.json",
@@ -267,6 +269,35 @@ class LocalGenerationSnapshotRepository:
             )
             save(cand_gen_dir / "manifest.json", _compute_dir_manifest(cand_skill_dir))
             return cand_skill_dir.as_posix()
+
+    def cleanup_workspace(
+        self,
+        avatar: ResolvedAvatarIndex,
+        experiment: ExperimentIndex,
+        step: int,
+        *,
+        candidate_id: str | None = None,
+    ) -> None:
+        """在状态机乐观锁持久化成功后尽力清理草稿工作区目录。"""
+        with self._lock.acquire():
+            wpath = self._workspace_path(avatar, experiment, step, candidate_id)
+            if wpath.exists():
+                shutil.rmtree(wpath, ignore_errors=True)
+
+    def cleanup_sealed_candidate_only(
+        self,
+        avatar: ResolvedAvatarIndex,
+        experiment: ExperimentIndex,
+        step: int,
+        generation: GenerationIndex,
+        *,
+        candidate_id: str | None = None,
+    ) -> None:
+        """在乐观锁冲突回滚时仅清理未生效的只读候选拷贝，完整保留原始草稿工作区。"""
+        with self._lock.acquire():
+            cpath = self._candidate_gen_path(avatar, experiment, step, generation, candidate_id)
+            if cpath.exists():
+                shutil.rmtree(cpath, ignore_errors=True)
 
     def promote_candidate(
         self,

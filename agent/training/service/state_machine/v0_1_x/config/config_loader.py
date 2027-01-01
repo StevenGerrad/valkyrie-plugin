@@ -41,6 +41,9 @@ from agent.training.service.state_machine.v0_1_x.strategy.evaluation.regression_
 from agent.training.service.state_machine.v0_1_x.strategy.evolution.candidate_branching.dto.candidate_evolution_strategy_dto import (
     CandidateEvolutionStrategyCode,
 )
+from agent.training.service.state_machine.v0_1_x.strategy.fallback.quota_fallback.dto.quota_fallback_strategy_dto import (
+    QuotaFallbackStrategyCode,
+)
 from agent.training.service.state_machine.v0_1_x.strategy.repair.repair_planning.dto.repair_feedback_strategy_dto import (
     RepairFeedbackStrategyCode,
 )
@@ -107,7 +110,7 @@ def default_experiment_config_path() -> Path:
 
 
 def available_v01_strategy_options() -> dict[str, list[str]]:
-    """收集 `v0.1.x` 全部 9 族多态策略的完整可选枚举值列表。"""
+    """收集 `v0.1.x` 全部 10 族多态策略的完整可选枚举值列表。"""
     return {
         "regression_gate_strategy": [c.value for c in RegressionGateStrategyCode],
         "regression_sample_size_strategy": [c.value for c in RegressionSampleSizeStrategyCode],
@@ -118,6 +121,7 @@ def available_v01_strategy_options() -> dict[str, list[str]]:
         "candidate_evolution_strategy": [c.value for c in CandidateEvolutionStrategyCode],
         "consolidation_trigger_strategy": [c.value for c in ConsolidationTriggerStrategyCode],
         "consolidation_gate_strategy": [c.value for c in ConsolidationGateStrategyCode],
+        "quota_fallback_strategy": [c.value for c in QuotaFallbackStrategyCode],
     }
 
 

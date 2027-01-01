@@ -31,6 +31,7 @@ _BULLET_DEF_TITLE_RE = re.compile(
     re.MULTILINE,
 )
 _INLINE_MEDIA_PROVENANCE_RE = re.compile(r"\[(?:bilibili|youtube|podcast):[^\]]+\]", re.IGNORECASE)
+_VALID_SOURCE_REF_RE = re.compile(r"^(?:bilibili|youtube|podcast):[^\s:]+:[^\s:]+$", re.IGNORECASE)
 _MERMAID_FLOW_BLOCK_RE = re.compile(
     r"```mermaid\s+(?:flowchart|graph)\s+(?:TD|TB|LR|RL|BT)\b[\s\S]*?```",
 )
@@ -571,14 +572,22 @@ def apply_and_validate_workspace_provenance(
                 clean_deps = []
 
             prev_sources = list(existing.get("sources", [])) if existing is not None else []
-            added_sources = [
-                {
-                    "ref": s.ref.strip(),
+            added_sources: list[dict[str, str]] = []
+            for s in up.new_sources:
+                clean_ref = s.ref.strip()
+                if not _VALID_SOURCE_REF_RE.fullmatch(clean_ref):
+                    raise SubmissionValidationError(
+                        f"节点 {nid} 的溯源 ref 格式非法（'{clean_ref}'）："
+                        "必须为真实原始资料锚点（如 bilibili:<bvid>:<cid>），严禁填写分支路径或自定义标签",
+                    )
+                src_entry: dict[str, str] = {
+                    "ref": clean_ref,
                     "t": s.locator.strip(),
                     "date": s.published_date.strip(),
                 }
-                for s in up.new_sources
-            ]
+                if s.claim_note.strip():
+                    src_entry["claim_note"] = s.claim_note.strip()
+                added_sources.append(src_entry)
             nodes[nid] = {
                 "layer": resolved_layer,
                 "title": resolved_title,
@@ -776,3 +785,138 @@ def measure_skill_markdown_chars(skill_dir: Path) -> int:
         except OSError:
             continue
     return total
+
+
+def scan_skill_health_hints(
+    skill_dir: Path,
+    *,
+    fat_rule_chars_warning: int = 700,
+    fat_rule_subclauses_warning: int = 3,
+    workflow_max_rules_warning: int = 12,
+    workflow_max_chars_warning: int = 8500,
+    skill_md_chars_warning: int = 4500,
+) -> dict[str, Any]:
+    """扫描数字人知识树 L1/L2/L3 三层软粒度健康指标，输出胖规则与超载子流程提示（仅提示不报错）。
+
+    :param skill_dir: 数字人 `skill/` 或工作区根目录。
+    :param fat_rule_chars_warning: L3 单条规则正文字数软预警阈值（默认 700 字）。
+    :param fat_rule_subclauses_warning: L3 单条规则内含 `【局部...】` 子段落条数软预警阈值（默认 3 条）。
+    :param workflow_max_rules_warning: L2 非时间窗子文件规则条数软预警阈值（默认 12 条）。
+    :param workflow_max_chars_warning: L2 非时间窗子文件正文字数软预警阈值（默认 8500 字）。
+    :param skill_md_chars_warning: L1 入口 `SKILL.md` 字数软预警阈值（默认 4500 字）。
+    :returns: 包含 `total_markdown_chars`、`skill_md_chars`、`fat_rules` 与 `oversized_workflows` 的软体检字典。
+    """
+    if not skill_dir.exists():
+        return {
+            "total_markdown_chars": 0,
+            "skill_md_chars": 0,
+            "skill_md_warning": False,
+            "workflow_file_count": 0,
+            "fat_rules": [],
+            "oversized_workflows": [],
+        }
+
+    total_chars = 0
+    skill_md_chars = 0
+    workflow_file_count = 0
+    fat_rules: list[dict[str, Any]] = []
+    oversized_workflows: list[dict[str, Any]] = []
+    rule_start_re = re.compile(r"^\s*[-*]\s+\*\*\[(R-[A-Z0-9-]+)\]\s*([^\*\r\n]*)\*\*")
+    wf_id_re = re.compile(r"\[(W-[A-Z0-9-]+)\]")
+    subclause_re = re.compile(r"【局部[^】]*】")
+    mermaid_node_re = re.compile(r'\b[A-Za-z0-9_]+(?:\["[^"]+"\]|\{"[^"]+"\})')
+
+    for md_file in sorted(skill_dir.rglob("*.md")):
+        try:
+            text = md_file.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        rel_path = md_file.relative_to(skill_dir).as_posix()
+        chars = len(text)
+        total_chars += chars
+
+        if rel_path == "SKILL.md":
+            skill_md_chars = chars
+            continue
+
+        workflow_file_count += 1
+        lines = text.splitlines()
+        rule_blocks: list[tuple[str, str, str]] = []
+        cur_id: str | None = None
+        cur_title = ""
+        cur_lines: list[str] = []
+
+        for line in lines:
+            m_rule = rule_start_re.match(line)
+            if m_rule is not None:
+                if cur_id is not None:
+                    rule_blocks.append((cur_id, cur_title, "\n".join(cur_lines)))
+                cur_id = m_rule.group(1)
+                cur_title = _clean_extracted_title(m_rule.group(2) or "")
+                cur_lines = [line]
+            elif cur_id is not None:
+                if line.startswith("#") or line.startswith("```"):
+                    rule_blocks.append((cur_id, cur_title, "\n".join(cur_lines)))
+                    cur_id = None
+                    cur_title = ""
+                    cur_lines = []
+                else:
+                    cur_lines.append(line)
+        if cur_id is not None:
+            rule_blocks.append((cur_id, cur_title, "\n".join(cur_lines)))
+
+        for rid, rtitle, block_text in rule_blocks:
+            b_chars = len(block_text.strip())
+            sub_cnt = len(subclause_re.findall(block_text))
+            if b_chars > fat_rule_chars_warning or sub_cnt >= fat_rule_subclauses_warning:
+                reasons: list[str] = []
+                if b_chars > fat_rule_chars_warning:
+                    reasons.append(f"字数 {b_chars} > {fat_rule_chars_warning}")
+                if sub_cnt >= fat_rule_subclauses_warning:
+                    reasons.append(f"局部例外/子段 {sub_cnt} >= {fat_rule_subclauses_warning}")
+                fat_rules.append({
+                    "node_id": rid,
+                    "title": rtitle,
+                    "doc_path": rel_path,
+                    "chars": b_chars,
+                    "subclause_count": sub_cnt,
+                    "reason": "，".join(reasons),
+                })
+
+        is_timeline = "市场阶段" in rel_path or "周期环境" in rel_path or "时间窗" in rel_path
+        wf_ids = sorted(set(wf_id_re.findall(text)))
+        mermaid_blocks = _MERMAID_FLOW_BLOCK_RE.findall(text)
+        mermaid_nodes = sum(len(mermaid_node_re.findall(mb)) for mb in mermaid_blocks)
+        rule_cnt = len(rule_blocks)
+        wf_reasons: list[str] = []
+        if is_timeline:
+            if chars > max(10000, workflow_max_chars_warning):
+                wf_reasons.append(f"时间窗文件 {chars} 字建议按时间区间分卷")
+        else:
+            if rule_cnt > workflow_max_rules_warning:
+                wf_reasons.append(f"规则数 {rule_cnt} > {workflow_max_rules_warning}")
+            if chars > workflow_max_chars_warning:
+                wf_reasons.append(f"字数 {chars} > {workflow_max_chars_warning}")
+            if mermaid_nodes > 15:
+                wf_reasons.append(f"流程图节点 {mermaid_nodes} > 15")
+        if wf_reasons:
+            oversized_workflows.append({
+                "doc_path": rel_path,
+                "workflow_ids": wf_ids,
+                "rule_count": rule_cnt,
+                "chars": chars,
+                "mermaid_nodes": mermaid_nodes,
+                "is_timeline": is_timeline,
+                "reason": "，".join(wf_reasons),
+            })
+
+    fat_rules.sort(key=lambda x: (-int(x["chars"]), str(x["node_id"])))
+    oversized_workflows.sort(key=lambda x: (-int(x["chars"]), str(x["doc_path"])))
+    return {
+        "total_markdown_chars": total_chars,
+        "skill_md_chars": skill_md_chars,
+        "skill_md_warning": skill_md_chars > skill_md_chars_warning,
+        "workflow_file_count": workflow_file_count,
+        "fat_rules": fat_rules,
+        "oversized_workflows": oversized_workflows,
+    }

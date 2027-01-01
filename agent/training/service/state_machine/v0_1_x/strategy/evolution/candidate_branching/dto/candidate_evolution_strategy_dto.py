@@ -13,8 +13,10 @@ class CandidateEvolutionStrategyCode(StrEnum):
     SINGLE_TRAJECTORY = "single_trajectory"
     #: 每步始终并发演化 K 份候选并择优。
     ALWAYS_PARALLEL_BEST_OF_K = "always_parallel_best_of_k"
-    #: 推荐默认：常规单路，触发 R1 时并发双路互补（细化例外 ∥ 向上合并）并帕累托择优。
+    #: 常规单路，触发 R1 时并发双路互补（细化例外 ∥ 向上合并）并帕累托择优。
     CONDITIONAL_LOCAL_PARETO_K2 = "conditional_local_pareto_k2"
+    #: 推荐默认（v0.1.1+）：B1 多路异构只读提炼（B1_EXTRACTOR）+ 单架构师统稿写树（B1_TRAINER），R1 延续双路帕累托择优。
+    MULTI_EXTRACTOR_SINGLE_ARCHITECT = "multi_extractor_single_architect"
 
 
 @dataclass(frozen=True)
@@ -25,8 +27,10 @@ class PlanCandidateBranchesParam:
     stage: str
     #: 多候选并发演化时的目标分支路数 K。
     candidate_parallel_k: int = 2
-    #: B1 增量训练专属模型档案编码。
+    #: B1 增量训练单架构师专属模型档案编码。
     trainer_model_profile: str = ""
+    #: B1_EXTRACTOR 多路异构只读提炼员模型档案编码元组（供 `multi_extractor_single_architect` 使用）。
+    extractor_model_profiles: tuple[str, ...] = ()
     #: R1 错题回补专属多路模型档案编码元组。
     repairer_model_profiles: tuple[str, ...] = ()
     #: S1 周期睡眠整理专属模型档案编码。

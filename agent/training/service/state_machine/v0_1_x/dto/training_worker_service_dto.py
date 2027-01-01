@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Self
+from typing import Annotated, Any, Self
 
 from pydantic import BaseModel, Field
 
@@ -121,6 +121,8 @@ class ProvenanceSourceInput(BaseModel, frozen=True):
     locator: NonBlankText
     #: 资料原始发布日期（如 `2021-06-07`）。
     published_date: NonBlankText
+    #: 可选简短证据归因备注（`<= 40` 字，说明原话支撑哪句判断）。
+    claim_note: str = ""
 
     def to_entity(self) -> ProvenanceSourceAnchor:
         """转换为领域层溯源证据锚点值对象。
@@ -131,6 +133,7 @@ class ProvenanceSourceInput(BaseModel, frozen=True):
             ref=self.ref,
             locator=self.locator,
             published_date=self.published_date,
+            claim_note=self.claim_note,
         )
 
 
@@ -501,8 +504,51 @@ class TrainingUnitInfo(BaseModel, frozen=True):
         )
 
 
+class SubmitExtractionNoteParam(BaseModel, frozen=True):
+    """`B1_EXTRACTOR` 异构只读提炼子代理提交当步要点与拆合建议的业务入参。"""
+
+    #: 本步资料的核心观点与新增机制简述。
+    summary: Annotated[str, Field(min_length=1, max_length=2000)]
+    #: 提炼出的候选规则要点与边界条件列表（含对应原始资料锚点）。
+    key_points: Annotated[list[NonBlankText], Field(min_length=1)]
+    #: 重点挖掘的次要因果链、隐含前提与豁免条件列表。
+    causal_chains: list[str] = Field(default_factory=list)
+    #: 针对既有知识树的合并、拆分胖规则或新建中文子流程建议列表。
+    refactoring_hints: list[str] = Field(default_factory=list)
+
+
+class ExtractionNoteInfo(BaseModel, frozen=True):
+    """交付单架构师（`B1_TRAINER`）审阅的单路只读提炼员结构化笔记 DTO。"""
+
+    #: 提炼分片标识（如 `extract_01`）。
+    shard_id: str
+    #: 产出该笔记的模型档案编码。
+    model_profile: str
+    #: 核心摘要。
+    summary: str
+    #: 候选规则要点列表。
+    key_points: list[str] = Field(default_factory=list)
+    #: 次要因果链与豁免边界列表。
+    causal_chains: list[str] = Field(default_factory=list)
+    #: 合并/拆分/新建子流程建议列表。
+    refactoring_hints: list[str] = Field(default_factory=list)
+    #: 提交时间戳。
+    submitted_at: str = ""
+
+
+class ExtractionNoteSubmitResult(BaseModel, frozen=True):
+    """`B1_EXTRACTOR` 提交只读提炼笔记后的极简回执。"""
+
+    #: 所属 1 基训练步号。
+    step: int
+    #: 已核销的提炼分片标识。
+    shard_id: str
+    #: 本步全部提炼员是否已收齐并自动签发 `B1_TRAINER` 架构师令牌。
+    architect_ready: bool
+
+
 class TrainingInfoDetail(BaseModel, frozen=True):
-    """交付训练子代理（B1）的当步（及可选已解锁历史步）训练资料包详情。"""
+    """交付训练子代理（B1_EXTRACTOR / B1_TRAINER）的当步及可选已解锁历史步训练资料包详情。"""
 
     #: 实验唯一标识。
     experiment_id: str
@@ -512,7 +558,7 @@ class TrainingInfoDetail(BaseModel, frozen=True):
     current_step: int
     #: 待构建的候选数字人版本号。
     candidate_generation_id: str
-    #: B1 唯一允许读写的草稿沙箱目录路径。
+    #: B1 唯一允许访问的草稿沙箱目录路径（`B1_EXTRACTOR` 只读，`B1_TRAINER` 可读写）。
     workspace_dir: str
     #: 按发布时间正序排列的已解锁训练资料单元列表。
     units: list[TrainingUnitInfo]
@@ -520,6 +566,10 @@ class TrainingInfoDetail(BaseModel, frozen=True):
     existing_rule_summaries: list[dict[str, str]] = Field(default_factory=list)
     #: 本训练步允许调用 `valkyrie-dataset` 客观背景与 PDF 工具的精确物理时间锁上限（东八区 ISO 8601）。
     as_of_cutoff: str | None = None
+    #: v0.1.1+ 上游多路异构只读提炼员提交的结构化笔记（仅 `B1_TRAINER` 架构师收到）。
+    extraction_notes: list[ExtractionNoteInfo] = Field(default_factory=list)
+    #: v0.1.1+ 当前知识库 L1/L2/L3 软粒度健康体检单（`fat_rules` 与 `oversized_workflows`，仅提示不硬报错）。
+    structural_health: dict[str, Any] = Field(default_factory=dict)
 
 
 class RepairFailureItemInfo(BaseModel, frozen=True):
@@ -581,6 +631,8 @@ class RepairPacketDetail(BaseModel, frozen=True):
     anchor_items: list[RepairAnchorItemInfo]
     #: 本回补包允许调用 `valkyrie-dataset` 客观背景与 PDF 工具的精确物理时间锁上限（东八区 ISO 8601）。
     as_of_cutoff: str | None = None
+    #: 本回补包错题对应的合法原始资料溯源锚点清单（`bilibili:<bvid>:<cid>`，严禁杜撰路径 ref）。
+    valid_source_anchors: list[dict[str, str]] = Field(default_factory=list)
 
 
 class ConsolidationPacketDetail(BaseModel, frozen=True):
@@ -602,6 +654,8 @@ class ConsolidationPacketDetail(BaseModel, frozen=True):
     existing_rule_summaries: list[dict[str, str]]
     #: 整理验收将抽测的关联历史老题数量。
     verify_question_count: int
+    #: v0.1.1+ 全库 L1/L2/L3 软粒度体检单（高亮 `fat_rules` 与 `oversized_workflows` 优先整理目标）。
+    structural_health: dict[str, Any] = Field(default_factory=dict)
 
 
 class CandidateCommitResult(BaseModel, frozen=True):

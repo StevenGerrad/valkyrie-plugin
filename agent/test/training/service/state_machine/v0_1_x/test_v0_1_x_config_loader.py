@@ -39,29 +39,47 @@ class TestV01xConfigDecoupling(unittest.TestCase):
         with self.assertRaises(ValueError):
             strip_jsonc_comments('{"a": 1 /* 未闭合注释')
 
-    def test_default_jsonc_config_loads_medium_tier_models_and_shard5(self) -> None:
+    def test_default_jsonc_config_loads_v011_models_strategies_and_shard5(self) -> None:
         detail = get_default_experiment_config_detail()
         self.assertEqual(detail.state_machine_version, "0.1.x")
-        self.assertEqual(detail.skill_version, "v0.1.0")
+        self.assertEqual(detail.skill_version, "v0.1.1")
         self.assertEqual(detail.core_policy.actor_shard_size, 5)
         self.assertEqual(
             detail.v01_policy.eval_model_profiles,
             [
                 "deepseek_v4_1_1214_flash_thinking",
-                "codex_gpt_6_1_terra_medium",
                 "gemini_4_helium_medium_host",
+                "codex_gpt_6_1_sol_low",
             ],
         )
         self.assertEqual(
-            detail.v01_policy.judge_model_profiles,
-            ["deepseek_v4_1_1214_flash_thinking"],
+            detail.v01_policy.judge_execution_strategy.value,
+            "cross_family_single_judge",
         )
-        self.assertEqual(detail.v01_policy.trainer_model_profile, "gemini_4_helium_medium_host")
+        self.assertEqual(
+            detail.v01_policy.judge_model_profiles,
+            ["deepseek_v4_1_1214_flash_thinking", "gemini_4_helium_low_host"],
+        )
+        self.assertEqual(
+            detail.v01_policy.candidate_evolution_strategy.value,
+            "multi_extractor_single_architect",
+        )
+        self.assertEqual(
+            detail.v01_policy.extractor_model_profiles,
+            ["deepseek_v4_1_1214_flash_thinking", "codex_gpt_6_1_sol_medium"],
+        )
+        self.assertEqual(detail.v01_policy.trainer_model_profile, "gemini_4_helium_high_host")
         self.assertEqual(
             detail.v01_policy.repairer_model_profiles,
-            ["codex_gpt_6_1_terra_medium", "gemini_4_helium_medium_host"],
+            ["codex_gpt_6_1_sol_medium", "gemini_4_helium_medium_host"],
         )
-        self.assertEqual(detail.v01_policy.consolidator_model_profile, "codex_gpt_6_1_terra_medium")
+        self.assertEqual(detail.v01_policy.consolidator_model_profile, "codex_gpt_6_1_sol_medium")
+        self.assertEqual(detail.v01_policy.quota_fallback_strategy.value, "fixed_fallback")
+        self.assertEqual(
+            detail.v01_policy.fallback_model_profiles[0],
+            "deepseek_v4_pro_thinking",
+        )
+        self.assertEqual(detail.v01_policy.consolidation_verify_sample_size, 8)
 
         # 确认全称模型快照已展开且包含底层真实版本
         self.assertEqual(
@@ -69,14 +87,18 @@ class TestV01xConfigDecoupling(unittest.TestCase):
             "DeepSeek-V4.1-1214-Flash (Thinking)",
         )
         self.assertEqual(
-            detail.resolved_model_snapshots["codex_gpt_6_1_terra_medium"]["canonical_model_name"],
-            "GPT-6.1-Terra (effort=medium)",
+            detail.resolved_model_snapshots["deepseek_v4_pro_thinking"]["canonical_model_name"],
+            "DeepSeek-V4-Pro (Thinking)",
         )
         self.assertEqual(
-            detail.resolved_model_snapshots["gemini_4_helium_medium_host"]["canonical_model_name"],
-            "Gemini 4 Helium (Medium)",
+            detail.resolved_model_snapshots["codex_gpt_6_1_sol_medium"]["canonical_model_name"],
+            "GPT-6.1-Sol (effort=medium)",
         )
-        self.assertEqual(len(detail.available_strategy_options), 9)
+        self.assertEqual(
+            detail.resolved_model_snapshots["gemini_4_helium_high_host"]["canonical_model_name"],
+            "Gemini 4 Helium (High)",
+        )
+        self.assertEqual(len(detail.available_strategy_options), 10)
 
     def test_experiment_config_overrides_default_and_falls_back_for_incremental_fields(self) -> None:
         # 模拟实验目录中只写了增量配置，其余字段从默认 JSONC 兜底

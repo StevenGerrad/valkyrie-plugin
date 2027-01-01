@@ -201,8 +201,8 @@ def build_codex_exec_command(
         "--effort", effort,
     ])
     if writable:
-        # Windows 环境下 --approve-for-me 启用 workspace-write 沙箱并自动审放工作区内读写，避免被 approval_policy=never 误杀
-        cmd.append("--approve-for-me")
+        # Windows 环境下必须显式传入 -s workspace-write 与 --approve-for-me，避免 Codex 默认回落只读沙箱
+        cmd.extend(["-s", "workspace-write", "--approve-for-me"])
     else:
         cmd.extend(["-s", "read-only", "--approvals-reviewer", "auto-review"])
 

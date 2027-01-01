@@ -27,6 +27,8 @@ class PoolQuestionRefEntity:
     last_cited_refs: tuple[str, ...] = ()
     #: 最近一次有效评测得分（用于守门好题筛选与整理前后逐题对比）。
     last_score: float | None = None
+    #: 最近一次得分的来源轨道（`"regression"` 表示已实测回归分，`"forward"` 表示仅学前前向分）。
+    last_score_source: str | None = None
 
     def get_question_coord(self) -> QuestionCoord:
         """读取题目全局唯一坐标。

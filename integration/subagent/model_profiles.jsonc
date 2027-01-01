@@ -34,6 +34,7 @@
   // 仅收录适用于子代理的中轻量/均衡梯队，刻意剔除高额度旗舰模型（gpt-6.2-* / gpt-6.3-*）。
   "codex_registered_models": [
     "gpt-6-luna",
+    "gpt-reserve",
     "gpt-6.1-terra",
     "gpt-6.1-sol",
     "gpt-6-sol"
@@ -216,6 +217,22 @@
       },
       "context_limit_tokens": 272000,
       "description": "本地 Codex CLI GPT-6-Luna 低推理极速档（超低成本测试档）"
+    },
+
+    // GPT-Reserve 低推理档（OpenAI 经济溢出备用编码池，配额紧张时的备选低耗档）
+    "codex_gpt_reserve_low": {
+      "canonical_model_name": "GPT-Reserve (effort=low)",
+      "channel": "codex_cli",
+      "provider": "codex",
+      "model": "gpt-reserve",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "max_tokens": null,
+        "extra_body": { "effort": "low" }
+      },
+      "context_limit_tokens": 272000,
+      "description": "本地 Codex CLI GPT-Reserve 低推理档（经济备用编码池，适合配额紧张备查）"
     },
 
     // GPT-6-Sol 低推理档（保留兼容，日常优先使用 500k 窗口的 GPT-6.1-Terra / GPT-6.1-Sol）

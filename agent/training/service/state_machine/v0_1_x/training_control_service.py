@@ -14,6 +14,8 @@ from agent.training.service.state_machine.v0_1_x.dto.training_control_service_dt
     ExperimentStatusDetail,
     InitExperimentParam,
     PrepareStepParam,
+    QuotaFallbackRebindDetail,
+    RebindQuotaFallbackParam,
     ReportViolationParam,
     StepGateDecisionDetail,
     ViolationResolutionDetail,
@@ -59,6 +61,16 @@ class TrainingControlService(Protocol):
         param: ReportViolationParam,
     ) -> ViolationResolutionDetail:
         """吊销越界违规子代理令牌并清理污染产物，首次越界重签、二次越界熔断实验。"""
+        ...
+
+    async def rebind_quota_fallback_token(
+        self,
+        avatar: AvatarIndex,
+        experiment: ExperimentIndex,
+        token: DispatchTokenIndex,
+        param: RebindQuotaFallbackParam,
+    ) -> QuotaFallbackRebindDetail:
+        """在确认命中真额度/限流错误后，熔断原模型档案并按兜底策略为该分片无缝签发替补令牌。"""
         ...
 
     async def evaluate_step_gate(

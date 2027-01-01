@@ -86,6 +86,15 @@ class TestCodexBackend(unittest.TestCase):
         self.assertEqual(params.extra_body.get("effort"), "medium")
         self.assertEqual(ctx, 500_000)
 
+        # 验证新增可选经济备用编码池档案 codex_gpt_reserve_low
+        r_prov, r_model, r_canon, _, r_ctx = resolve_model_selection(
+            profile="codex_gpt_reserve_low",
+        )
+        self.assertEqual(r_prov, "codex")
+        self.assertEqual(r_model, "gpt-reserve")
+        self.assertEqual(r_canon, "GPT-Reserve (effort=low)")
+        self.assertEqual(r_ctx, 272_000)
+
     def test_build_codex_exec_command_isolation_and_mcp_allowlist(self) -> None:
         ws = Path("f:/research/project/valkyrie-plugin")
         cwd = ws / "training" / "demo" / "generations" / "v0001" / "skill"
@@ -129,6 +138,8 @@ class TestCodexBackend(unittest.TestCase):
             resume_thread_id="tid_123",
         )
         self.assertEqual(resume_cmd[1:4], ["exec", "resume", "tid_123"])
+        self.assertIn("-s", resume_cmd)
+        self.assertIn("workspace-write", resume_cmd)
         self.assertIn("--approve-for-me", resume_cmd)
 
     def test_audit_codex_jsonl_events_catches_escape_and_denied_tools(self) -> None:

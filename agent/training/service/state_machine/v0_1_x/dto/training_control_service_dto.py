@@ -49,6 +49,9 @@ from agent.training.service.state_machine.v0_1_x.strategy.evaluation.regression_
 from agent.training.service.state_machine.v0_1_x.strategy.evolution.candidate_branching.dto.candidate_evolution_strategy_dto import (
     CandidateEvolutionStrategyCode,
 )
+from agent.training.service.state_machine.v0_1_x.strategy.fallback.quota_fallback.dto.quota_fallback_strategy_dto import (
+    QuotaFallbackStrategyCode,
+)
 from agent.training.service.state_machine.v0_1_x.strategy.repair.repair_planning.dto.repair_feedback_strategy_dto import (
     RepairFeedbackStrategyCode,
 )
@@ -201,13 +204,17 @@ class V01StrategyPolicySpec(BaseModel, frozen=True):
     candidate_evolution_strategy: CandidateEvolutionStrategyCode
     consolidation_trigger_strategy: ConsolidationTriggerStrategyCode
     consolidation_gate_strategy: ConsolidationGateStrategyCode
+    quota_fallback_strategy: QuotaFallbackStrategyCode
     eval_repeat_k: Annotated[int, Field(strict=True, ge=1, le=5)]
     eval_disagreement_threshold: UnitIntervalFloat
     eval_model_profiles: Annotated[list[NonEmptyProfileCode], Field(min_length=1)]
     judge_model_profiles: Annotated[list[NonEmptyProfileCode], Field(min_length=1)]
+    extractor_model_profiles: Annotated[list[NonEmptyProfileCode], Field(min_length=1)]
     trainer_model_profile: NonEmptyProfileCode
     repairer_model_profiles: Annotated[list[NonEmptyProfileCode], Field(min_length=1)]
     consolidator_model_profile: NonEmptyProfileCode
+    fallback_model_profiles: Annotated[list[NonEmptyProfileCode], Field(min_length=1)]
+    quota_cooldown_minutes: Annotated[int, Field(strict=True, ge=0, le=10080)]
     orchestrator_model_name: Annotated[str, Field(min_length=1, max_length=256)]
     repair_trigger_score: UnitIntervalFloat
     repair_max_failed_questions: Annotated[int, Field(strict=True, ge=1, le=20)]
@@ -216,6 +223,11 @@ class V01StrategyPolicySpec(BaseModel, frozen=True):
     sleep_interval_steps: Annotated[int, Field(strict=True, ge=1, le=50)]
     consolidation_size_chars_threshold: Annotated[int, Field(strict=True, ge=1000, le=500000)]
     consolidation_max_new_misses: Annotated[int, Field(strict=True, ge=0, le=10)]
+    consolidation_verify_sample_size: Annotated[int, Field(strict=True, ge=1, le=50)]
+    fat_rule_chars_warning: Annotated[int, Field(strict=True, ge=200, le=10000)]
+    fat_rule_subclauses_warning: Annotated[int, Field(strict=True, ge=1, le=20)]
+    workflow_max_rules_warning: Annotated[int, Field(strict=True, ge=3, le=100)]
+    workflow_max_chars_warning: Annotated[int, Field(strict=True, ge=1000, le=100000)]
 
     def to_entity(self) -> V01StrategyPolicyEntity:
         """转换为 `0.1.x` 专属策略值对象。"""
@@ -227,13 +239,17 @@ class V01StrategyPolicySpec(BaseModel, frozen=True):
             candidate_evolution_strategy=self.candidate_evolution_strategy,
             consolidation_trigger_strategy=self.consolidation_trigger_strategy,
             consolidation_gate_strategy=self.consolidation_gate_strategy,
+            quota_fallback_strategy=self.quota_fallback_strategy,
             eval_repeat_k=self.eval_repeat_k,
             eval_disagreement_threshold=self.eval_disagreement_threshold,
             eval_model_profiles=tuple(self.eval_model_profiles),
             judge_model_profiles=tuple(self.judge_model_profiles),
+            extractor_model_profiles=tuple(self.extractor_model_profiles),
             trainer_model_profile=self.trainer_model_profile,
             repairer_model_profiles=tuple(self.repairer_model_profiles),
             consolidator_model_profile=self.consolidator_model_profile,
+            fallback_model_profiles=tuple(self.fallback_model_profiles),
+            quota_cooldown_minutes=self.quota_cooldown_minutes,
             orchestrator_model_name=self.orchestrator_model_name,
             repair_trigger_score=self.repair_trigger_score,
             repair_max_failed_questions=self.repair_max_failed_questions,
@@ -242,6 +258,11 @@ class V01StrategyPolicySpec(BaseModel, frozen=True):
             sleep_interval_steps=self.sleep_interval_steps,
             consolidation_size_chars_threshold=self.consolidation_size_chars_threshold,
             consolidation_max_new_misses=self.consolidation_max_new_misses,
+            consolidation_verify_sample_size=self.consolidation_verify_sample_size,
+            fat_rule_chars_warning=self.fat_rule_chars_warning,
+            fat_rule_subclauses_warning=self.fat_rule_subclauses_warning,
+            workflow_max_rules_warning=self.workflow_max_rules_warning,
+            workflow_max_chars_warning=self.workflow_max_chars_warning,
         )
 
     @classmethod
@@ -255,13 +276,17 @@ class V01StrategyPolicySpec(BaseModel, frozen=True):
             candidate_evolution_strategy=entity.candidate_evolution_strategy,
             consolidation_trigger_strategy=entity.consolidation_trigger_strategy,
             consolidation_gate_strategy=entity.consolidation_gate_strategy,
+            quota_fallback_strategy=entity.quota_fallback_strategy,
             eval_repeat_k=entity.eval_repeat_k,
             eval_disagreement_threshold=entity.eval_disagreement_threshold,
             eval_model_profiles=list(entity.eval_model_profiles),
             judge_model_profiles=list(entity.judge_model_profiles),
+            extractor_model_profiles=list(entity.extractor_model_profiles),
             trainer_model_profile=entity.trainer_model_profile,
             repairer_model_profiles=list(entity.repairer_model_profiles),
             consolidator_model_profile=entity.consolidator_model_profile,
+            fallback_model_profiles=list(entity.fallback_model_profiles),
+            quota_cooldown_minutes=entity.quota_cooldown_minutes,
             orchestrator_model_name=entity.orchestrator_model_name,
             repair_trigger_score=entity.repair_trigger_score,
             repair_max_failed_questions=entity.repair_max_failed_questions,
@@ -270,6 +295,11 @@ class V01StrategyPolicySpec(BaseModel, frozen=True):
             sleep_interval_steps=entity.sleep_interval_steps,
             consolidation_size_chars_threshold=entity.consolidation_size_chars_threshold,
             consolidation_max_new_misses=entity.consolidation_max_new_misses,
+            consolidation_verify_sample_size=entity.consolidation_verify_sample_size,
+            fat_rule_chars_warning=entity.fat_rule_chars_warning,
+            fat_rule_subclauses_warning=entity.fat_rule_subclauses_warning,
+            workflow_max_rules_warning=entity.workflow_max_rules_warning,
+            workflow_max_chars_warning=entity.workflow_max_chars_warning,
         )
 
 
@@ -285,13 +315,17 @@ class V01StrategyPolicyOverrideSpec(BaseModel, frozen=True):
     candidate_evolution_strategy: CandidateEvolutionStrategyCode | None = None
     consolidation_trigger_strategy: ConsolidationTriggerStrategyCode | None = None
     consolidation_gate_strategy: ConsolidationGateStrategyCode | None = None
+    quota_fallback_strategy: QuotaFallbackStrategyCode | None = None
     eval_repeat_k: Annotated[int | None, Field(strict=True, ge=1, le=5)] = None
     eval_disagreement_threshold: UnitIntervalFloat | None = None
     eval_model_profiles: Annotated[list[NonEmptyProfileCode], Field(min_length=1)] | None = None
     judge_model_profiles: Annotated[list[NonEmptyProfileCode], Field(min_length=1)] | None = None
+    extractor_model_profiles: Annotated[list[NonEmptyProfileCode], Field(min_length=1)] | None = None
     trainer_model_profile: NonEmptyProfileCode | None = None
     repairer_model_profiles: Annotated[list[NonEmptyProfileCode], Field(min_length=1)] | None = None
     consolidator_model_profile: NonEmptyProfileCode | None = None
+    fallback_model_profiles: Annotated[list[NonEmptyProfileCode], Field(min_length=1)] | None = None
+    quota_cooldown_minutes: Annotated[int | None, Field(strict=True, ge=0, le=10080)] = None
     orchestrator_model_name: Annotated[str | None, Field(min_length=1, max_length=256)] = None
     repair_trigger_score: UnitIntervalFloat | None = None
     repair_max_failed_questions: Annotated[int | None, Field(strict=True, ge=1, le=20)] = None
@@ -302,6 +336,11 @@ class V01StrategyPolicyOverrideSpec(BaseModel, frozen=True):
         Annotated[int | None, Field(strict=True, ge=1000, le=500000)]
     ) = None
     consolidation_max_new_misses: Annotated[int | None, Field(strict=True, ge=0, le=10)] = None
+    consolidation_verify_sample_size: Annotated[int | None, Field(strict=True, ge=1, le=50)] = None
+    fat_rule_chars_warning: Annotated[int | None, Field(strict=True, ge=200, le=10000)] = None
+    fat_rule_subclauses_warning: Annotated[int | None, Field(strict=True, ge=1, le=20)] = None
+    workflow_max_rules_warning: Annotated[int | None, Field(strict=True, ge=3, le=100)] = None
+    workflow_max_chars_warning: Annotated[int | None, Field(strict=True, ge=1000, le=100000)] = None
 
     def to_override_dict(self) -> dict[str, Any]:
         """仅导出调用方显式传入的非空覆盖字段。"""
@@ -369,6 +408,13 @@ class ReportViolationParam(BaseModel, frozen=True):
     violation_reason: Annotated[str, Field(min_length=1, max_length=2000)]
 
 
+class RebindQuotaFallbackParam(BaseModel, frozen=True):
+    """当某通道触发真额度耗尽/429 限流时，请求将活跃令牌自动切换至健康兜底模型的业务入参。"""
+
+    expected_revision: PositiveInt
+    quota_error: Annotated[str, Field(min_length=1, max_length=2000)]
+
+
 class EvaluateStepGateParam(BaseModel, frozen=True):
     """触发当前训练步独立持久化门禁裁决的入参模型。"""
 
@@ -388,6 +434,8 @@ class ActiveTokenInfo(BaseModel, frozen=True):
     candidate_id: str = "main"
     pass_index: int = 1
     model_profile: str = ""
+    requested_model_profile: str = ""
+    fallback_reason: str | None = None
     repair_operator: str = ""
     eval_track: EvalTrack | None = None
     allowed_seqs: list[int] = Field(default_factory=list)
@@ -426,6 +474,8 @@ class ActiveTokenInfo(BaseModel, frozen=True):
             candidate_id=token.candidate_id,
             pass_index=token.pass_index,
             model_profile=token.model_profile,
+            requested_model_profile=token.requested_model_profile or token.model_profile,
+            fallback_reason=token.fallback_reason,
             repair_operator=token.repair_operator,
             eval_track=eff_track,
             allowed_seqs=sorted({k.seq for k in token.keys}),
@@ -501,6 +551,7 @@ class ExperimentStatusDetail(BaseModel, frozen=True):
     core_policy: CoreGatePolicySpec
     v01_policy: V01StrategyPolicySpec
     resolved_model_snapshots: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    exhausted_profiles: dict[str, str] = Field(default_factory=dict)
     experiment_config_path: str | None = None
     step_progress: CurrentStepProgressInfo | None
     revision: int
@@ -559,6 +610,7 @@ class ExperimentStatusDetail(BaseModel, frozen=True):
             core_policy=core_policy,
             v01_policy=v01_policy,
             resolved_model_snapshots=dict(resolved_model_snapshots or {}),
+            exhausted_profiles=dict(entity.exhausted_profiles),
             experiment_config_path=experiment_config_path,
             step_progress=progress,
             revision=entity.revision,
@@ -573,6 +625,18 @@ class ViolationResolutionDetail(BaseModel, frozen=True):
     experiment_status: ExperimentStatus
     revision: int
     replacement_token: ActiveTokenInfo | None
+    reason: str
+
+
+class QuotaFallbackRebindDetail(BaseModel, frozen=True):
+    """额度耗尽熔断后将令牌无缝重绑至健康兜底模型的回执 DTO。"""
+
+    rebound: bool
+    requested_model_profile: str
+    actual_model_profile: str
+    replacement_token: ActiveTokenInfo
+    exhausted_profiles: dict[str, str]
+    revision: int
     reason: str
 
 

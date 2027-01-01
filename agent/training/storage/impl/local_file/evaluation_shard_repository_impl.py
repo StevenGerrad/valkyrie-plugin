@@ -102,6 +102,9 @@ class LocalEvaluationShardRepository:
                     "candidate_id": shard.candidate_id,
                     "pass_index": shard.pass_index,
                     "model_profile": shard.model_profile,
+                    "actual_model_profile": shard.model_profile,
+                    "requested_model_profile": shard.requested_model_profile or shard.model_profile,
+                    "fallback_reason": shard.fallback_reason,
                     "submitted_at": shard.submitted_at.isoformat(),
                     "answers": [
                         {
@@ -204,6 +207,9 @@ class LocalEvaluationShardRepository:
                     "candidate_id": shard.candidate_id,
                     "pass_index": shard.pass_index,
                     "model_profile": shard.model_profile,
+                    "actual_model_profile": shard.model_profile,
+                    "requested_model_profile": shard.requested_model_profile or shard.model_profile,
+                    "fallback_reason": shard.fallback_reason,
                     "submitted_at": shard.submitted_at.isoformat(),
                     "scores": [
                         {
@@ -277,7 +283,15 @@ class LocalEvaluationShardRepository:
                     scores=q_scores,
                     candidate_id=str(raw.get("candidate_id", "main")),
                     pass_index=int(raw.get("pass_index", 1)),
-                    model_profile=str(raw.get("model_profile", "")),
+                    model_profile=str(raw.get("actual_model_profile") or raw.get("model_profile", "")),
+                    requested_model_profile=str(
+                        raw.get("requested_model_profile") or raw.get("model_profile", ""),
+                    ),
+                    fallback_reason=(
+                        str(raw["fallback_reason"])
+                        if raw.get("fallback_reason") is not None
+                        else None
+                    ),
                 ),
             )
         return out
@@ -325,6 +339,8 @@ class LocalEvaluationShardRepository:
             payload["last_cited_refs"] = list(ref.last_cited_refs)
         if ref.last_score is not None:
             payload["last_score"] = ref.last_score
+        if ref.last_score_source is not None:
+            payload["last_score_source"] = ref.last_score_source
         return payload
 
     @staticmethod
@@ -347,6 +363,11 @@ class LocalEvaluationShardRepository:
             last_score=(
                 float(item["last_score"])
                 if item.get("last_score") is not None
+                else None
+            ),
+            last_score_source=(
+                str(item["last_score_source"])
+                if item.get("last_score_source") is not None
                 else None
             ),
         )
