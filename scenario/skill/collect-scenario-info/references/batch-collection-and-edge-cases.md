@@ -7,9 +7,10 @@
 1. **Step 0 — 单写者预登记（主代理执行）**
    - 运行 `scripts/register_companies.py` 扫描目标数据集缺口，一次性解析巨潮 `cninfo_org_id` 与港交所 `hkex_stock_id`，备份并原子更新 `data/scenario/companies.json`，写出均衡分片清单 `.tmp/<批次ID>/shards.json`。
    - **并发写隔离硬规矩**：后续所有分片子代理**严禁修改 `data/scenario/companies.json`**，只写各自互不重叠的 `data/scenario/companies/<dir_name>/` 目录。
-2. **Step 1 — 单脚本受控多线程拉取与单片验收（推荐，0 子代理 Token）**
+2. **Step 1 — 单脚本受控多线程拉取与限流硬熔断（推荐，0 子代理 Token）**
    - 直接由主代理在后台运行 `scripts/fetch_scenario_worker.py --company-ids <起..止> --workers 3 --reports-dir .tmp/<批次ID>/reports`（**全程 100% 确定性逻辑，无需启动子代理**）。
-   - **并发上限服从外部免费接口抗限流能力**：虽然 Antigravity 宿主子代理软上限为 14，但外部免费公开接口（巨潮/披露易/东财）在批量下载 PDF 原件时并发过高易触发断连或 429；实测 **`--workers 3`**（单请求间隔 `0.25~0.45s`，整机 QPS 约 `3~5 req/s`）可实现 0 限流、50 家约 12 分钟全量完成；仅当某批次出现个别异常公司时再针对失败 ID 定向重跑。
+   - **并发上限服从外部免费接口抗限流能力**：虽然 Antigravity 宿主子代理软上限为 14，但外部免费公开接口（巨潮/披露易/东财）在批量下载 PDF 原件时并发过高易触发断连或 429；实测 **`--workers 3`**（单请求间隔 `0.25~0.45s`，整机 QPS 约 `3~5 req/s`）可实现 0 限流、50 家约 12 分钟全量完成；建议按每片 45~50 家小批量推进，片间冷却 20 秒。
+   - **防 IP 拉黑硬熔断（Fail-Fast Circuit Breaker）**：`fetch_scenario_worker.py` 内置线程安全熔断器：遇到 HTTP **`429` / `403` 零重试**并立即记录；一旦累计命中 **`3` 次 `429/403`**（`--max-rate-limit-hits`）或**连续 `5` 家公司失败**（`--max-consecutive-failures`），立即取消待执行队列、落盘部分完成报告并以专用退出码 **`42`** 退出，监控代理须第一时间停批向用户告警，严禁继续盲目重试。
 3. **Step 2 — 全局生产服务层验收**
    - 运行 `scripts/verify_scenario_store.py` 直接通过 `ScenarioReadServiceImpl` 对全库执行日线、定点前复权月线、除权、财报与公告全量读回校验，并核对剔除财报与包含财报的磁盘占用。
 

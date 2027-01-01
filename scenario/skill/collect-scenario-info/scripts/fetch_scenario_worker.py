@@ -12,8 +12,10 @@ import json
 from pathlib import Path
 import re
 import sys
+import threading
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -37,6 +39,100 @@ from scenario.knowledge.storage.impl.local_file.market_data_repository_impl impo
 )
 
 MAX_ANN_PDF_BYTES = 15 * 1024 * 1024  # 单份法定公告原件 PDF 硬上限 15 MB
+CIRCUIT_BREAKER_EXIT_CODE = 42  # 限流/疑似封禁熔断专用退出码
+
+
+class RateLimitHitError(RuntimeError):
+    """单次请求命中 HTTP 429/403（零重试，立即停止继续冲击同一接口）。"""
+
+
+class CircuitBreakerTrippedError(RuntimeError):
+    """全局限流/连续失败熔断已触发，立即中止整批抓取任务。"""
+
+
+class _CircuitBreaker:
+    """线程安全的全局防封禁熔断器（监测 HTTP 429/403 与连续公司失败）。"""
+
+    def __init__(self, max_rate_limit_hits: int = 3, max_consecutive_failures: int = 5) -> None:
+        self._lock = threading.Lock()
+        self._abort = threading.Event()
+        self.max_rate_limit_hits = max(1, max_rate_limit_hits)
+        self.max_consecutive_failures = max(1, max_consecutive_failures)
+        self.rate_limit_hits: list[dict[str, Any]] = []
+        self.consecutive_failures = 0
+        self.tripped_reason: str | None = None
+
+    def configure(self, *, max_rate_limit_hits: int, max_consecutive_failures: int) -> None:
+        with self._lock:
+            self._abort.clear()
+            self.max_rate_limit_hits = max(1, max_rate_limit_hits)
+            self.max_consecutive_failures = max(1, max_consecutive_failures)
+            self.rate_limit_hits = []
+            self.consecutive_failures = 0
+            self.tripped_reason = None
+
+    @property
+    def is_tripped(self) -> bool:
+        return self._abort.is_set()
+
+    def check_aborted(self) -> None:
+        if self._abort.is_set():
+            raise CircuitBreakerTrippedError(self.tripped_reason or "circuit_breaker_tripped")
+
+    def record_rate_limit(self, status_code: int, url: str) -> None:
+        host = urlparse(url).netloc or url
+        with self._lock:
+            hit = {
+                "at": _utc_now(),
+                "status_code": status_code,
+                "host": host,
+                "url": url[:200],
+            }
+            self.rate_limit_hits.append(hit)
+            cnt = len(self.rate_limit_hits)
+            print(
+                f"!!! [RATE_LIMIT] HTTP {status_code} on {host} "
+                f"(hit {cnt}/{self.max_rate_limit_hits}, 0 retry)",
+                flush=True,
+            )
+            if cnt >= self.max_rate_limit_hits and not self._abort.is_set():
+                self.tripped_reason = (
+                    f"HTTP 429/403 rate-limit hits reached {cnt}/{self.max_rate_limit_hits} "
+                    f"(latest: {status_code} on {host})"
+                )
+                self._abort.set()
+                print(f"!!! [CIRCUIT_BREAKER TRIPPED] {self.tripped_reason}", flush=True)
+
+    def record_company_success(self) -> None:
+        with self._lock:
+            self.consecutive_failures = 0
+
+    def record_company_failure(self, cid: int, name: str, err: str) -> None:
+        with self._lock:
+            self.consecutive_failures += 1
+            if self.consecutive_failures >= self.max_consecutive_failures and not self._abort.is_set():
+                self.tripped_reason = (
+                    f"Consecutive company failures reached "
+                    f"{self.consecutive_failures}/{self.max_consecutive_failures} "
+                    f"(latest: [{cid} {name}] {err[:120]})"
+                )
+                self._abort.set()
+                print(f"!!! [CIRCUIT_BREAKER TRIPPED] {self.tripped_reason}", flush=True)
+
+    def summary(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "tripped": self._abort.is_set(),
+                "tripped_reason": self.tripped_reason,
+                "rate_limit_hits_count": len(self.rate_limit_hits),
+                "max_rate_limit_hits": self.max_rate_limit_hits,
+                "rate_limit_hits": list(self.rate_limit_hits),
+                "consecutive_failures": self.consecutive_failures,
+                "max_consecutive_failures": self.max_consecutive_failures,
+            }
+
+
+CIRCUIT_BREAKER = _CircuitBreaker()
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -196,6 +292,7 @@ def _request_with_retry(
 ) -> httpx.Response:
     last_exc: Exception | None = None
     for attempt in range(retries):
+        CIRCUIT_BREAKER.check_aborted()
         try:
             resp = cli.request(
                 method,
@@ -204,10 +301,15 @@ def _request_with_retry(
                 data=data,
                 timeout=timeout,
             )
+            if resp.status_code in (429, 403):
+                CIRCUIT_BREAKER.record_rate_limit(resp.status_code, url)
+                CIRCUIT_BREAKER.check_aborted()
+                raise RateLimitHitError(f"HTTP {resp.status_code} (0 retry): {url}")
             resp.raise_for_status()
             return resp
         except httpx.HTTPError as exc:
             last_exc = exc
+            CIRCUIT_BREAKER.check_aborted()
             if attempt + 1 < retries:
                 time.sleep(1.0 * (attempt + 1))
     assert last_exc is not None
@@ -342,6 +444,8 @@ def fetch_daily_bars(cli: httpx.Client, exchange: str, code: str) -> tuple[list[
                     "amount": amount_val,
                 }
             return [bars_by_date[d] for d in sorted(bars_by_date)], "eastmoney"
+    except CircuitBreakerTrippedError:
+        raise
     except Exception as exc:
         print(f"  [fallback] 东财日线失败 ({exchange}.{code}): {exc}", flush=True)
 
@@ -350,6 +454,8 @@ def fetch_daily_bars(cli: httpx.Client, exchange: str, code: str) -> tuple[list[
             bars = fetch_daily_bars_yahoo_hk(cli, code)
             if bars:
                 return bars, "yahoo_finance"
+        except CircuitBreakerTrippedError:
+            raise
         except Exception as exc:
             print(f"  [fallback] Yahoo 日线失败 ({exchange}.{code}): {exc}", flush=True)
     if exchange == "BSE":
@@ -357,6 +463,8 @@ def fetch_daily_bars(cli: httpx.Client, exchange: str, code: str) -> tuple[list[
             bars = fetch_daily_bars_sina(cli, exchange, code)
             if bars:
                 return bars, "sina"
+        except CircuitBreakerTrippedError:
+            raise
         except Exception as exc:
             print(f"  [fallback] 新浪北交所日线失败 ({exchange}.{code}): {exc}", flush=True)
     bars = fetch_daily_bars_tencent(cli, exchange, code)
@@ -365,6 +473,8 @@ def fetch_daily_bars(cli: httpx.Client, exchange: str, code: str) -> tuple[list[
             sina_bars = fetch_daily_bars_sina(cli, exchange, code)
             if sina_bars:
                 return sina_bars, "sina"
+        except CircuitBreakerTrippedError:
+            raise
         except Exception as exc:
             print(f"  [fallback] 新浪兜底日线失败 ({exchange}.{code}): {exc}", flush=True)
     return bars, "tencent"
@@ -448,6 +558,8 @@ def fetch_corporate_actions_hk(cli: httpx.Client, code: str) -> list[dict[str, A
     )
     try:
         resp = _request_with_retry(cli, "GET", url, headers={"User-Agent": UA})
+    except CircuitBreakerTrippedError:
+        raise
     except Exception as exc:
         print(f"  [warn] Yahoo HK 除权查询失败 ({sym}): {exc}", flush=True)
         return []
@@ -1005,6 +1117,8 @@ def process_company(
                         warnings.append(f"oversized_pdf:{rec['announcement_id']}")
                     else:
                         rec["local_pdf"] = rel_pdf
+                except CircuitBreakerTrippedError:
+                    raise
                 except Exception as exc:
                     rec["local_pdf"] = None
                     warnings.append(f"pdf_download_failed:{rec['announcement_id']}:{exc}")
@@ -1085,7 +1199,14 @@ def main() -> None:
     parser.add_argument("--ann-start", default="2021-01-01", help="公告拉取起始日期 YYYY-MM-DD")
     parser.add_argument("--ann-end", default="2022-05-01", help="公告拉取截止日期 YYYY-MM-DD")
     parser.add_argument("--workers", type=int, default=1, help="并发线程数（默认 1，外部免费接口建议 2~3）")
+    parser.add_argument("--max-rate-limit-hits", type=int, default=3, help="累计命中 HTTP 429/403 达此阈值即硬熔断（默认 3）")
+    parser.add_argument("--max-consecutive-failures", type=int, default=5, help="连续失败公司数达此阈值即硬熔断（默认 5）")
     args = parser.parse_args()
+
+    CIRCUIT_BREAKER.configure(
+        max_rate_limit_hits=args.max_rate_limit_hits,
+        max_consecutive_failures=args.max_consecutive_failures,
+    )
 
     scenario_root = args.workspace.resolve() / "data" / "scenario"
     registry = json.loads((scenario_root / "companies.json").read_text(encoding="utf-8"))
@@ -1109,8 +1230,11 @@ def main() -> None:
     args.reports_dir.mkdir(parents=True, exist_ok=True)
     results: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
+    skipped_due_to_abort: list[int] = []
 
-    def _run_one(cid: int) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    def _run_one(cid: int) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
+        if CIRCUIT_BREAKER.is_tripped:
+            return None, None, True
         comp = registry["records"][str(cid)]
         try:
             with httpx.Client(timeout=30.0, follow_redirects=True) as cli:
@@ -1123,44 +1247,73 @@ def main() -> None:
                     ann_start=args.ann_start,
                     ann_end=args.ann_end,
                 )
-            return res, None
+            CIRCUIT_BREAKER.record_company_success()
+            return res, None, False
+        except CircuitBreakerTrippedError as exc:
+            print(f"!!! ABORTED [{cid} {comp['canonical_name']}]: {exc}", flush=True)
+            return None, None, True
         except Exception as exc:
             print(f"!!! ERROR [{cid} {comp['canonical_name']}]: {exc}", flush=True)
-            return None, {"company_id": cid, "canonical_name": comp["canonical_name"], "error": str(exc)}
+            CIRCUIT_BREAKER.record_company_failure(cid, comp["canonical_name"], str(exc))
+            return None, {"company_id": cid, "canonical_name": comp["canonical_name"], "error": str(exc)}, False
 
     workers = max(1, int(args.workers))
     if workers == 1:
         for cid in cids:
-            res, err = _run_one(cid)
-            if res is not None:
+            if CIRCUIT_BREAKER.is_tripped:
+                skipped_due_to_abort.append(cid)
+                continue
+            res, err, aborted = _run_one(cid)
+            if aborted:
+                skipped_due_to_abort.append(cid)
+            elif res is not None:
                 results.append(res)
-            if err is not None:
+            elif err is not None:
                 errors.append(err)
     else:
         print(f"Starting ThreadPoolExecutor with max_workers={workers} for {len(cids)} companies...", flush=True)
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futs = {pool.submit(_run_one, cid): cid for cid in cids}
             for fut in as_completed(futs):
-                res, err = fut.result()
-                if res is not None:
+                cid = futs[fut]
+                if fut.cancelled():
+                    skipped_due_to_abort.append(cid)
+                    continue
+                res, err, aborted = fut.result()
+                if aborted:
+                    skipped_due_to_abort.append(cid)
+                elif res is not None:
                     results.append(res)
-                if err is not None:
+                elif err is not None:
                     errors.append(err)
+                if CIRCUIT_BREAKER.is_tripped:
+                    for pending_fut in futs:
+                        pending_fut.cancel()
         results.sort(key=lambda r: int(r["company_id"]))
         errors.sort(key=lambda e: int(e["company_id"]))
+        skipped_due_to_abort.sort()
 
+    cb_summary = CIRCUIT_BREAKER.summary()
     report = {
         "generated_at": _utc_now(),
         "shard": args.shard,
         "company_ids": cids,
         "succeeded": len(results),
         "failed": len(errors),
+        "skipped_due_to_abort": skipped_due_to_abort,
+        "circuit_breaker": cb_summary,
         "results": results,
         "errors": errors,
     }
     out_path = args.reports_dir / out_name
     _save_json(out_path, report)
-    print(f"\n=== WORKER FINISHED: succeeded={len(results)}, failed={len(errors)} -> {out_path} ===", flush=True)
+    print(
+        f"\n=== WORKER FINISHED: succeeded={len(results)}, failed={len(errors)}, "
+        f"aborted_skipped={len(skipped_due_to_abort)}, cb_tripped={cb_summary['tripped']} -> {out_path} ===",
+        flush=True,
+    )
+    if cb_summary["tripped"]:
+        sys.exit(CIRCUIT_BREAKER_EXIT_CODE)
     if errors:
         sys.exit(1)
 

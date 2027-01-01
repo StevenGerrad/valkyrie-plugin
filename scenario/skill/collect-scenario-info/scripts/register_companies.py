@@ -213,9 +213,14 @@ def main() -> None:
     registry = json.loads(companies_json.read_text(encoding="utf-8"))
 
     done_names: set[str] = set()
+    existing_sec_to_cid: dict[str, int] = {}
     for rec in registry["records"].values():
         done_names.add(rec["canonical_name"])
         done_names.update(rec.get("aliases") or [])
+        for sec in rec.get("securities") or []:
+            existing_sec_to_cid[sec["security_id"]] = int(rec["company_id"])
+            for lh in sec.get("listing_history") or []:
+                existing_sec_to_cid[f"{lh['exchange']}.{lh['code']}"] = int(rec["company_id"])
 
     target_names = _collect_target_names(
         workspace,
@@ -233,8 +238,11 @@ def main() -> None:
         print("All target companies are already registered in companies.json.")
         return
 
-    # 预先清洗并去重每个缺失公司的 A/HK 证券
+    # 预先清洗并去重每个缺失公司的 A/HK 证券（同时跨公司按 security_id 去重合并同股曾用名）
     candidates: list[dict[str, Any]] = []
+    candidate_sec_to_cand: dict[str, dict[str, Any]] = {}
+    merged_into_existing: list[tuple[str, int, str]] = []
+    merged_in_batch: list[tuple[str, str, str]] = []
     skipped_unsupported: list[str] = []
     for name in missing:
         recs = ci.get(name) or []
@@ -256,21 +264,50 @@ def main() -> None:
         if not seen_sec:
             skipped_unsupported.append(name)
             continue
-        candidates.append({"canonical_name": name, "securities": list(seen_sec.values())})
+
+        sec_ids = [f"{ex}.{code}" for ex, code in seen_sec]
+        hit_existing = next((existing_sec_to_cid[sid] for sid in sec_ids if sid in existing_sec_to_cid), None)
+        if hit_existing is not None:
+            merged_into_existing.append((name, hit_existing, sec_ids[0]))
+            continue
+
+        hit_cand = next((candidate_sec_to_cand[sid] for sid in sec_ids if sid in candidate_sec_to_cand), None)
+        if hit_cand is not None:
+            if name != hit_cand["canonical_name"] and name not in hit_cand["aliases"]:
+                hit_cand["aliases"].append(name)
+            merged_in_batch.append((name, hit_cand["canonical_name"], sec_ids[0]))
+            continue
+
+        cand = {"canonical_name": name, "aliases": [], "securities": list(seen_sec.values())}
+        candidates.append(cand)
+        for sid in sec_ids:
+            candidate_sec_to_cand[sid] = cand
 
     if skipped_unsupported:
         print(f"Skipped non-A/HK companies ({len(skipped_unsupported)}): {skipped_unsupported}")
+    for alias_name, target_cid, sid in merged_into_existing:
+        target_name = registry["records"][str(target_cid)]["canonical_name"]
+        print(f"  [MERGE_EXISTING] '{alias_name}' ({sid}) -> existing id={target_cid} ({target_name}) aliases")
+    for alias_name, target_name, sid in merged_in_batch:
+        print(f"  [MERGE_BATCH] '{alias_name}' ({sid}) -> batch candidate '{target_name}' aliases (remember CRSP listing_history!)")
 
     if args.dry_run:
         for i, c in enumerate(candidates, start=int(registry["next_company_id"])):
             secs = [f"{s['exchange']}.{s['code']}" for s in c["securities"]]
-            print(f"  [dry-run] {i:04d} | {c['canonical_name']} | {secs}")
+            alias_note = f" | aliases={c['aliases']}" if c["aliases"] else ""
+            print(f"  [dry-run] {i:04d} | {c['canonical_name']} | {secs}{alias_note}")
         return
 
     slug_map = json.loads(args.slug_map.read_text(encoding="utf-8")) if args.slug_map else {}
     if args.backup_out:
         args.backup_out.parent.mkdir(parents=True, exist_ok=True)
         args.backup_out.write_text(json.dumps(registry, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    for alias_name, target_cid, _ in merged_into_existing:
+        rec = registry["records"][str(target_cid)]
+        aliases = rec.setdefault("aliases", [])
+        if alias_name != rec["canonical_name"] and alias_name not in aliases:
+            aliases.append(alias_name)
 
     next_id = int(registry["next_company_id"])
     new_cids: list[int] = []
@@ -305,7 +342,7 @@ def main() -> None:
                 "company_id": cid,
                 "dir_name": dir_name,
                 "canonical_name": comp["canonical_name"],
-                "aliases": [],
+                "aliases": list(comp["aliases"]),
                 "securities": reg_secs,
             }
             new_cids.append(cid)
