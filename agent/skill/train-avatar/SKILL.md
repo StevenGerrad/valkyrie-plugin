@@ -21,10 +21,10 @@ description: 按冻结数据集（如 dataset_v2 / common_dataset）的 step 顺
 
 ## 1. 隔离子代理角色矩阵与三通道调度
 
-实验开始前，主代理按阶段 0 审定的 `skill_version`（如 `v0.1.0`，对应 `agent/training/skill/v0/v0_1/v0_1_0/`）与各节点绑定的**模型档案（`ModelProfile`）**准备执行器：
-- **通道 1（Antigravity 宿主原生）**：通过 `define_subagent` + `invoke_subagent` 派发（如 `Gemini Helium (Medium)` / `Gemini Helium (High)`，`Workspace="inherit"`）；
-- **通道 2（`valkyrie-subagent` 外部 API）**：通过 `valkyrie-subagent` MCP 的 `run_subagent` / `start_subagent_batch` 派发（如 `deepseek_chat_judge_t0` / `deepseek_chat_default` / `deepseek_flash_default`），轨迹落盘至 `steps/step_XXXX/subagent_traces/`；
-- **通道 3（`valkyrie-subagent` 本地 Codex CLI）**：同样经 `valkyrie-subagent` 统一调度（如 `codex_luna_medium` / `codex_sol_medium` / `codex_astra_high`，底层带 `--ignore-user-config --no-subagents --no-read-memories --ephemeral`）。
+实验开始前，主代理调用 `valkyrie-training-v0-1.get_default_experiment_config` 与 `valkyrie-subagent.list_subagent_models` 实时读取外置业务默认配置文件（`default_experiment_config.jsonc` 与 `model_profiles.jsonc`），按阶段 0 审定的 `skill_version`（如 `v0.1.0`）与各节点绑定的**规范全称模型档案（`ModelProfile`）**准备执行器（所有档案均标明底层真实版本与推理档位，严禁模糊缩写）：
+- **通道 1（Antigravity 宿主原生）**：通过 `define_subagent` + `invoke_subagent` 派发（默认中等档：`gemini_4_helium_medium_host` → `Gemini 4 Helium (Medium)`，备选 `Low`/`High` 与 `Gemini 4 Hydrogen`，`Workspace="inherit"`）；
+- **通道 2（`valkyrie-subagent` 外部 API）**：通过 `valkyrie-subagent` MCP 的 `run_subagent` / `start_subagent_batch` 派发（默认中等档：`deepseek_v4_1_1214_flash_thinking` → `DeepSeek-V4.1-1214-Flash (Thinking)`，备选 `deepseek_v4_1_1214_flash_nothink` / `deepseek_v4_pro_*`），轨迹落盘至 `steps/step_XXXX/subagent_traces/`；
+- **通道 3（`valkyrie-subagent` 本地 Codex CLI）**：同样经 `valkyrie-subagent` 统一调度（默认中等档：`codex_gpt_6_1_terra_medium` → `GPT-6.1-Terra (effort=medium)`，备选 `codex_gpt_6_1_terra_low` / `codex_gpt_6_1_sol_*` / `codex_gpt_6_luna_low`，底层带 `--ignore-user-config --no-subagents --no-read-memories --ephemeral`）。
 
 | 子代理角色 | 对应状态机槽位 | 唯一允许的本地目录白名单 | 允许的状态机 MCP（`valkyrie-training-v0-1`）与数据集 MCP（`valkyrie-dataset`）工具 |
 | --- | --- | --- | --- |
@@ -46,27 +46,28 @@ description: 按冻结数据集（如 dataset_v2 / common_dataset）的 step 顺
 1. **三段式版本号与自动生成 `experiment_id`**：
    - 版本号遵循 `vX.Y.Z`（`X` 大范式更新、`Y` 状态机小改对应 `impl/v<X>_<Y>_x/`、`Z` 仅更新驱动提示词/Skill）。
    - `experiment_id` 格式：`exp-v<X>_<Y>_<Z>-s<max_step>-<YYMMDD-HHMMSS>`（全量写 `-full-`）。用户显式指定时按指定值执行。
-2. **输出完整《实验执行计划》与三层超参表**：
+2. **输出完整《实验执行计划》与三层超参表（实时读取外置默认配置文件真源）**：
+   - 启动规划前**必须先调用** `valkyrie-training-v0-1.get_default_experiment_config()` 与 `valkyrie-subagent.list_subagent_models()` 实时读取 `default_experiment_config.jsonc` 和 `model_profiles.jsonc` 的当前真源值，绝不凭记忆或旧文档猜默认值；
    - **第一层 · 核心开关与多态策略表（必审）**：列明 `avatar_id`、`dataset_id`（如 `dataset_v2` / `common_dataset`）、`experiment_id`、`state_machine_version`（`v0_0_x` / `v0_1_x`）、`skill_version`、`warmup_end_step`、`max_step`，以及所有多态策略编码——**每个策略类超参除标明本次选用项外，必须完整列出全部可选项（含默认项、可选策略项与 `@deprecated` 弃用保留项）**，包括：
      - 复用策略：`regression_gate_strategy`、`regression_sample_size_strategy`（含 `all_pool`）；
-     - `v0_1_x` 新增 6 族：`regression_selector_strategy`、`eval_execution_strategy`、`judge_execution_strategy`、`repair_feedback_strategy`、`candidate_evolution_strategy`、`consolidation_strategy` + `consolidation_gate_strategy`。
-   - **第二层 · 三通道角色模型档案绑定表（必审）**：列明主代理模型，以及各节点（`A1/B2` 作答、`A2/B3` 裁判、`B1` 蒸馏、`R1` 回补、`S1` 整理）各自选用的模型档案（如 `gemini_helium_medium_host` / `deepseek_chat_judge_t0` / `codex_luna_medium` / `codex_sol_high`）及并发上限。
-   - **第三层 · 策略细调参数表**：完整列出本次沿用默认值或显式覆盖的数值细参（分片大小、门禁阈值、复测轮次、整理周期等），均标注`（默认）`或`（本次指定）`。
+     - `v0_1_x` 新增 7 族：`regression_selector_strategy`、`eval_execution_strategy`、`judge_execution_strategy`、`repair_feedback_strategy`、`candidate_evolution_strategy`、`consolidation_trigger_strategy`、`consolidation_gate_strategy`。
+   - **第二层 · 三通道角色全称模型档案绑定表（必审）**：列明主代理模型规范全称，以及各节点（`A1/B2` 作答、`A2/B3` 裁判、`B1` 蒸馏、`R1` 回补、`S1` 整理）各自选用的模型档案编码与规范全称（如 `deepseek_v4_1_1214_flash_thinking` / `codex_gpt_6_1_terra_medium` / `gemini_4_helium_medium_host`）及并发上限。
+   - **第三层 · 策略细调参数与子代理护栏表**：完整列出本次沿用外置 JSONC 默认值或显式覆盖的数值细参（分片大小、门禁阈值、复测轮次、整理周期、子代理 `max_turns`/压缩配置等），均标注`（默认 JSONC）`或`（本次覆盖）`。
    - **规模与背景覆盖预估**：列明本次 `max_step` 覆盖的视频数、总题数、其中已有 `data/scenario/`（当前覆盖 `dataset_v2` 前 **100 步 / 175 期** A/H/北交所全部标的，纯 `as_of` 实时时间锁查询）覆盖的步数区间、预计子代理调用量，并提醒上下文治理顺序（**先独立 `/compact` → 再制定计划 → 最后单纯放行执行**）。
-3. **等待放行**：收到用户明确确认指令（如单纯发送“开始执行”，**不要与 `/compact` 合并发送**）后，再调用 `init_experiment` 冻结超参进入阶段 A。
+3. **等待放行**：收到用户明确确认指令（如单纯发送“开始执行”，**不要与 `/compact` 合并发送**）后，再调用 `init_experiment`（仅传入需覆盖的增量项，其余自动从默认 JSONC 解析并全量冻结写入实验目录 `experiment_config.json`）进入阶段 A。
 
 ### 阶段 A：实验初始化与热身步（`WARMUP`）
-1. 调用对应版本状态机 MCP（如 `valkyrie-training-v0-1`）的 `init_experiment(...)` 显式传入分组超参（`core_policy` + `v01_policy`）。返回后**立即核对返回体中的 `state_machine_version`、`skill_version` 与策略参数**是否与阶段 0 一致；若 MCP 报错不识别参数或返回旧默认值，**立即停批并提示用户重启对应 MCP 服务**。
+1. 调用对应版本状态机 MCP（如 `valkyrie-training-v0-1`）的 `init_experiment(...)` 传入实验标识与可选增量覆盖项（`core_policy` / `v01_policy`）。返回后**立即核对返回体中的 `state_machine_version`、`skill_version`、`experiment_config_path`、`resolved_model_snapshots` 与策略参数**是否与阶段 0 一致；若 MCP 报错不识别参数或返回旧默认值，**立即停批并提示用户重启对应 MCP 服务**。
 2. 当 `status == "WARMUP"` 时：调用 `prepare_step` → 派发 `B1` → 审计通过并回收 → 调用 `evaluate_step_gate` 晋升初始版本并初始化 `regression_pool.json`。
 
 ### 阶段 B：常规步双轨分片与三通道并发循环（`RUNNING`）
 对每个常规步 `Step t`（`warmup_end_step < t <= max_step`）：
 
 1. **开步双轨同回合发射**：
-   - 调用 `prepare_step` 同时取得轨道 A 的全部 `A1` 令牌（`v0_1_x` 下按题目精确 `published_at` 时间桶硬分片，含 `pass_index`、`model_profile` 与精确东八区 `max_as_of`）与轨道 B 的 `B1` 令牌（单路或多候选 `cand_id`，带 `max_as_of`）；
+   - 调用 `prepare_step` 同时取得轨道 A 的全部 `A1` 令牌（`v0_1_x` 下按题目精确 `published_at` 时间桶硬分片，含 `pass_index`、`model_profile` 与精确东八区 `max_as_of`）与轨道 B 的 `B1` 令牌（单路或多候选 `cand_id`，含专属 `trainer_model_profile` 与 `max_as_of`）；
    - **同回合三通道混发**：Antigravity 宿主令牌走 `invoke_subagent`，外部 DeepSeek / Codex 令牌打包进一次 `valkyrie-subagent.start_subagent_batch` 并发跑完（向 `mcp_arg_guards["valkyrie-dataset"]` 传入 `{"max_as_of": token.max_as_of}`，Codex 后端会自动透传 `--max-as-of` 实现调用前物理硬拦截）。
 2. **双轨独立推进、2+1 仲裁与单轨短路**：
-   - **轨道 A**：`A1` 审计通过并回收后读取派生的 `A2` 令牌（默认经 `valkyrie-subagent` 批量跑 `deepseek_chat_judge_t0` 秒判）；若 `v0_1_x` 启用 `same_tier_adaptive_2_plus_1` 且屏障补签了 `pass=3` 仲裁令牌，继续并发跑完分歧题后再汇合至 `DONE`。
+   - **轨道 A**：`A1` 审计通过并回收后读取派生的 `A2` 令牌（经 `valkyrie-subagent` 批量按 `judge_model_profiles` 并发判分）；若 `v0_1_x` 启用 `same_tier_adaptive_2_plus_1` 且屏障补签了 `pass=3` 仲裁令牌，继续并发跑完分歧题后再汇合至 `DONE`。
    - **轨道 B**：`B1` 审计通过后拉起 `B2` 回归分片（每道老题自动锁死自身历史 `as_of` 背景）→ `B3` 判分 → 若 `v0_1_x` 触发 `R1` 错题回补，则并发拉起 `R1`（单路或双路 `cand_a ∥ cand_b`）及对应复测验证分片择优。
    - **单轨短路**：任一轨率先 `DONE` 即调一次 `evaluate_step_gate`；触发熔断立即终止另一轨在途子代理与外部批次；否则待双轨收齐后晋升 `v_t`。
    - **周期睡眠整理（`v0_1_x`）**：若晋升后门禁指示触发 `S1` 周期整理，拉起 `S1` 与关联老题等价验收分片，通过则合入精简版、掉分则自动回滚保留原版，再进入 `Step t + 1`。

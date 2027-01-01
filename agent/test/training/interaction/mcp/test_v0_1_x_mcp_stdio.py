@@ -40,6 +40,7 @@ class V01xTrainingMcpStdioTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     {t.name for t in tools.tools},
                     {
+                        "get_default_experiment_config",
                         "init_experiment",
                         "get_experiment_status",
                         "prepare_step",
@@ -54,6 +55,14 @@ class V01xTrainingMcpStdioTest(unittest.IsolatedAsyncioTestCase):
                         "get_consolidation_packet",
                         "commit_candidate_generation",
                     },
+                )
+
+                def_res = await client.call_tool("get_default_experiment_config", {})
+                self.assertFalse(def_res.is_error)
+                self.assertEqual(def_res.structured_content["core_policy"]["actor_shard_size"], 5)
+                self.assertEqual(
+                    def_res.structured_content["v01_policy"]["trainer_model_profile"],
+                    "gemini_4_helium_medium_host",
                 )
 
                 init_res = await client.call_tool(
@@ -73,6 +82,12 @@ class V01xTrainingMcpStdioTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(init_res.structured_content["state_machine_version"], "0.1.x")
                 self.assertEqual(init_res.structured_content["core_policy"]["actor_shard_size"], 6)
                 self.assertEqual(init_res.structured_content["v01_policy"]["sleep_interval_steps"], 4)
+                cfg_path = init_res.structured_content["experiment_config_path"]
+                self.assertTrue(Path(cfg_path).exists())
+                self.assertIn(
+                    "deepseek_v4_1_1214_flash_thinking",
+                    init_res.structured_content["resolved_model_snapshots"],
+                )
 
                 prep = await client.call_tool(
                     "prepare_step",
@@ -108,6 +123,7 @@ class V01xTrainingMcpStdioTest(unittest.IsolatedAsyncioTestCase):
                 wtools = await worker_client.list_tools()
                 self.assertEqual(len(wtools.tools), 8)
                 self.assertNotIn("init_experiment", {t.name for t in wtools.tools})
+                self.assertNotIn("get_default_experiment_config", {t.name for t in wtools.tools})
                 self.assertIn("get_repair_packet", {t.name for t in wtools.tools})
                 self.assertIn("get_consolidation_packet", {t.name for t in wtools.tools})
 

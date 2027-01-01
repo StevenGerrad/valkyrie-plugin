@@ -41,7 +41,7 @@ from agent.training.storage.impl.local_file.training_paths import (
     shared_training_lock,
     step_dir,
 )
-from core.file import contained_path, read_json, save
+from core.file import contained_path, read_json, read_jsonc, save
 
 logger = logging.getLogger(__name__)
 
@@ -567,3 +567,40 @@ class LocalExperimentStateRepository:
                 ledger_path.parent.mkdir(parents=True, exist_ok=True)
                 with ledger_path.open("a", encoding="utf-8") as ledger_file:
                     ledger_file.write(json.dumps(payload, ensure_ascii=False) + "\n")
+
+    def experiment_config_path(
+        self,
+        avatar: ResolvedAvatarIndex,
+        experiment: ExperimentIndex,
+    ) -> str:
+        """返回单次实验 `experiment_config.json` 的规范 POSIX 路径字符串。"""
+        return (experiment_dir(self._training_root, avatar, experiment) / "experiment_config.json").as_posix()
+
+    def save_experiment_config(
+        self,
+        avatar: ResolvedAvatarIndex,
+        experiment: ExperimentIndex,
+        config_payload: dict[str, Any],
+    ) -> str:
+        """在排他写锁保护下原子持久化单次实验全量生效配置（`experiment_config.json`）。"""
+        with self._lock.acquire():
+            cfg_path = experiment_dir(self._training_root, avatar, experiment) / "experiment_config.json"
+            save(cfg_path, config_payload)
+            return cfg_path.as_posix()
+
+    def get_experiment_config(
+        self,
+        avatar: ResolvedAvatarIndex,
+        experiment: ExperimentIndex,
+    ) -> dict[str, Any] | None:
+        """读取单次实验 `experiment_config.json`（兼容注释 JSONC）；不存在时返回 None。"""
+        cfg_path = experiment_dir(self._training_root, avatar, experiment) / "experiment_config.json"
+        if not cfg_path.exists():
+            return None
+        try:
+            raw = read_jsonc(cfg_path)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            raise OSError(f"实验配置文件损坏：{cfg_path}（{exc}）") from exc
+        if not isinstance(raw, dict):
+            raise OSError(f"实验配置文件根节点必须为 JSON 对象：{cfg_path}")
+        return raw

@@ -1,0 +1,174 @@
+{
+  // ============================================================================
+  // 数字人滚动训练状态机 v0.1.x 默认业务配置（真源 JSONC，Python 代码内零默认值兜底）
+  // ============================================================================
+  // 读取与生效规则（严格两级解析，无第三级代码兜底）：
+  //   1. 实验运行时优先读取该实验工作区下的 `training/<slug>/<experiment_id>/experiment_config.json`；
+  //   2. 若实验配置中缺少某项（例如增量配置），回退读取本默认配置文件；
+  //   3. 若两处均缺少任一必需配置项，或引用了未在 `integration/subagent/model_profiles.jsonc` 登记的模型档案，
+  //      服务端直接抛出 ConfigurationError 报错中断，绝不使用 Python 代码硬编码默认值兜底。
+  //   4. 修改本文件后，新初始化的实验（以及依赖本文件兜底的字段）立即热生效，无需改代码。
+  "schema_version": 1,
+  "state_machine_version": "0.1.x",
+
+  // ==================== 阶段 0：实验基础标识与范围默认值 ====================
+  // 绑定的实验驱动 Skill 三段式版本号（对应 agent/training/skill/v0/v0_1/v0_1_0/）
+  "skill_version": "v0.1.0",
+  // 冷启动热身截止步号（0 表示不设热身步；热身步跳过 A1/B2，仅运行 B1 构建初版知识树）
+  "warmup_end_step": 1,
+  // 默认规划最大推进步数（null 表示按冻结数据集总步数推进；正式实验建议在 init_experiment 时显式指定如 15 或 18）
+  "max_step": null,
+
+  // ==================== 核心共享策略与门禁细参（core_policy） ====================
+  "core_policy": {
+    // ---- 阶段 1 & 2：盲测作答与裁判分片粒度 ----
+    // 作答子代理（A1 前向 / B2 回归）单分片最大题数（压测表明含多页 PDF 查证时 5 题最稳，避免撞穿 25 轮上限）
+    "actor_shard_size": 5,
+    // 裁判子代理（A2 / B3）单分片最大评判题数
+    "judge_shard_size": 5,
+
+    // ---- 阶段 4：训后历史回归题池抽样规模策略 ----
+    // 回归抽样题数动态计算策略编码，全部可选项：
+    //   - "logarithmic_growth" : 【推荐】无人工上限的对数增长抽样（随题池扩大平缓爬升）
+    //   - "all_pool"           : 最简全量基线（不抽样，考全池）
+    //   - "cochran_fpc"        : Cochran 有限总体统计误差修正抽样
+    //   - "fixed_cap"          : 【@deprecated 历史保留】固定常数上限抽样
+    "regression_sample_size_strategy": "logarithmic_growth",
+    // 对数增长抽样策略（logarithmic_growth）的起步样本基数
+    "regression_base_sample_size": 12,
+    // 对数增长抽样策略（logarithmic_growth）的自然对数斜率系数
+    "regression_log_growth_factor": 6.0,
+    // Cochran 有限总体修正策略（cochran_fpc）的无限总体目标样本量
+    "regression_cochran_target_size": 36,
+    // 固定上限策略（fixed_cap，@deprecated）下的固定回归题数上限
+    "regression_sample_size": 8,
+    // 回归题池中“非特定公司通用题”的滑动窗口容量上限
+    "general_window_cap": 60,
+
+    // ---- 阶段 6：双轨门禁与熔断控制参数 ----
+    // 训后历史回归退化门禁策略编码，全部可选项：
+    //   - "gaussian_lcb_patience" : 【推荐】EWMA 动态均值与标准差下控制界 (mu - z*sigma) + 告警期冻结 + 连续耐心步数熔断
+    //   - "ema_frozen_patience"   : EWMA 滑动均值减去固定回撤容忍 + 告警期冻结 + 连续耐心步数熔断
+    //   - "legacy_max_drop"       : 【@deprecated 历史保留】单向历史最高分峰值棘轮，单步跌超即熔断
+    "regression_gate_strategy": "gaussian_lcb_patience",
+    // 连续跌破动态回归控制下界允许的最大步数（达到即触发 FAILED_REGRESSION）
+    "regression_patience": 3,
+    // EWMA 稳态均值与方差更新的指数平滑系数 alpha (0 < alpha <= 1)
+    "regression_ema_alpha": 0.30,
+    // 动态正态下控制界 (mu - z * sigma) 的标准差倍数 z
+    "regression_z_multiplier": 1.80,
+    // 动态正态标准差保底下限 sigma_floor（防止初期连续同分锁死容差带）
+    "regression_sigma_floor": 0.05,
+    // 动态正态标准差封顶上限 sigma_ceil（防止单步剧烈波动将下界撑得过松）
+    "regression_sigma_ceil": 0.10,
+    // 训后历史回归的绝对最低合格分数线（单步跌破即触发 FAILED_REGRESSION）
+    "regression_min_score": 0.20,
+    // 启用历史回归相对退化控制界判定前需先累积的已通过回归步数
+    "regression_drop_warmup_steps": 3,
+    // 启动历史回归底线判定所需的最少有效回归题数
+    "min_regression_questions": 3,
+    // 相对基线允许的最大回撤幅度（供 ema_frozen_patience 与 legacy_max_drop 使用）
+    "regression_max_drop": 0.15,
+    // 单步前向未见新题盲测合格分数线
+    "forward_pass_score": 0.10,
+    // 计入前向失利连击所需的单步最少有效可评题数
+    "min_effective_questions": 3,
+    // 允许连续低于前向合格线的最大步数（达到即触发 FAILED_FORWARD_STREAK）
+    "max_forward_fail_streak": 3
+  },
+
+  // ==================== v0.1.x 专属 7 族节点策略与全节点中等档默认模型（v01_policy） ====================
+  "v01_policy": {
+    // ---- 阶段 1：盲测作答执行策略（A1 / B2） ----
+    // 全部可选项：
+    //   - "same_tier_adaptive_2_plus_1" : 【推荐】先并发跑 2 遍，仅对分差 >= 阈值的分歧题自动补签第 3 遍仲裁（三票取中位数）
+    //   - "single_model_single_pass"    : 旧版基线，单模型单遍
+    //   - "single_model_fixed_k"        : 单模型固定重复 eval_repeat_k 遍
+    //   - "multi_model_full_overlap"    : 列表内全部模型全量重叠各跑 1 遍
+    //   - "multi_model_cross_cover"     : 多模型轮转交叉覆盖
+    "eval_execution_strategy": "same_tier_adaptive_2_plus_1",
+    // 单模型固定重复遍次（仅 single_model_fixed_k 生效）
+    "eval_repeat_k": 2,
+    // same_tier_adaptive_2_plus_1 触发第 3 遍仲裁的单题分差阈值
+    "eval_disagreement_threshold": 0.25,
+    // 作答多模型档案列表（统一采用三家各自的中等子代理档位；2+1 规则：[0]=Pass1，[1]=Pass2，[-1]=Pass3 仲裁）
+    "eval_model_profiles": [
+      "deepseek_v4_1_1214_flash_thinking",
+      "codex_gpt_6_1_terra_medium",
+      "gemini_4_helium_medium_host"
+    ],
+
+    // ---- 阶段 2：独立裁判执行策略（A2 / B3） ----
+    // 全部可选项：
+    //   - "subagent_api_t0_single"     : 【推荐】经 valkyrie-subagent 并发池执行单遍独立判分
+    //   - "host_subagent_single"       : 宿主子代理单遍判分
+    //   - "host_subagent_double_check" : 宿主双遍判分 + 分歧复核
+    //   - "multi_judge_panel"          : 多模型裁判团交叉校准
+    "judge_execution_strategy": "subagent_api_t0_single",
+    // 独立裁判默认模型档案列表（与作答对齐采用 DeepSeek-V4.1-1214-Flash 思考中等档，后续可按需降档至 nothink）
+    "judge_model_profiles": [
+      "deepseek_v4_1_1214_flash_thinking"
+    ],
+
+    // ---- 阶段 3 & 5：候选知识并行演化策略（B1 / R1）与写角色默认模型 ----
+    // 全部可选项：
+    //   - "conditional_local_pareto_k2" : 【推荐】B1 常规单路省流；触发 R1 时并发双路互补（细化例外 || 向上合并）并帕累托择优
+    //   - "single_trajectory"           : 旧版全流程单路串行
+    //   - "always_parallel_best_of_k"   : 每步 B1 与 R1 均始终并发演化 candidate_parallel_k 份候选
+    "candidate_evolution_strategy": "conditional_local_pareto_k2",
+    // 多候选并发演化路数 K（供 always_parallel_best_of_k 使用）
+    "candidate_parallel_k": 2,
+    // B1 增量知识蒸馏默认模型档案（Gemini 4 Helium 中等档）
+    "trainer_model_profile": "gemini_4_helium_medium_host",
+    // R1 回归错题回补默认双路异构模型档案（分支 A 细化例外 || 分支 B 向上合并，均为中等子代理档）
+    "repairer_model_profiles": [
+      "codex_gpt_6_1_terra_medium",
+      "gemini_4_helium_medium_host"
+    ],
+
+    // ---- 阶段 4：训后历史回归抽题槽位策略（B2 选体） ----
+    // 全部可选项：
+    //   - "current_plus_impacted_plus_random" : 【推荐】三槽靶向选体（当步新题 + 受改规则影响的历史老题 + 全局随机老题）
+    //   - "current_plus_random"               : 当步新题 + 全局随机老题
+    //   - "historical_random_only"            : 旧版仅从历史池随机抽样
+    //   - "full_pool_all"                     : 全池必考
+    "regression_selector_strategy": "current_plus_impacted_plus_random",
+
+    // ---- 阶段 5：回归错题回补触发与锚定策略（R1） ----
+    // 全部可选项：
+    //   - "minibatch_anchored_patch" : 【推荐】小批同类错题 + 同轨守门好题联合约束修补（最多 1 轮，退化自动回滚）
+    //   - "single_failure_patch"     : 单题失分即触发定向补丁
+    //   - "disabled"                 : 关闭错题回补
+    "repair_feedback_strategy": "minibatch_anchored_patch",
+    // 单题回归聚合得分低于该阈值时纳入 R1 错题回补池
+    "repair_trigger_score": 0.50,
+    // 单轮 R1 回补最多选取的错题条数上限
+    "repair_max_failed_questions": 5,
+    // 单轮 R1 回补抽取的同轨守门好题数量（防修 A 坏 B）
+    "repair_anchor_count": 3,
+
+    // ---- 阶段 7：周期睡眠整理触发与等价性验收策略（S1） ----
+    // 整理触发策略全部可选项：
+    //   - "periodic_sleep"           : 【推荐】每隔 sleep_interval_steps 步晋升后自动触发一次
+    //   - "size_threshold_triggered" : 知识库正文总字符突破 consolidation_size_chars_threshold 时触发
+    //   - "disabled"                 : 关闭周期整理
+    "consolidation_trigger_strategy": "periodic_sleep",
+    // 周期睡眠整理的步数间隔
+    "sleep_interval_steps": 6,
+    // 字数阈值触发整理时的知识库正文总字符上限
+    "consolidation_size_chars_threshold": 45000,
+    // 等价验收门禁策略全部可选项：
+    //   - "mean_non_degrading_zero_new_miss" : 【推荐】对照老题均分不降且新增失分题 <= consolidation_max_new_misses
+    //   - "strict_per_question_non_degrading": 严格逐题不掉分
+    //   - "no_gate"                          : 无门禁直接合入
+    "consolidation_gate_strategy": "mean_non_degrading_zero_new_miss",
+    // 整理验收允许的最大新增失分题数量（原 >=0.5 而整理后 <0.5）
+    "consolidation_max_new_misses": 0,
+    // S1 周期睡眠整理默认模型档案（GPT-6.1-Terra 中等档）
+    "consolidator_model_profile": "codex_gpt_6_1_terra_medium",
+
+    // ---- 主代理编排器记录（留痕用） ----
+    // 默认记录主代理运行的规范模型全称（可在 init_experiment 时按实际会话模型覆盖）
+    "orchestrator_model_name": "Gemini 4 Helium (Medium)"
+  }
+}

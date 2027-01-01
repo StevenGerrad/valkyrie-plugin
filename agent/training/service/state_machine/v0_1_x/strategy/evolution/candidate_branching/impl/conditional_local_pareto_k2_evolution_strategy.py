@@ -21,14 +21,22 @@ class ConditionalLocalParetoK2EvolutionStrategy:
     ) -> list[CandidateBranchPlan]:
         """B1 与 S1 单路运行，R1 派生 `repair_a` 与 `repair_b` 双路互补分支。"""
         if param.stage == "B1":
-            return [CandidateBranchPlan(candidate_id="main", operator="default", model_profile="")]
+            return [
+                CandidateBranchPlan(
+                    candidate_id="main",
+                    operator="default",
+                    model_profile=param.trainer_model_profile,
+                ),
+            ]
         if param.stage == "S1":
             return [
                 CandidateBranchPlan(
-                    candidate_id="consolidate", operator="consolidate", model_profile="",
+                    candidate_id="consolidate",
+                    operator="consolidate",
+                    model_profile=param.consolidator_model_profile,
                 ),
             ]
-        profiles = param.eval_model_profiles
+        profiles = param.repairer_model_profiles or param.eval_model_profiles
         p_a = profiles[0] if len(profiles) >= 1 else ""
         p_b = profiles[1] if len(profiles) >= 2 else p_a
         return [

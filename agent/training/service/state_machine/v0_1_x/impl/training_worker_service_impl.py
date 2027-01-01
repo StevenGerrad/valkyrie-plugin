@@ -80,11 +80,12 @@ from agent.training.service.state_machine.v0_1_x.impl.sandbox_policy import (
     resolve_v01_sandbox_dirs,
     utc_now as _utc_now,
 )
+from agent.training.service.state_machine.v0_1_x.config import (
+    ResolvedV01ExperimentConfig,
+    resolve_v01_experiment_config,
+)
 from agent.training.service.state_machine.v0_1_x.impl.training_control_service_impl import (
     collect_track_scores_by_coord,
-)
-from agent.training.service.state_machine.v0_1_x.dto.v01_policy_model import (
-    V01StrategyPolicyEntity,
 )
 from agent.training.service.state_machine.v0_1_x.strategy.evaluation.actor_execution.dto.eval_execution_strategy_dto import (
     PlanArbitrationPassesParam,
@@ -135,6 +136,8 @@ class TrainingWorkerServiceImpl:
         snapshot_repo: GenerationSnapshotRepository,
         *,
         background_service: BackgroundReadService | None = None,
+        default_config_path: Path | None = None,
+        model_profiles_path: Path | None = None,
     ) -> None:
         self._avatar_service = avatar_service
         self._dataset_repo = dataset_repo
@@ -142,6 +145,21 @@ class TrainingWorkerServiceImpl:
         self._eval_repo = eval_repo
         self._snapshot_repo = snapshot_repo
         self._bg_service = background_service
+        self._default_config_path = default_config_path
+        self._model_profiles_path = model_profiles_path
+
+    def _resolve_effective_config(
+        self,
+        avatar: ResolvedAvatarIndex,
+        experiment: ExperimentEntity,
+    ) -> ResolvedV01ExperimentConfig:
+        """严格按「实验目录 experiment_config.json 优先 → 默认 JSONC 兜底 → 缺项即报错」解析生效配置。"""
+        exp_cfg_raw = self._state_repo.get_experiment_config(avatar, experiment)
+        return resolve_v01_experiment_config(
+            experiment_config_raw=exp_cfg_raw,
+            default_config_path=self._default_config_path,
+            model_profiles_path=self._model_profiles_path,
+        )
 
     def _require_issued_token(
         self,
@@ -270,8 +288,9 @@ class TrainingWorkerServiceImpl:
             if track == EvalTrack.FORWARD
             else WorkerRole.B3_REGRESSION_JUDGE
         )
-        policy = ctx.experiment.gate_policy
-        v01_policy = V01StrategyPolicyEntity.from_config_dict(ctx.experiment.strategy_config)
+        resolved_cfg = self._resolve_effective_config(avatar, ctx.experiment)
+        policy = resolved_cfg.core_policy.to_entity()
+        v01_policy = resolved_cfg.v01_policy.to_entity()
         judge_strategy = resolve_judge_execution_strategy(v01_policy.judge_execution_strategy)
         judge_passes = judge_strategy.plan_judge_passes(
             PlanJudgePassesParam(judge_model_profiles=v01_policy.judge_model_profiles),
@@ -474,10 +493,9 @@ class TrainingWorkerServiceImpl:
                     track,
                     candidate_id=ctx.token.candidate_id,
                 )
-                policy = ctx.experiment.gate_policy
-                v01_policy = V01StrategyPolicyEntity.from_config_dict(
-                    ctx.experiment.strategy_config,
-                )
+                resolved_cfg = self._resolve_effective_config(avatar, ctx.experiment)
+                policy = resolved_cfg.core_policy.to_entity()
+                v01_policy = resolved_cfg.v01_policy.to_entity()
                 eval_strategy = resolve_eval_execution_strategy(
                     v01_policy.eval_execution_strategy,
                 )
@@ -763,7 +781,9 @@ class TrainingWorkerServiceImpl:
 
         ctx.token.status = TokenStatus.CONSUMED
         ctx.token.consumed_at = now
-        policy = ctx.experiment.gate_policy
+        resolved_cfg = self._resolve_effective_config(avatar, ctx.experiment)
+        policy = resolved_cfg.core_policy.to_entity()
+        v01_policy = resolved_cfg.v01_policy.to_entity()
 
         # ---- 分支 1：B1 增量训练提交 ----
         if ctx.token.role == WorkerRole.B1_TRAINER:
@@ -822,9 +842,6 @@ class TrainingWorkerServiceImpl:
                         eligible_pool_size=len(eligible_hist) + len(current_refs),
                         gate_policy=policy,
                     ),
-                )
-                v01_policy = V01StrategyPolicyEntity.from_config_dict(
-                    ctx.experiment.strategy_config,
                 )
                 selector = resolve_regression_selector_strategy(
                     v01_policy.regression_selector_strategy,
@@ -901,6 +918,7 @@ class TrainingWorkerServiceImpl:
                 if catalog is not None
                 else _chunk_coords(verify_coords, policy.actor_shard_size)
             )
+            verify_actor_profile = v01_policy.eval_model_profiles[0]
             for idx, ch in enumerate(chunks, 1):
                 sid = f"rv_{cand_id}_{idx:02d}"
                 rv_tok_str = ShardTokenEntity.mint_token(
@@ -917,7 +935,7 @@ class TrainingWorkerServiceImpl:
                     issued_at=now,
                     candidate_id=cand_id,
                     pass_index=1,
-                    model_profile=ctx.token.model_profile,
+                    model_profile=verify_actor_profile,
                     eval_track_override=EvalTrack.REPAIR_VERIFY,
                 )
             if not ctx.step_state.has_issued_tokens(WorkerRole.R1_REPAIRER):
@@ -932,6 +950,7 @@ class TrainingWorkerServiceImpl:
                 if catalog is not None
                 else _chunk_coords(verify_coords, policy.actor_shard_size)
             )
+            verify_actor_profile = v01_policy.eval_model_profiles[0]
             for idx, ch in enumerate(chunks, 1):
                 sid = f"cv_{cand_id}_{idx:02d}"
                 cv_tok_str = ShardTokenEntity.mint_token(
@@ -948,7 +967,7 @@ class TrainingWorkerServiceImpl:
                     issued_at=now,
                     candidate_id=cand_id,
                     pass_index=1,
-                    model_profile=ctx.token.model_profile,
+                    model_profile=verify_actor_profile,
                     eval_track_override=EvalTrack.CONSOLIDATION_VERIFY,
                 )
             ctx.step_state.sub_phase = StepSubPhase.CONSOLIDATION_VERIFYING

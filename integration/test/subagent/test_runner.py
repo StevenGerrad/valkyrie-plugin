@@ -31,7 +31,7 @@ class _FakeToolBackend:
         responses: list[ToolTurnResponse],
         *,
         provider: str = "deepseek",
-        model: str = "deepseek-chat",
+        model: str = "deepseek-flash",
         delay_seconds: float = 0.0,
         fail_on_call: bool = False,
     ) -> None:
@@ -119,7 +119,7 @@ class TestSubagentRunner(unittest.IsolatedAsyncioTestCase):
         runner = SubagentRunner(self.ws, backend_factory=lambda p, m, t: backend)
         spec = SubagentRunSpec(
             session_id="judge_case_1",
-            profile="deepseek_chat_judge_t0",
+            profile="deepseek_v4_1_1214_flash_thinking",
             system_prompt="你是裁判",
             task_prompt="请评分",
             output_dir="traces/step_0001",
@@ -129,6 +129,7 @@ class TestSubagentRunner(unittest.IsolatedAsyncioTestCase):
         await runner.aclose()
 
         self.assertEqual(res.status, SubagentStatus.COMPLETED)
+        self.assertEqual(res.canonical_model_name, "DeepSeek-V4.1-1214-Flash (Thinking)")
         self.assertEqual(res.turns_used, 1)
         self.assertEqual(res.usage.cache_hit_tokens, 64)
         self.assertIsNone(backend.received_tools[0])
@@ -163,7 +164,7 @@ class TestSubagentRunner(unittest.IsolatedAsyncioTestCase):
 
         spec = SubagentRunSpec(
             session_id="actor_case_1",
-            profile="deepseek_chat_default",
+            profile="deepseek_v4_1_1214_flash_thinking",
             system_prompt="你是只读演员",
             task_prompt="先看知识再作答",
             output_dir="traces/step_0002",
@@ -217,7 +218,7 @@ class TestSubagentRunner(unittest.IsolatedAsyncioTestCase):
         runner = SubagentRunner(self.ws, backend_factory=lambda p, m, t: backend)
         spec = SubagentRunSpec(
             session_id="compact_case_1",
-            profile="deepseek_chat_default",
+            profile="deepseek_v4_1_1214_flash_thinking",
             system_prompt="s",
             task_prompt="连续读取两份文件",
             output_dir="traces/compact",
@@ -262,7 +263,7 @@ class TestSubagentRunner(unittest.IsolatedAsyncioTestCase):
         tasks = [
             SubagentRunSpec(
                 session_id=f"batch_t{i}",
-                profile="deepseek_flash_default",
+                profile="deepseek_v4_1_1214_flash_nothink",
                 system_prompt="s",
                 task_prompt=f"task {i}",
                 output_dir="traces/batch",
@@ -292,7 +293,7 @@ class TestSubagentRunner(unittest.IsolatedAsyncioTestCase):
         res_to = await runner1.run_subagent(
             SubagentRunSpec(
                 session_id="timeout_1",
-                profile="deepseek_chat_default",
+                profile="deepseek_v4_1_1214_flash_thinking",
                 system_prompt="s",
                 task_prompt="t",
                 output_dir="traces/to",
@@ -314,7 +315,7 @@ class TestSubagentRunner(unittest.IsolatedAsyncioTestCase):
         res_max = await runner2.run_subagent(
             SubagentRunSpec(
                 session_id="maxturn_1",
-                profile="deepseek_chat_default",
+                profile="deepseek_v4_1_1214_flash_thinking",
                 system_prompt="s",
                 task_prompt="t",
                 output_dir="traces/mt",

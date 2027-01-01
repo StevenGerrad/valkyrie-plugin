@@ -19,3 +19,7 @@ class InvalidStateTransitionError(AgentError):
 
 class SubmissionValidationError(AgentError):
     """子代理提交的答卷、判分点或候选数字人目录不符合完整性要求时抛出。"""
+
+
+class ConfigurationError(AgentError):
+    """业务配置文件缺失、格式非法、缺少必需配置项或引用未登记模型档案时抛出（禁止代码硬编码兜底）。"""

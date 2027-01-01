@@ -1,6 +1,6 @@
 """定义滚动训练实验主状态、单步令牌状态与门禁历史账本的持久化仓储接口。"""
 
-from typing import Protocol
+from typing import Any, Protocol
 
 from agent.common.index import (
     DispatchTokenIndex,
@@ -133,4 +133,40 @@ class ExperimentStateRepository(Protocol):
         :param experiment: 实验身份索引。
         :param decision: 单步门禁裁决凭证实体。
         """
+        ...
+
+    def save_experiment_config(
+        self,
+        avatar: ResolvedAvatarIndex,
+        experiment: ExperimentIndex,
+        config_payload: dict[str, Any],
+    ) -> str:
+        """原子持久化单次实验工作区内的全量生效业务配置（`experiment_config.json`）。
+
+        :param avatar: 已核验携带 `slug` 的数字人身份索引。
+        :param experiment: 实验身份索引。
+        :param config_payload: 完整解析后的实验配置字典。
+        :returns: 持久化后的配置文件 POSIX 路径。
+        """
+        ...
+
+    def get_experiment_config(
+        self,
+        avatar: ResolvedAvatarIndex,
+        experiment: ExperimentIndex,
+    ) -> dict[str, Any] | None:
+        """读取单次实验工作区内的 `experiment_config.json`（兼容带注释 JSONC）；不存在时返回 None。
+
+        :param avatar: 已核验携带 `slug` 的数字人身份索引。
+        :param experiment: 实验身份索引。
+        :returns: 解析后的配置字典或 None。
+        """
+        ...
+
+    def experiment_config_path(
+        self,
+        avatar: ResolvedAvatarIndex,
+        experiment: ExperimentIndex,
+    ) -> str:
+        """返回单次实验 `experiment_config.json` 的规范 POSIX 路径字符串。"""
         ...

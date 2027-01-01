@@ -1,0 +1,338 @@
+{
+  // ============================================================================
+  // 通用沙箱子代理模型档案与运行护栏配置（真源配置文件，Python 代码内零默认值兜底）
+  // ============================================================================
+  // 设计约定：
+  // 1. 所有模型均采用「规范全称 canonical_model_name + 真实后端模型 ID + 显式推理档位」标注，
+  //    严禁使用模糊缩写，确保日后官方后台升级模型后，历史实验记录仍可 100% 精确溯源。
+  // 2. 本文件每次读取均实时从磁盘加载：新增或微调模型档案后无需修改 Python 代码。
+  // 3. 任何节点引用未在此登记的 profile_code，或删除任一必需字段，均会直接报错中断。
+  "schema_version": 1,
+
+  // ==================== 一、外部沙箱子代理运行护栏默认参数 ====================
+  "runtime_defaults": {
+    // 单次子代理会话允许的最大内部工具循环轮次（支持多 PDF 分页查证）
+    "max_turns": 25,
+    // 单次子代理任务总超时秒数上限
+    "timeout_seconds": 300.0,
+    // 未指定过程日志输出目录时的默认工作区相对路径
+    "output_dir": "logs/subagent",
+    // 历史工具输出无损折叠压缩配置（防止多页 PDF 撑爆上下文窗口，零额外模型调用）
+    "compaction": {
+      // 是否启用历史大型工具输出自动折叠
+      "enabled": true,
+      // 活跃上下文估算量达到窗口上限该比例时触发旧工具输出折叠
+      "trigger_ratio": 0.65,
+      // 始终保持原样不折叠的最近完整交互轮数
+      "keep_recent_turns": 3,
+      // 超过该字符数的早期工具返回值才会被折叠为可逆存根
+      "min_tool_chars_to_fold": 1500
+    }
+  },
+
+  // ==================== 二、本机 Codex CLI 允许调度的子代理模型白名单 ====================
+  // 仅收录适用于子代理的中轻量/均衡梯队，刻意剔除高额度旗舰模型（gpt-6.2-* / gpt-6.3-*）。
+  "codex_registered_models": [
+    "gpt-6-luna",
+    "gpt-6.1-terra",
+    "gpt-6.1-sol",
+    "gpt-6-sol"
+  ],
+
+  // ==================== 三、三通道规范全称模型档案目录 ====================
+  // channel 取值说明：
+  //   - "external_api"     : 经 valkyrie-subagent 调用外部 OpenAI 兼容 API（如 DeepSeek / 混元）
+  //   - "codex_cli"        : 经 valkyrie-subagent 调用本机隔离 Codex CLI 进程
+  //   - "antigravity_host" : 经 Antigravity 宿主 invoke_subagent 原生调度（仅作全称元数据与留痕校验）
+  "profiles": {
+    // ---------------- 通道 1：DeepSeek 官方 API（真实在线模型：deepseek-flash / deepseek-v4-pro） ----------------
+
+    // 【默认中等档】DeepSeek-V4.1-1214-Flash 思考档：兼具思考链与极高性价比（1M 上下文，闲时 $0.15/$0.60）
+    // 注：DeepSeek 官方思考模式下忽略 temperature 参数，留 null 表示遵循官方默认采样
+    "deepseek_v4_1_1214_flash_thinking": {
+      "canonical_model_name": "DeepSeek-V4.1-1214-Flash (Thinking)",
+      "channel": "external_api",
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "max_tokens": 8192,
+        "extra_body": {
+          "thinking": { "type": "enabled" }
+        }
+      },
+      "context_limit_tokens": 256000,
+      "description": "DeepSeek-V4.1-1214-Flash 思考档（默认中等子代理档：作答与裁判通用基线，开启思考链）"
+    },
+
+    // DeepSeek-V4.1-1214-Flash 非思考高速档（关闭思考 + 锁死温度 0.0，适合极低成本秒判或低方差对照）
+    "deepseek_v4_1_1214_flash_nothink": {
+      "canonical_model_name": "DeepSeek-V4.1-1214-Flash (No-Think, T=0.0)",
+      "channel": "external_api",
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "params": {
+        "temperature": 0.0,
+        "top_p": null,
+        "max_tokens": 8192,
+        "extra_body": {
+          "thinking": { "type": "disabled" }
+        }
+      },
+      "context_limit_tokens": 256000,
+      "description": "DeepSeek-V4.1-1214-Flash 非思考高速档（关闭思考，温度 0.0，极速低方差）"
+    },
+
+    // DeepSeek-V4-Pro 思考档（升档备选：更强的综合推理与长文分析能力，闲时 $0.66/$1.98）
+    "deepseek_v4_pro_thinking": {
+      "canonical_model_name": "DeepSeek-V4-Pro (Thinking)",
+      "channel": "external_api",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "max_tokens": 8192,
+        "extra_body": {
+          "thinking": { "type": "enabled" }
+        }
+      },
+      "context_limit_tokens": 256000,
+      "description": "DeepSeek-V4-Pro 思考档（升档备选：更强综合推理与复杂财报分析）"
+    },
+
+    // DeepSeek-V4-Pro 非思考档（温度 0.0，适合高精度低方差独立裁判升档备选）
+    "deepseek_v4_pro_nothink": {
+      "canonical_model_name": "DeepSeek-V4-Pro (No-Think, T=0.0)",
+      "channel": "external_api",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "params": {
+        "temperature": 0.0,
+        "top_p": null,
+        "max_tokens": 8192,
+        "extra_body": {
+          "thinking": { "type": "disabled" }
+        }
+      },
+      "context_limit_tokens": 256000,
+      "description": "DeepSeek-V4-Pro 非思考档（温度 0.0，高精度确定性判分备选）"
+    },
+
+    // ---------------- 通道 2：本地 Codex CLI（OpenAI GPT-6 / GPT-6.1 子代理梯队） ----------------
+
+    // 【默认中等档】GPT-6.1-Terra 中等推理档（500k 上下文，价格约为 Sol 一半、能力显著强于 Luna）
+    "codex_gpt_6_1_terra_medium": {
+      "canonical_model_name": "GPT-6.1-Terra (effort=medium)",
+      "channel": "codex_cli",
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "max_tokens": null,
+        "extra_body": { "effort": "medium" }
+      },
+      "context_limit_tokens": 500000,
+      "description": "本地 Codex CLI GPT-6.1-Terra 中等推理档（默认中等子代理档：500k 上下文，工具调用与速度均衡）"
+    },
+
+    // GPT-6.1-Terra 低推理档（降档省流备选：更高吞吐与更低推理 Token 消耗）
+    "codex_gpt_6_1_terra_low": {
+      "canonical_model_name": "GPT-6.1-Terra (effort=low)",
+      "channel": "codex_cli",
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "max_tokens": null,
+        "extra_body": { "effort": "low" }
+      },
+      "context_limit_tokens": 500000,
+      "description": "本地 Codex CLI GPT-6.1-Terra 低推理档（降档高速省流备选）"
+    },
+
+    // GPT-6.1-Sol 低推理档（升档备选：Sol 架构 500k 上下文低推理）
+    "codex_gpt_6_1_sol_low": {
+      "canonical_model_name": "GPT-6.1-Sol (effort=low)",
+      "channel": "codex_cli",
+      "provider": "codex",
+      "model": "gpt-6.1-sol",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "max_tokens": null,
+        "extra_body": { "effort": "low" }
+      },
+      "context_limit_tokens": 500000,
+      "description": "本地 Codex CLI GPT-6.1-Sol 低推理档（500k 上下文，强推理轻开销备选）"
+    },
+
+    // GPT-6.1-Sol 中等推理档（升档备选：复杂回补与周期整理主力备选）
+    "codex_gpt_6_1_sol_medium": {
+      "canonical_model_name": "GPT-6.1-Sol (effort=medium)",
+      "channel": "codex_cli",
+      "provider": "codex",
+      "model": "gpt-6.1-sol",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "max_tokens": null,
+        "extra_body": { "effort": "medium" }
+      },
+      "context_limit_tokens": 500000,
+      "description": "本地 Codex CLI GPT-6.1-Sol 中等推理档（升档备选：深度蒸馏、回补与整理）"
+    },
+
+    // GPT-6.1-Sol 高推理档（子代理梯队最高升档，不触碰 6.2/6.3 旗舰）
+    "codex_gpt_6_1_sol_high": {
+      "canonical_model_name": "GPT-6.1-Sol (effort=high)",
+      "channel": "codex_cli",
+      "provider": "codex",
+      "model": "gpt-6.1-sol",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "max_tokens": null,
+        "extra_body": { "effort": "high" }
+      },
+      "context_limit_tokens": 500000,
+      "description": "本地 Codex CLI GPT-6.1-Sol 高推理档（子代理梯队高配升档，不启用 6.2/6.3）"
+    },
+
+    // GPT-6-Luna 低推理档（极速超低成本档，仅建议用于简单测试或极轻量任务）
+    "codex_gpt_6_luna_low": {
+      "canonical_model_name": "GPT-6-Luna (effort=low)",
+      "channel": "codex_cli",
+      "provider": "codex",
+      "model": "gpt-6-luna",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "max_tokens": null,
+        "extra_body": { "effort": "low" }
+      },
+      "context_limit_tokens": 272000,
+      "description": "本地 Codex CLI GPT-6-Luna 低推理极速档（超低成本测试档）"
+    },
+
+    // GPT-6-Sol 低推理档（保留兼容，日常优先使用 500k 窗口的 GPT-6.1-Terra / GPT-6.1-Sol）
+    "codex_gpt_6_sol_low": {
+      "canonical_model_name": "GPT-6-Sol (effort=low)",
+      "channel": "codex_cli",
+      "provider": "codex",
+      "model": "gpt-6-sol",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "max_tokens": null,
+        "extra_body": { "effort": "low" }
+      },
+      "context_limit_tokens": 272000,
+      "description": "本地 Codex CLI GPT-6-Sol 低推理档（历史对照保留）"
+    },
+
+    // ---------------- 通道 3：Antigravity 宿主原生 Gemini 4 子代理梯队 ----------------
+    // 注：以下档案由主代理通过 invoke_subagent(Model=<model>) 调度，登记在此供状态机强校验与全称留痕
+
+    // 【默认中等档】Gemini 4 Helium 中等思考档（1M 上下文，较 Hydrogen 实际任务消耗低 20%~37%）
+    "gemini_4_helium_medium_host": {
+      "canonical_model_name": "Gemini 4 Helium (Medium)",
+      "channel": "antigravity_host",
+      "provider": "antigravity_host",
+      "model": "Gemini Helium (Medium)",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "max_tokens": null,
+        "extra_body": { "thinking_level": "medium" }
+      },
+      "context_limit_tokens": 1000000,
+      "description": "Antigravity 宿主 Gemini 4 Helium 中等思考档（默认中等子代理档：作答/蒸馏/回补基线）"
+    },
+
+    // Gemini 4 Helium 低思考档（降档高速省流备选）
+    "gemini_4_helium_low_host": {
+      "canonical_model_name": "Gemini 4 Helium (Low)",
+      "channel": "antigravity_host",
+      "provider": "antigravity_host",
+      "model": "Gemini Helium (Low)",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "max_tokens": null,
+        "extra_body": { "thinking_level": "low" }
+      },
+      "context_limit_tokens": 1000000,
+      "description": "Antigravity 宿主 Gemini 4 Helium 低思考档（降档高速备选）"
+    },
+
+    // Gemini 4 Helium 高思考档（升档备选：此前 v0.0.5 B1 已验证的高质量知识树蒸馏档）
+    "gemini_4_helium_high_host": {
+      "canonical_model_name": "Gemini 4 Helium (High)",
+      "channel": "antigravity_host",
+      "provider": "antigravity_host",
+      "model": "Gemini Helium (High)",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "max_tokens": null,
+        "extra_body": { "thinking_level": "high" }
+      },
+      "context_limit_tokens": 1000000,
+      "description": "Antigravity 宿主 Gemini 4 Helium 高思考档（升档备选：复杂中文知识树蒸馏与深度回补）"
+    },
+
+    // Gemini 4 Hydrogen 中等思考档（对照备选）
+    "gemini_4_hydrogen_medium_host": {
+      "canonical_model_name": "Gemini 4 Hydrogen (Medium)",
+      "channel": "antigravity_host",
+      "provider": "antigravity_host",
+      "model": "Gemini Hydrogen (Medium)",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "max_tokens": null,
+        "extra_body": { "thinking_level": "medium" }
+      },
+      "context_limit_tokens": 1000000,
+      "description": "Antigravity 宿主 Gemini 4 Hydrogen 中等思考档（同代对照备选）"
+    },
+
+    // Gemini 4 Hydrogen 高思考档（对照备选）
+    "gemini_4_hydrogen_high_host": {
+      "canonical_model_name": "Gemini 4 Hydrogen (High)",
+      "channel": "antigravity_host",
+      "provider": "antigravity_host",
+      "model": "Gemini Hydrogen (High)",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "max_tokens": null,
+        "extra_body": { "thinking_level": "high" }
+      },
+      "context_limit_tokens": 1000000,
+      "description": "Antigravity 宿主 Gemini 4 Hydrogen 高思考档（同代对照备选）"
+    },
+
+    // ---------------- 其他保留渠道（非主力） ----------------
+
+    // 腾讯混元 4 Flash 非思考档（实测工具调用能力偏弱，仅留作低成本实验对照）
+    "hunyuan_4_flash_nothink": {
+      "canonical_model_name": "Hunyuan-4-Flash (No-Think, T=0.0)",
+      "channel": "external_api",
+      "provider": "tokenhub",
+      "model": "hy4-flash",
+      "params": {
+        "temperature": 0.0,
+        "top_p": null,
+        "max_tokens": 4096,
+        "extra_body": { "reasoning_effort": "no_think" }
+      },
+      "context_limit_tokens": 128000,
+      "description": "腾讯混元 4 Flash 非思考档（非主力对照备选）"
+    }
+  }
+}

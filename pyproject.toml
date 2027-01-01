@@ -46,6 +46,8 @@ exclude = ["agent.docs*", "agent.skill*", "agent.test*", "agent.training.docs*",
 [tool.setuptools.package-data]
 core = ["config.toml"]
 integration = ["config.toml"]
+"integration.subagent" = ["model_profiles.jsonc"]
+"agent.training.service.state_machine.v0_1_x.config" = ["default_experiment_config.jsonc"]
 
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu", marker = "sys_platform != 'darwin'" }]

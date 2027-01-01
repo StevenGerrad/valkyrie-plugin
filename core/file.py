@@ -45,6 +45,64 @@ def read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
+def strip_jsonc_comments(text: str) -> str:
+    """剥离 JSONC 文本中位于双引号字符串之外的 `//` 单行注释与 `/* ... */` 块注释。
+
+    :param text: 原始 JSONC 文本内容。
+    :returns: 可交由标准库 `json.loads` 解析的纯净 JSON 文本（保留原换行数以便精确定位错误行号）。
+    """
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_string = False
+    while i < n:
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+            i += 1
+            continue
+
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] not in ("\r", "\n"):
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                if text[i] == "\n":
+                    out.append("\n")
+                i += 1
+            if i + 1 >= n:
+                raise ValueError("JSONC 存在未闭合的 /* ... */ 块注释")
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def read_jsonc(path: Path) -> Any:
+    """读取并反序列化带 `//` 或 `/* ... */` 注释的 UTF-8 JSONC / JSON 文件。
+
+    :param path: 目标 `.jsonc` 或 `.json` 文件路径。
+    :returns: 解析后的 Python 对象。
+    """
+    raw_text = path.read_text(encoding="utf-8-sig")
+    return json.loads(strip_jsonc_comments(raw_text))
+
+
 def digest(path: Path) -> str:
     """流式计算文件的 64 位小写十六进制 SHA-256 摘要。
 

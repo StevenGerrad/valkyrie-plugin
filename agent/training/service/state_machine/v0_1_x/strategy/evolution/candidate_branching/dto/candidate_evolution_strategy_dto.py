@@ -25,7 +25,13 @@ class PlanCandidateBranchesParam:
     stage: str
     #: 多候选并发演化时的目标分支路数 K。
     candidate_parallel_k: int = 2
-    #: 可选用于分派多路候选的模型档案编码元组。
+    #: B1 增量训练专属模型档案编码。
+    trainer_model_profile: str = ""
+    #: R1 错题回补专属多路模型档案编码元组。
+    repairer_model_profiles: tuple[str, ...] = ()
+    #: S1 周期睡眠整理专属模型档案编码。
+    consolidator_model_profile: str = ""
+    #: 可选兜底评测模型档案元组（供单测或旧调用兼容）。
     eval_model_profiles: tuple[str, ...] = ()
 
 

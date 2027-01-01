@@ -9,6 +9,7 @@ from agent.common.index import (
     ExperimentIndex,
 )
 from agent.training.service.state_machine.v0_1_x.dto.training_control_service_dto import (
+    DefaultExperimentConfigDetail,
     EvaluateStepGateParam,
     ExperimentStatusDetail,
     InitExperimentParam,
@@ -20,7 +21,11 @@ from agent.training.service.state_machine.v0_1_x.dto.training_control_service_dt
 
 
 class TrainingControlService(Protocol):
-    """`0.1.x` 主代理训练管控协议：实验初始化、双轨与多候选派工、越界处置、回补/整理编排与门禁裁决。"""
+    """`0.1.x` 主代理训练管控协议：默认配置查询、实验初始化、双轨与多候选派工、越界处置、回补/整理编排与门禁裁决。"""
+
+    async def get_default_experiment_config(self) -> DefaultExperimentConfigDetail:
+        """只读读取外置 `default_experiment_config.jsonc` 默认业务配置、模型全称快照与全部策略可选项。"""
+        ...
 
     async def init_experiment(
         self,

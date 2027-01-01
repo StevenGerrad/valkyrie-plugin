@@ -1,11 +1,26 @@
-"""定义通用沙箱子代理（`integration/subagent`）的入参、出参、模型档案与权限策略模型。"""
+"""定义通用沙箱子代理（`integration/subagent`）的入参、出参、权限策略与配置文件解析辅助。"""
 
 from __future__ import annotations
 
 from enum import StrEnum
+from pathlib import Path
 from typing import Annotated, Any
 
 from pydantic import BaseModel, Field, model_validator
+
+from .config_loader import (
+    ModelParamsSpec,
+    ModelProfileSpec,
+    SubagentCatalogConfig,
+    SubagentConfigurationError,
+    SubagentRuntimeDefaultsSpec,
+    ToolCompactionOverrideSpec,
+    ToolCompactionSpec,
+    default_model_profiles_path,
+    get_model_profile,
+    load_subagent_config,
+    resolve_model_snapshots,
+)
 
 
 class SubagentStatus(StrEnum):
@@ -30,137 +45,6 @@ class BatchStatus(StrEnum):
     COMPLETED = "COMPLETED"
 
 
-class ModelParamsSpec(BaseModel, frozen=True):
-    """单次子代理调用的可选模型采样与扩展超参数。"""
-
-    #: 采样温度（0.0~2.0），留空时沿用档案默认或供应商默认。
-    temperature: Annotated[float | None, Field(ge=0.0, le=2.0)] = None
-    #: 核采样概率阈值（0.0~1.0）。
-    top_p: Annotated[float | None, Field(gt=0.0, le=1.0)] = None
-    #: 单轮最大输出 Token 数上限。
-    max_tokens: Annotated[int | None, Field(strict=True, ge=1, le=65536)] = None
-    #: 供应商专属扩展请求体（如 DeepSeek 思考模式开关、混元 reasoning_effort）。
-    extra_body: dict[str, Any] = Field(default_factory=dict)
-
-
-class ModelProfileSpec(BaseModel, frozen=True):
-    """预置模型档案，将常用厂商、模型与约定超参收拢为稳定短编码。"""
-
-    #: 预设档案唯一编码（如 `deepseek_chat_judge_t0`）。
-    profile_code: str
-    #: 集中配置中已登记的供应商标识。
-    provider: str
-    #: 该供应商下已登记的模型标识。
-    model: str
-    #: 约定好的默认采样与扩展参数。
-    params: ModelParamsSpec = Field(default_factory=ModelParamsSpec)
-    #: 该模型的上下文窗口 Token 上限估算值（用于工具输出折叠压缩水位线）。
-    context_limit_tokens: Annotated[int, Field(strict=True, ge=4096)] = 128_000
-    #: 档案用途说明。
-    description: str = ""
-
-
-#: 内置常用模型档案目录（业务方可直接传 `profile` 免手填超参，也可显式传 `provider + model` 覆盖）。
-DEFAULT_MODEL_PROFILES: dict[str, ModelProfileSpec] = {
-    "deepseek_flash_default": ModelProfileSpec(
-        profile_code="deepseek_flash_default",
-        provider="deepseek",
-        model="deepseek-flash",
-        params=ModelParamsSpec(temperature=0.0, max_tokens=8192, extra_body={"thinking": {"type": "disabled"}}),
-        context_limit_tokens=128_000,
-        description="DeepSeek Flash 轻量高速档（关闭思考，温度 0.0）",
-    ),
-    "deepseek_flash_judge_t0": ModelProfileSpec(
-        profile_code="deepseek_flash_judge_t0",
-        provider="deepseek",
-        model="deepseek-flash",
-        params=ModelParamsSpec(temperature=0.0, max_tokens=8192, extra_body={"thinking": {"type": "disabled"}}),
-        context_limit_tokens=128_000,
-        description="DeepSeek Flash 独立裁判档（锁死温度 0.0）",
-    ),
-    "deepseek_chat_default": ModelProfileSpec(
-        profile_code="deepseek_chat_default",
-        provider="deepseek",
-        model="deepseek-chat",
-        params=ModelParamsSpec(temperature=0.0, max_tokens=8192),
-        context_limit_tokens=128_000,
-        description="DeepSeek Chat 标准多轮工具执行档（温度 0.0）",
-    ),
-    "deepseek_chat_judge_t0": ModelProfileSpec(
-        profile_code="deepseek_chat_judge_t0",
-        provider="deepseek",
-        model="deepseek-chat",
-        params=ModelParamsSpec(temperature=0.0, max_tokens=8192),
-        context_limit_tokens=128_000,
-        description="DeepSeek Chat 高精度独立裁判档（实测温度 0.0 逐点 100% 稳定）",
-    ),
-    "deepseek_reasoner_default": ModelProfileSpec(
-        profile_code="deepseek_reasoner_default",
-        provider="deepseek",
-        model="deepseek-reasoner",
-        params=ModelParamsSpec(max_tokens=8192),
-        context_limit_tokens=128_000,
-        description="DeepSeek Reasoner 深度推理档（保留内部思考链）",
-    ),
-    "hy4_flash_default": ModelProfileSpec(
-        profile_code="hy4_flash_default",
-        provider="tokenhub",
-        model="hy4-flash",
-        params=ModelParamsSpec(temperature=0.0, max_tokens=4096, extra_body={"reasoning_effort": "no_think"}),
-        context_limit_tokens=128_000,
-        description="腾讯混元 4 Flash 轻量档（温度 0.0，关闭思考）",
-    ),
-    "codex_sol_low": ModelProfileSpec(
-        profile_code="codex_sol_low",
-        provider="codex",
-        model="gpt-6-sol",
-        params=ModelParamsSpec(extra_body={"effort": "low"}),
-        context_limit_tokens=272_000,
-        description="本地 Codex CLI GPT-6-Sol 轻量低推理档（冒烟与多模型作答对照）",
-    ),
-    "codex_sol_medium": ModelProfileSpec(
-        profile_code="codex_sol_medium",
-        provider="codex",
-        model="gpt-6-sol",
-        params=ModelParamsSpec(extra_body={"effort": "medium"}),
-        context_limit_tokens=272_000,
-        description="本地 Codex CLI GPT-6-Sol 均衡档（训练/回补/复测主力）",
-    ),
-    "codex_sol_high": ModelProfileSpec(
-        profile_code="codex_sol_high",
-        provider="codex",
-        model="gpt-6.2-sol",
-        params=ModelParamsSpec(extra_body={"effort": "high"}),
-        context_limit_tokens=500_000,
-        description="本地 Codex CLI GPT-6.2-Sol 高推理档（复杂蒸馏与回补）",
-    ),
-    "codex_luna_low": ModelProfileSpec(
-        profile_code="codex_luna_low",
-        provider="codex",
-        model="gpt-6-luna",
-        params=ModelParamsSpec(extra_body={"effort": "low"}),
-        context_limit_tokens=272_000,
-        description="本地 Codex CLI GPT-6-Luna 极速轻量档",
-    ),
-    "codex_luna_medium": ModelProfileSpec(
-        profile_code="codex_luna_medium",
-        provider="codex",
-        model="gpt-6-luna",
-        params=ModelParamsSpec(extra_body={"effort": "medium"}),
-        context_limit_tokens=272_000,
-        description="本地 Codex CLI GPT-6-Luna 均衡高速档",
-    ),
-    "codex_astra_high": ModelProfileSpec(
-        profile_code="codex_astra_high",
-        provider="codex",
-        model="gpt-6.3-astra",
-        params=ModelParamsSpec(extra_body={"effort": "high"}),
-        context_limit_tokens=272_000,
-        description="本地 Codex CLI GPT-6.3-Astra 旗舰高阶推理档（疑难整理与深度回补）",
-    ),
-}
-
-
 class FsPolicySpec(BaseModel, frozen=True):
     """子代理物理文件系统沙箱权限策略。"""
 
@@ -176,29 +60,16 @@ class FsPolicySpec(BaseModel, frozen=True):
     mcp_returned_file_roots: list[str] = Field(default_factory=list)
 
 
-class ToolCompactionSpec(BaseModel, frozen=True):
-    """面向历史工具返回结果的无损折叠压缩配置（零额外模型调用）。"""
-
-    #: 是否启用历史大型工具输出自动折叠。
-    enabled: bool = True
-    #: 活跃上下文估算量达到窗口上限该比例时触发旧工具输出折叠。
-    trigger_ratio: Annotated[float, Field(gt=0.1, le=0.95)] = 0.65
-    #: 始终保持原样不折叠的最近完整交互轮数。
-    keep_recent_turns: Annotated[int, Field(strict=True, ge=1, le=20)] = 3
-    #: 超过该字符数的早期工具返回值才会被折叠为可逆存根。
-    min_tool_chars_to_fold: Annotated[int, Field(strict=True, ge=200, le=50000)] = 1500
-
-
 class SubagentRunSpec(BaseModel, frozen=True):
-    """启动单个隔离沙箱子代理的完整任务规格。"""
+    """启动单个隔离沙箱子代理的完整任务规格（未传的运行护栏严格从 `model_profiles.jsonc` 读取，无代码兜底）。"""
 
     #: 可选可读会话标识；省略时自动生成唯一 ID。
     session_id: Annotated[str | None, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$")] = None
-    #: 可选预置模型档案编码（如 `deepseek_chat_default`），与 `provider/model` 可叠加覆盖。
+    #: 可选预置模型档案编码（如 `deepseek_v4_1_1214_flash_thinking`），与 `provider/model` 可叠加覆盖。
     profile: str | None = None
-    #: 可选显式供应商标识（如 `deepseek`、`tokenhub`）。
+    #: 可选显式供应商标识（如 `deepseek`、`codex`、`tokenhub`）。
     provider: str | None = None
-    #: 可选显式模型标识（如 `deepseek-chat`、`deepseek-flash`）。
+    #: 可选显式模型标识（如 `deepseek-flash`、`gpt-6.1-terra`）。
     model: str | None = None
     #: 可选模型超参数覆盖（温度、top_p、max_tokens、extra_body）。
     model_params: ModelParamsSpec | None = None
@@ -206,22 +77,22 @@ class SubagentRunSpec(BaseModel, frozen=True):
     system_prompt: Annotated[str, Field(min_length=1)]
     #: 本次委派给子代理的具体任务指令。
     task_prompt: Annotated[str, Field(min_length=1)]
-    #: 过程轨迹与会话状态落盘目录（相对工作区根，默认 `logs/subagent`）。
+    #: 过程轨迹与会话状态落盘目录（相对工作区根；为空时从 `model_profiles.jsonc` 读取）。
     output_dir: str | None = None
     #: 物理文件系统沙箱权限策略。
     fs_policy: FsPolicySpec = Field(default_factory=FsPolicySpec)
     #: 允许桥接调用的下游 MCP 服务及工具白名单（严禁包含 `valkyrie-subagent` 自身）。
     allowed_mcp_tools: dict[str, list[str]] = Field(default_factory=dict)
-    #: 下游 MCP 调用参数硬护栏（如 `{"valkyrie-scenario": {"max_as_of": "2021-07-15"}}`）。
+    #: 下游 MCP 调用参数硬护栏（如 `{"valkyrie-dataset": {"max_as_of": "2021-07-15T15:00:00+08:00"}}`）。
     mcp_arg_guards: dict[str, dict[str, Any]] = Field(default_factory=dict)
-    #: 最大内部工具调用循环轮次；设为 `1` 且无工具时即单轮直答（默认 25 轮以充分支持多 PDF 分页查证）。
-    max_turns: Annotated[int, Field(strict=True, ge=1, le=50)] = 25
+    #: 可选最大内部工具调用循环轮次覆盖；为空时从 `model_profiles.jsonc` 读取。
+    max_turns: Annotated[int | None, Field(strict=True, ge=1, le=50)] = None
     #: 可选模型上下文窗口 Token 上限覆盖值。
     context_limit_tokens: Annotated[int | None, Field(strict=True, ge=4096)] = None
-    #: 历史工具输出自动折叠压缩配置。
-    compaction: ToolCompactionSpec = Field(default_factory=ToolCompactionSpec)
-    #: 单次子代理任务总超时秒数上限。
-    timeout_seconds: Annotated[float, Field(gt=1.0, le=1800.0)] = 300.0
+    #: 可选历史工具输出自动折叠压缩覆盖配置；为空时从 `model_profiles.jsonc` 读取。
+    compaction: ToolCompactionOverrideSpec | ToolCompactionSpec | None = None
+    #: 可选单次子代理任务总超时秒数上限覆盖；为空时从 `model_profiles.jsonc` 读取。
+    timeout_seconds: Annotated[float | None, Field(gt=1.0, le=1800.0)] = None
 
     @model_validator(mode="after")
     def _reject_recursive_subagent(self) -> SubagentRunSpec:
@@ -271,8 +142,10 @@ class SubagentRunResult(BaseModel, frozen=True):
     status: SubagentStatus
     #: 实际使用的模型供应商标识。
     provider: str
-    #: 实际使用的模型标识。
+    #: 实际使用的 API / CLI 模型标识。
     model: str
+    #: 规范模型全称（含底层真实版本与推理档位，便于历史复盘溯源）。
+    canonical_model_name: str = ""
     #: 子代理最终一轮回复的纯文本正文。
     final_output: str
     #: 实际消耗的模型交互轮次。
@@ -315,12 +188,66 @@ class BatchStatusDetail(BaseModel, frozen=True):
 
 
 class RegisteredModelCatalogDetail(BaseModel, frozen=True):
-    """对外展示的已接入厂商模型与预设档案清单（不含任何密钥）。"""
+    """对外展示的已接入厂商模型、规范全称档案目录与默认运行护栏（不含任何密钥）。"""
 
-    #: 已在 `integration/config.toml` 登记的 `(provider, model)` 组合。
+    #: 已在 `integration/config.toml` 与 `model_profiles.jsonc` 登记的 `(provider, model)` 组合。
     models: list[dict[str, str]]
-    #: 内置预设模型档案详情列表。
+    #: 外置 `model_profiles.jsonc` 中的全部规范全称模型档案。
     profiles: list[ModelProfileSpec]
+    #: 外置 `model_profiles.jsonc` 中的子代理运行护栏默认配置。
+    runtime_defaults: SubagentRuntimeDefaultsSpec
+
+
+def resolve_runtime_settings(
+    spec: SubagentRunSpec,
+    *,
+    config_path: Path | None = None,
+) -> tuple[int, float, str, ToolCompactionSpec]:
+    """合并单次任务覆盖项与 `model_profiles.jsonc` 中的运行护栏默认配置（零代码兜底）。
+
+    :param spec: 单次子代理任务规格。
+    :param config_path: 可选自定义模型档案配置文件路径。
+    :returns: `(max_turns, timeout_seconds, output_dir, compaction)` 四元组。
+    :raises SubagentConfigurationError: 外置配置文件缺失或缺少必需项。
+    """
+    defaults = load_subagent_config(config_path).runtime_defaults
+    max_turns = spec.max_turns if spec.max_turns is not None else defaults.max_turns
+    timeout_seconds = (
+        spec.timeout_seconds if spec.timeout_seconds is not None else defaults.timeout_seconds
+    )
+    output_dir = (
+        spec.output_dir.strip()
+        if (spec.output_dir is not None and spec.output_dir.strip())
+        else defaults.output_dir
+    )
+    if spec.compaction is None:
+        compaction = defaults.compaction
+    elif isinstance(spec.compaction, ToolCompactionSpec):
+        compaction = spec.compaction
+    else:
+        compaction = ToolCompactionSpec(
+            enabled=(
+                spec.compaction.enabled
+                if spec.compaction.enabled is not None
+                else defaults.compaction.enabled
+            ),
+            trigger_ratio=(
+                spec.compaction.trigger_ratio
+                if spec.compaction.trigger_ratio is not None
+                else defaults.compaction.trigger_ratio
+            ),
+            keep_recent_turns=(
+                spec.compaction.keep_recent_turns
+                if spec.compaction.keep_recent_turns is not None
+                else defaults.compaction.keep_recent_turns
+            ),
+            min_tool_chars_to_fold=(
+                spec.compaction.min_tool_chars_to_fold
+                if spec.compaction.min_tool_chars_to_fold is not None
+                else defaults.compaction.min_tool_chars_to_fold
+            ),
+        )
+    return max_turns, timeout_seconds, output_dir, compaction
 
 
 def resolve_model_selection(
@@ -330,29 +257,35 @@ def resolve_model_selection(
     model: str | None = None,
     model_params: ModelParamsSpec | None = None,
     context_limit_tokens: int | None = None,
-) -> tuple[str | None, str | None, ModelParamsSpec, int]:
-    """合并预设档案与显式覆盖参数，得出最终供应商、模型、超参及窗口上限。
+    config_path: Path | None = None,
+) -> tuple[str | None, str | None, str, ModelParamsSpec, int]:
+    """从外置 `model_profiles.jsonc` 解析预设档案并合并显式覆盖项（零代码硬编码档案兜底）。
 
     :param profile: 可选预设档案编码。
     :param provider: 可选显式供应商覆盖。
     :param model: 可选显式模型覆盖。
     :param model_params: 可选显式采样超参覆盖。
     :param context_limit_tokens: 可选窗口上限覆盖。
-    :returns: `(provider, model, merged_params, context_limit)` 四元组。
-    :raises ValueError: 指定了未登记的预设档案编码。
+    :param config_path: 可选自定义配置文件路径。
+    :returns: `(provider, model, canonical_model_name, merged_params, context_limit)` 五元组。
+    :raises SubagentConfigurationError: 档案未登记、配置文件缺失或误将宿主档案传入外部执行器。
     """
     base_provider = provider
     base_model = model
+    canonical_name = ""
     base_params = ModelParamsSpec()
-    base_limit = 128_000
+    base_limit: int | None = None
 
     if profile is not None:
-        if profile not in DEFAULT_MODEL_PROFILES:
-            available = ", ".join(sorted(DEFAULT_MODEL_PROFILES))
-            raise ValueError(f"未知的预设模型档案 '{profile}'，可选：{available}")
-        spec = DEFAULT_MODEL_PROFILES[profile]
+        spec = get_model_profile(profile, config_path=config_path)
+        if spec.channel == "antigravity_host":
+            raise SubagentConfigurationError(
+                f"模型档案 '{profile}'（{spec.canonical_model_name}）属于 Antigravity 宿主原生通道，"
+                "请由主代理通过 invoke_subagent 调度，不能经 valkyrie-subagent 外部执行器运行",
+            )
         base_provider = provider or spec.provider
         base_model = model or spec.model
+        canonical_name = spec.canonical_model_name
         base_params = spec.params
         base_limit = spec.context_limit_tokens
 
@@ -374,5 +307,50 @@ def resolve_model_selection(
             extra_body=merged_extra,
         )
 
+    if not canonical_name and base_provider and base_model:
+        canonical_name = f"{base_provider}/{base_model}"
+
     final_limit = context_limit_tokens if context_limit_tokens is not None else base_limit
-    return base_provider, base_model, base_params, final_limit
+    if final_limit is None:
+        if profile is None and (base_provider is None and base_model is None):
+            raise SubagentConfigurationError(
+                "未指定模型档案（profile）或显式 provider/model，且禁止使用代码硬编码默认模型",
+            )
+        # 显式仅传 provider+model 且未传 profile 时，从配置中按 (provider, model) 匹配其窗口上限
+        catalog = load_subagent_config(config_path)
+        for p in catalog.profiles.values():
+            if p.provider == base_provider and p.model == base_model:
+                final_limit = p.context_limit_tokens
+                if not canonical_name or canonical_name == f"{base_provider}/{base_model}":
+                    canonical_name = p.canonical_model_name
+                break
+        if final_limit is None:
+            final_limit = 128_000
+
+    return base_provider, base_model, canonical_name, base_params, final_limit
+
+
+__all__ = [
+    "BatchStatus",
+    "BatchStatusDetail",
+    "FsPolicySpec",
+    "ModelParamsSpec",
+    "ModelProfileSpec",
+    "RegisteredModelCatalogDetail",
+    "SandboxDenialRecord",
+    "SubagentCatalogConfig",
+    "SubagentConfigurationError",
+    "SubagentRunResult",
+    "SubagentRunSpec",
+    "SubagentRuntimeDefaultsSpec",
+    "SubagentStatus",
+    "TokenUsageSummary",
+    "ToolCompactionOverrideSpec",
+    "ToolCompactionSpec",
+    "default_model_profiles_path",
+    "get_model_profile",
+    "load_subagent_config",
+    "resolve_model_selection",
+    "resolve_model_snapshots",
+    "resolve_runtime_settings",
+]

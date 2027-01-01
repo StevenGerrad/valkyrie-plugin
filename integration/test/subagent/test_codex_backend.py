@@ -8,7 +8,6 @@ import tempfile
 import unittest
 
 from integration.subagent import (
-    DEFAULT_MODEL_PROFILES,
     FsPolicySpec,
     ModelParamsSpec,
     SubagentRunResult,
@@ -18,6 +17,7 @@ from integration.subagent import (
     TokenUsageSummary,
     audit_codex_jsonl_events,
     build_codex_exec_command,
+    load_subagent_config,
     resolve_model_selection,
 )
 
@@ -74,13 +74,17 @@ class _FakeCodexBackend:
 class TestCodexBackend(unittest.TestCase):
     """覆盖 Codex CLI 档案解析、隔离命令构造、JSONL 越界审计与 Runner 集成。"""
 
-    def test_codex_sol_low_profile_resolves_to_gpt6_sol(self) -> None:
-        self.assertIn("codex_sol_low", DEFAULT_MODEL_PROFILES)
-        provider, model, params, ctx = resolve_model_selection(profile="codex_sol_low")
+    def test_codex_terra_medium_profile_resolves_to_gpt61_terra(self) -> None:
+        catalog = load_subagent_config()
+        self.assertIn("codex_gpt_6_1_terra_medium", catalog.profiles)
+        provider, model, canonical, params, ctx = resolve_model_selection(
+            profile="codex_gpt_6_1_terra_medium",
+        )
         self.assertEqual(provider, "codex")
-        self.assertEqual(model, "gpt-6-sol")
-        self.assertEqual(params.extra_body.get("effort"), "low")
-        self.assertEqual(ctx, 272_000)
+        self.assertEqual(model, "gpt-6.1-terra")
+        self.assertEqual(canonical, "GPT-6.1-Terra (effort=medium)")
+        self.assertEqual(params.extra_body.get("effort"), "medium")
+        self.assertEqual(ctx, 500_000)
 
     def test_build_codex_exec_command_isolation_and_mcp_allowlist(self) -> None:
         ws = Path("f:/research/project/valkyrie-plugin")
@@ -209,7 +213,7 @@ class TestCodexBackend(unittest.TestCase):
             async def _run() -> None:
                 res1 = await runner.run_subagent(
                     SubagentRunSpec(
-                        profile="codex_sol_low",
+                        profile="codex_gpt_6_1_terra_medium",
                         system_prompt="sys",
                         task_prompt="hello",
                         output_dir="logs/test_codex",
@@ -217,7 +221,7 @@ class TestCodexBackend(unittest.TestCase):
                 )
                 self.assertEqual(res1.status, SubagentStatus.COMPLETED)
                 self.assertEqual(res1.provider, "codex")
-                self.assertEqual(res1.model, "gpt-6-sol")
+                self.assertEqual(res1.model, "gpt-6.1-terra")
                 res2 = await runner.continue_subagent(
                     session_id=res1.session_id,
                     user_message="follow up",

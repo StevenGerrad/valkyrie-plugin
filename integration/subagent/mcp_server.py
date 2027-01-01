@@ -20,9 +20,10 @@ from .models import (
     FsPolicySpec,
     ModelParamsSpec,
     RegisteredModelCatalogDetail,
+    SubagentConfigurationError,
     SubagentRunResult,
     SubagentRunSpec,
-    ToolCompactionSpec,
+    ToolCompactionOverrideSpec,
 )
 from .runner import SubagentRunner
 
@@ -31,10 +32,17 @@ logger = logging.getLogger("integration.subagent.mcp")
 
 @contextmanager
 def _subagent_tool_errors() -> Iterator[None]:
-    """将子代理运行层的参数、权限与文件错误统一转换为 MCP `ToolError`。"""
+    """将子代理运行层的配置、参数、权限与文件错误统一转换为 MCP `ToolError`。"""
     try:
         yield
-    except (LookupError, PermissionError, ValueError, FileNotFoundError, OSError) as exc:
+    except (
+        SubagentConfigurationError,
+        LookupError,
+        PermissionError,
+        ValueError,
+        FileNotFoundError,
+        OSError,
+    ) as exc:
         logger.warning("Subagent MCP 调用异常：%s", exc)
         raise ToolError(str(exc)) from exc
 
@@ -77,10 +85,10 @@ def create_server(runner: SubagentRunner) -> MCPServer:
         fs_policy: FsPolicySpec | None = None,
         allowed_mcp_tools: dict[str, list[str]] | None = None,
         mcp_arg_guards: dict[str, dict[str, Any]] | None = None,
-        max_turns: Annotated[int, Field(strict=True, ge=1, le=50)] = 15,
+        max_turns: Annotated[int | None, Field(strict=True, ge=1, le=50)] = None,
         context_limit_tokens: Annotated[int | None, Field(strict=True, ge=4096)] = None,
-        compaction: ToolCompactionSpec | None = None,
-        timeout_seconds: Annotated[float, Field(gt=1.0, le=1800.0)] = 300.0,
+        compaction: ToolCompactionOverrideSpec | None = None,
+        timeout_seconds: Annotated[float | None, Field(gt=1.0, le=1800.0)] = None,
     ) -> SubagentRunResult:
         """同步运行单个隔离沙箱子代理并返回完整回执。
 
@@ -116,11 +124,11 @@ def create_server(runner: SubagentRunner) -> MCPServer:
                 mcp_arg_guards=mcp_arg_guards or {},
                 max_turns=max_turns,
                 context_limit_tokens=context_limit_tokens,
-                compaction=compaction or ToolCompactionSpec(),
+                compaction=compaction,
                 timeout_seconds=timeout_seconds,
             )
             logger.info(
-                "MCP run_subagent sid=%s profile=%s provider=%s model=%s max_turns=%d output_dir=%s",
+                "MCP run_subagent sid=%s profile=%s provider=%s model=%s max_turns=%s output_dir=%s",
                 spec.session_id,
                 spec.profile,
                 spec.provider,

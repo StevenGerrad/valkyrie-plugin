@@ -15,6 +15,7 @@ from typing import Any
 
 from core.file import contained_path
 
+from .config_loader import load_subagent_config
 from .mcp_bridge import DownstreamMcpBridge
 from .models import (
     FsPolicySpec,
@@ -26,13 +27,10 @@ from .models import (
 )
 from .session_store import SubagentSessionStore, utc_now_iso
 
-#: 默认预置的本机 Codex CLI 可用模型清单（与 `~/.codex/models_cache.json` 保持一致）。
-CODEX_REGISTERED_MODELS: tuple[str, ...] = (
-    "gpt-6-sol",
-    "gpt-6.2-sol",
-    "gpt-6-luna",
-    "gpt-6.3-astra",
-)
+
+def get_codex_registered_models() -> tuple[str, ...]:
+    """从外置 `model_profiles.jsonc` 读取本机 Codex CLI 允许调度的子代理模型白名单。"""
+    return tuple(load_subagent_config().codex_registered_models)
 
 _CODEX_PATH_RE = re.compile(r"""CODEX_CLI_PATH\s*=\s*['"]([^'"]+)['"]""")
 _SAFE_TOML_KEY_RE = re.compile(r"[^a-zA-Z0-9_]")
@@ -482,6 +480,7 @@ class CodexCliSubagentBackend:
         max_turns: int,
         timeout_seconds: float,
         profile: str | None,
+        canonical_model_name: str = "",
         resume_thread_id: str | None = None,
         prior_usage: TokenUsageSummary | None = None,
         prior_tool_counts: dict[str, int] | None = None,
@@ -597,6 +596,7 @@ class CodexCliSubagentBackend:
             "profile": profile,
             "provider": "codex",
             "model": model,
+            "canonical_model_name": canonical_model_name or f"codex/{model} (effort={effort})",
             "codex_thread_id": effective_thread_id,
             "codex_effort": effort,
             "sandbox_cwd": sandbox_cwd.as_posix(),
@@ -647,6 +647,7 @@ class CodexCliSubagentBackend:
             status=status,
             provider="codex",
             model=model,
+            canonical_model_name=canonical_model_name or f"codex/{model} (effort={effort})",
             final_output=final_output,
             turns_used=total_turns_used,
             usage=usage_summary,

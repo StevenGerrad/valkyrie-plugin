@@ -11,7 +11,8 @@ from pydantic import Field
 
 from agent.common.index import AvatarIndex, DatasetIndex, DispatchTokenIndex, ExperimentIndex
 from agent.training.service.state_machine.v0_1_x.dto.training_control_service_dto import (
-    CoreGatePolicySpec,
+    CoreGatePolicyOverrideSpec,
+    DefaultExperimentConfigDetail,
     EvaluateStepGateParam,
     ExperimentStatusDetail,
     InitExperimentParam,
@@ -22,7 +23,7 @@ from agent.training.service.state_machine.v0_1_x.dto.training_control_service_dt
     SkillVersionText,
     SlugIdentifier,
     StepGateDecisionDetail,
-    V01StrategyPolicySpec,
+    V01StrategyPolicyOverrideSpec,
     ViolationResolutionDetail,
 )
 from agent.training.service.state_machine.v0_1_x.training_control_service import (
@@ -44,23 +45,35 @@ def register_v01_control_tools(
     make_token_id: Callable[[str], DispatchTokenIndex],
     error_guard: Callable[[], AbstractContextManager[None]],
 ) -> None:
-    """向 MCP Server 注册 `0.1.x` 主代理编排管控工具（5 个）。"""
+    """向 MCP Server 注册 `0.1.x` 主代理编排管控工具（6 个）。"""
 
     @server.tool(
         description=(
-            "【主代理专用 · 0.1.x】在显式指定的冻结数据集与驱动 Skill 版本（v0.1.Z）上创建新实验。"
-            "超参按 core_policy（跨版本核心分片/门禁/抽样）与 v01_policy（0.1.x 节点策略）两组结构化传入，均带合理默认值。"
+            "【主代理专用 · 0.1.x】只读读取外置 default_experiment_config.jsonc 默认业务配置、"
+            "规范全称模型快照、子代理运行护栏默认值及全部 9 族策略可选枚举项（阶段 0 规划必调）。"
+        ),
+    )
+    async def get_default_experiment_config() -> DefaultExperimentConfigDetail:
+        """实时读取 `v0.1.x` 外置默认业务配置文件与全部可选项。"""
+        with log_run(), error_guard():
+            return await control_service.get_default_experiment_config()
+
+    @server.tool(
+        description=(
+            "【主代理专用 · 0.1.x】在显式指定的冻结数据集上创建新实验。"
+            "所有未传入的参数均实时从外置 default_experiment_config.jsonc 解析（Python 代码零默认值兜底），"
+            "合并校验后将全量生效配置冻结写入实验目录 experiment_config.json。"
         ),
     )
     async def init_experiment(
         avatar_id: LocalId,
         dataset_id: SlugIdentifier,
         experiment_id: SlugIdentifier,
-        skill_version: SkillVersionText = "v0.1.0",
-        warmup_end_step: NonNegativeInt = 1,
+        skill_version: SkillVersionText | None = None,
+        warmup_end_step: NonNegativeInt | None = None,
         max_step: PositiveInt | None = None,
-        core_policy: CoreGatePolicySpec | None = None,
-        v01_policy: V01StrategyPolicySpec | None = None,
+        core_policy: CoreGatePolicyOverrideSpec | None = None,
+        v01_policy: V01StrategyPolicyOverrideSpec | None = None,
     ) -> ExperimentStatusDetail:
         """创建新的 `0.1.x` 滚动训练实验并返回初始状态与乐观锁 revision。"""
         with log_run(), error_guard():
@@ -69,8 +82,8 @@ def register_v01_control_tools(
                 skill_version=skill_version,
                 warmup_end_step=warmup_end_step,
                 max_step=max_step,
-                core_policy=core_policy or CoreGatePolicySpec(),
-                v01_policy=v01_policy or V01StrategyPolicySpec(),
+                core_policy=core_policy,
+                v01_policy=v01_policy,
             )
             return await control_service.init_experiment(
                 require_avatar(avatar_id), make_dataset_id(dataset_id), param,

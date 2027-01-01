@@ -1,29 +1,37 @@
-"""对外导出通用沙箱子代理运行时、模型档案、沙箱与 MCP 服务装配入口。"""
+"""对外导出通用沙箱子代理运行时、外置模型档案加载器、沙箱与 MCP 服务装配入口。"""
 
 from .codex_backend import (
-    CODEX_REGISTERED_MODELS,
     CodexCliSubagentBackend,
     audit_codex_jsonl_events,
     build_codex_exec_command,
     discover_codex_executable,
+    get_codex_registered_models,
 )
 from .compactor import build_compacted_active_messages, estimate_messages_tokens
 from .mcp_bridge import DownstreamMcpBridge, extract_local_file_paths
 from .models import (
     BatchStatus,
     BatchStatusDetail,
-    DEFAULT_MODEL_PROFILES,
     FsPolicySpec,
     ModelParamsSpec,
     ModelProfileSpec,
     RegisteredModelCatalogDetail,
     SandboxDenialRecord,
+    SubagentCatalogConfig,
+    SubagentConfigurationError,
     SubagentRunResult,
     SubagentRunSpec,
+    SubagentRuntimeDefaultsSpec,
     SubagentStatus,
     TokenUsageSummary,
+    ToolCompactionOverrideSpec,
     ToolCompactionSpec,
+    default_model_profiles_path,
+    get_model_profile,
+    load_subagent_config,
     resolve_model_selection,
+    resolve_model_snapshots,
+    resolve_runtime_settings,
 )
 from .runner import SubagentRunner
 from .sandbox import SandboxPermissionError, WorkspaceSandbox
@@ -32,9 +40,7 @@ from .session_store import SubagentSessionStore
 __all__ = [
     "BatchStatus",
     "BatchStatusDetail",
-    "CODEX_REGISTERED_MODELS",
     "CodexCliSubagentBackend",
-    "DEFAULT_MODEL_PROFILES",
     "DownstreamMcpBridge",
     "FsPolicySpec",
     "ModelParamsSpec",
@@ -42,19 +48,29 @@ __all__ = [
     "RegisteredModelCatalogDetail",
     "SandboxDenialRecord",
     "SandboxPermissionError",
+    "SubagentCatalogConfig",
+    "SubagentConfigurationError",
     "SubagentRunResult",
     "SubagentRunSpec",
+    "SubagentRuntimeDefaultsSpec",
     "SubagentRunner",
     "SubagentSessionStore",
     "SubagentStatus",
     "TokenUsageSummary",
+    "ToolCompactionOverrideSpec",
     "ToolCompactionSpec",
     "WorkspaceSandbox",
     "audit_codex_jsonl_events",
     "build_codex_exec_command",
     "build_compacted_active_messages",
+    "default_model_profiles_path",
     "discover_codex_executable",
     "estimate_messages_tokens",
     "extract_local_file_paths",
+    "get_codex_registered_models",
+    "get_model_profile",
+    "load_subagent_config",
     "resolve_model_selection",
+    "resolve_model_snapshots",
+    "resolve_runtime_settings",
 ]

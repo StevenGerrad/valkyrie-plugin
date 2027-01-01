@@ -24,5 +24,5 @@ description: 数字人训练实验体系（状态机、多态策略、伴生客�
 1. **单元测试零回归**：`agent/test/` 与 `integration/test/` 全量通过，含 `agent/dataset` 零反向依赖 AST 校验、冻结数据集时间单调性校验、时间桶分片校验、175 期伴生快照兼容性及旧版 `v0_0_x` 零破坏校验。
 2. **协议级 stdio 验活**：通过真实 `mcp.Client` 分别拉起 `valkyrie-dataset`、`valkyrie-training-v0-1`（含 `--mode control|worker`）与 `valkyrie-subagent` 独立 stdio 进程，核对工具注册清单、MCP v2 `input_schema` 完整性及非空参数回显。
 3. **红队 10 类越界探针全部硬拦截**：按 [红队防数据泄露验证规范](references/red-team-anti-leakage.md) 逐项执行正反探测，确认秒级 `max_as_of`、盘中 `T-1`、盘后公告过滤、未来更名/换号/IPO 屏蔽及文件沙箱隔离均确定性生效。
-4. **低成本真实 API 端到端跑通**：按 [低成本真实 API 端到端冒烟规范](references/low-cost-e2e-smoke.md)，使用三通道低成本档（DeepSeek Flash / 本地 Codex `codex_sol_low` / Gemini 宿主 `Flash`）在真实冻结数据集与真实大 PDF 上跑通重度分页读取、工具折叠压缩与完整状态机闭环，且临时实验目录彻底清理回滚。
+4. **低成本真实 API 端到端跑通**：按 [低成本真实 API 端到端冒烟规范](references/low-cost-e2e-smoke.md)，使用三通道低成本档（DeepSeek-V4.1-1214-Flash / 本地 Codex `codex_gpt_6_1_terra_low` 或 `codex_gpt_6_luna_low` / Gemini 4 宿主 `Low` 或 `Flash`）在真实冻结数据集与真实大 PDF 上跑通重度分页读取、工具折叠压缩与完整状态机闭环，且临时实验目录彻底清理回滚。
 5. **常驻 MCP 重启核对**：若本次改动了任何本地 MCP 服务端代码，上线正式实验前必须提示用户在客户端刷新重启常驻 MCP，并在 `init_experiment` 首调立即核对返回体中的 `state_machine_version`、`skill_version` 与策略编码无漂移。

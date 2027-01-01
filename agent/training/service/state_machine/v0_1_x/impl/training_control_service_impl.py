@@ -43,14 +43,22 @@ from agent.training.entity.regression_pool_entity import PoolQuestionRefEntity
 from agent.training.service.common.provenance.provenance_service import (
     measure_skill_markdown_chars,
 )
+from agent.training.service.state_machine.v0_1_x.config import (
+    ResolvedV01ExperimentConfig,
+    get_default_experiment_config_detail,
+    resolve_v01_experiment_config,
+)
 from agent.training.service.state_machine.v0_1_x.dto.training_control_service_dto import (
     ActiveTokenInfo,
+    CoreGatePolicyOverrideSpec,
+    DefaultExperimentConfigDetail,
     EvaluateStepGateParam,
     ExperimentStatusDetail,
     InitExperimentParam,
     PrepareStepParam,
     ReportViolationParam,
     StepGateDecisionDetail,
+    V01StrategyPolicyOverrideSpec,
     ViolationResolutionDetail,
 )
 from agent.training.service.state_machine.v0_1_x.impl.sandbox_policy import (
@@ -171,35 +179,73 @@ class TrainingControlServiceImpl:
         state_repo: ExperimentStateRepository,
         eval_repo: EvaluationShardRepository,
         snapshot_repo: GenerationSnapshotRepository,
+        *,
+        default_config_path: Path | None = None,
+        model_profiles_path: Path | None = None,
     ) -> None:
         self._avatar_service = avatar_service
         self._dataset_repo = dataset_repo
         self._state_repo = state_repo
         self._eval_repo = eval_repo
         self._snapshot_repo = snapshot_repo
+        self._default_config_path = default_config_path
+        self._model_profiles_path = model_profiles_path
+
+    def _resolve_effective_config(
+        self,
+        avatar: ResolvedAvatarIndex,
+        experiment: ExperimentEntity,
+    ) -> ResolvedV01ExperimentConfig:
+        """严格按「实验目录 experiment_config.json 优先 → 默认 JSONC 兜底 → 缺项即报错」解析生效配置。"""
+        exp_cfg_raw = self._state_repo.get_experiment_config(avatar, experiment)
+        return resolve_v01_experiment_config(
+            experiment_config_raw=exp_cfg_raw,
+            default_config_path=self._default_config_path,
+            model_profiles_path=self._model_profiles_path,
+        )
+
+    async def get_default_experiment_config(self) -> DefaultExperimentConfigDetail:
+        """实时读取外置 `default_experiment_config.jsonc` 默认业务配置与全称模型快照。"""
+        return await asyncio.to_thread(
+            get_default_experiment_config_detail,
+            default_config_path=self._default_config_path,
+            model_profiles_path=self._model_profiles_path,
+        )
 
     def _build_status_detail(
         self,
         avatar: ResolvedAvatarIndex,
         experiment: ExperimentEntity,
         step_state: StepStateEntity | None,
+        *,
+        resolved_cfg: ResolvedV01ExperimentConfig | None = None,
     ) -> ExperimentStatusDetail:
+        cfg = resolved_cfg or self._resolve_effective_config(avatar, experiment)
+        effective_gate_policy = cfg.core_policy.to_entity()
         ledger = self._state_repo.get_ledger(avatar, experiment)
         gate_strategy = resolve_regression_gate_strategy(
-            experiment.gate_policy.regression_gate_strategy,
+            effective_gate_policy.regression_gate_strategy,
         )
         verdict = gate_strategy.evaluate(
             EvaluateRegressionGateParam(
                 step=experiment.current_step,
                 current_regression_score=None,
                 current_effective_questions=0,
-                gate_policy=experiment.gate_policy,
+                gate_policy=effective_gate_policy,
                 ledger=ledger,
             ),
         )
+        cfg_path = self._state_repo.experiment_config_path(avatar, experiment)
         if step_state is None:
             return ExperimentStatusDetail.from_entity(
-                experiment, ledger, None, regression_verdict=verdict,
+                experiment,
+                ledger,
+                None,
+                core_policy=cfg.core_policy,
+                v01_policy=cfg.v01_policy,
+                resolved_model_snapshots=cfg.resolved_model_snapshots,
+                experiment_config_path=cfg_path,
+                regression_verdict=verdict,
             )
         wdir = self._snapshot_repo.step_workspace_dir(
             avatar, experiment, step_state.step, candidate_id=step_state.selected_candidate_id,
@@ -209,6 +255,10 @@ class TrainingControlServiceImpl:
             experiment,
             ledger,
             step_state,
+            core_policy=cfg.core_policy,
+            v01_policy=cfg.v01_policy,
+            resolved_model_snapshots=cfg.resolved_model_snapshots,
+            experiment_config_path=cfg_path,
             workspace_dir=wdir,
             sandbox_resolver=lambda tok: resolve_v01_sandbox_dirs(
                 self._snapshot_repo, avatar, experiment, step_state, tok,
@@ -228,39 +278,69 @@ class TrainingControlServiceImpl:
         catalog = self._dataset_repo.get_dataset(avatar, dataset)
         if catalog is None:
             raise LookupError(f"冻结数据集不存在：{dataset.get_dataset_index()}")
+
+        overrides: dict[str, object] = {}
+        if param.skill_version is not None:
+            overrides["skill_version"] = param.skill_version
+        if param.warmup_end_step is not None:
+            overrides["warmup_end_step"] = param.warmup_end_step
+        if param.max_step is not None:
+            overrides["max_step"] = param.max_step
+        if param.core_policy is not None:
+            overrides["core_policy"] = (
+                param.core_policy.to_override_dict()
+                if isinstance(param.core_policy, CoreGatePolicyOverrideSpec)
+                else param.core_policy.model_dump(mode="json")
+            )
+        if param.v01_policy is not None:
+            overrides["v01_policy"] = (
+                param.v01_policy.to_override_dict()
+                if isinstance(param.v01_policy, V01StrategyPolicyOverrideSpec)
+                else param.v01_policy.model_dump(mode="json")
+            )
+
+        resolved_cfg = resolve_v01_experiment_config(
+            overrides=overrides or None,
+            default_config_path=self._default_config_path,
+            model_profiles_path=self._model_profiles_path,
+        )
+
         total_steps = len(catalog.steps)
-        target_max = param.max_step if param.max_step is not None else total_steps
+        target_max = resolved_cfg.max_step if resolved_cfg.max_step is not None else total_steps
         if target_max > total_steps:
             raise ValueError(f"max_step={target_max} 超出冻结数据集总步数 {total_steps}")
-        if param.warmup_end_step > target_max:
+        if resolved_cfg.warmup_end_step > target_max:
             raise ValueError(
-                f"warmup_end_step={param.warmup_end_step} 不能大于 max_step={target_max}",
+                f"warmup_end_step={resolved_cfg.warmup_end_step} 不能大于 max_step={target_max}",
             )
 
         now = _utc_now()
         init_status = (
-            ExperimentStatus.WARMUP if param.warmup_end_step >= 1 else ExperimentStatus.RUNNING
+            ExperimentStatus.WARMUP if resolved_cfg.warmup_end_step >= 1 else ExperimentStatus.RUNNING
         )
         entity = ExperimentEntity(
             experiment_id=param.experiment_id,
             avatar_id=avatar.get_avatar_index(),
             dataset_id=dataset.get_dataset_index(),
             state_machine_version=STATE_MACHINE_VERSION,
-            skill_version=param.skill_version,
+            skill_version=resolved_cfg.skill_version,
             status=init_status,
-            warmup_end_step=param.warmup_end_step,
+            warmup_end_step=resolved_cfg.warmup_end_step,
             max_step=target_max,
             current_step=1,
             active_generation_id=None,
             failure_reason=None,
-            gate_policy=param.core_policy.to_entity(),
+            gate_policy=resolved_cfg.core_policy.to_entity(),
             revision=1,
             created_at=now,
             updated_at=now,
-            strategy_config=param.v01_policy.to_entity().to_config_dict(),
+            strategy_config=resolved_cfg.v01_policy.to_entity().to_config_dict(),
         )
         created = self._state_repo.create_experiment(avatar, entity)
-        return self._build_status_detail(avatar, created, None)
+        self._state_repo.save_experiment_config(
+            avatar, created, resolved_cfg.to_persisted_dict(effective_max_step=target_max),
+        )
+        return self._build_status_detail(avatar, created, None, resolved_cfg=resolved_cfg)
 
     async def init_experiment(
         self,
@@ -312,8 +392,9 @@ class TrainingControlServiceImpl:
         now = _utc_now()
         parent_gen = exp.active_generation_id
         cand_gen = _next_generation_id(parent_gen)
-        policy = exp.gate_policy
-        v01_policy = V01StrategyPolicyEntity.from_config_dict(exp.strategy_config)
+        resolved_cfg = self._resolve_effective_config(avatar, exp)
+        policy = resolved_cfg.core_policy.to_entity()
+        v01_policy = resolved_cfg.v01_policy.to_entity()
         is_warmup = exp.is_warmup_step(exp.current_step)
 
         # 1. 按候选演化策略初始化 B1 草稿沙箱并签发 B1 令牌
@@ -324,6 +405,9 @@ class TrainingControlServiceImpl:
             PlanCandidateBranchesParam(
                 stage="B1",
                 candidate_parallel_k=v01_policy.candidate_parallel_k,
+                trainer_model_profile=v01_policy.trainer_model_profile,
+                repairer_model_profiles=v01_policy.repairer_model_profiles,
+                consolidator_model_profile=v01_policy.consolidator_model_profile,
                 eval_model_profiles=v01_policy.eval_model_profiles,
             ),
         )
@@ -669,7 +753,9 @@ class TrainingControlServiceImpl:
         if step_state is None:
             raise InvalidStateTransitionError("当前步尚未调用 prepare_step 初始化")
 
-        policy = exp.gate_policy
+        resolved_cfg = self._resolve_effective_config(avatar, exp)
+        policy = resolved_cfg.core_policy.to_entity()
+        v01_policy = resolved_cfg.v01_policy.to_entity()
         is_warmup = exp.is_warmup_step(step_state.step)
 
         # ---- 阶段分支 A：正在等待 S1 整理或整理等价验收 ----
@@ -727,7 +813,6 @@ class TrainingControlServiceImpl:
                 if ref.coord in after_scores and ref.last_score is not None:
                     before_scores[ref.coord] = ref.last_score
 
-            v01_policy = V01StrategyPolicyEntity.from_config_dict(exp.strategy_config)
             c_gate = resolve_consolidation_gate_strategy(
                 v01_policy.consolidation_gate_strategy,
             )
@@ -963,7 +1048,6 @@ class TrainingControlServiceImpl:
         reg_eff = len(reg_agg)
 
         # 若 B 轨已完结且尚未触发过 R1，先按回补策略判断是否触发 R1 错题回补
-        v01_policy = V01StrategyPolicyEntity.from_config_dict(exp.strategy_config)
         if b_done and not step_state.repair_attempted and reg_agg:
             repair_strategy = resolve_repair_feedback_strategy(
                 v01_policy.repair_feedback_strategy,
@@ -989,6 +1073,9 @@ class TrainingControlServiceImpl:
                     PlanCandidateBranchesParam(
                         stage="R1",
                         candidate_parallel_k=v01_policy.candidate_parallel_k,
+                        trainer_model_profile=v01_policy.trainer_model_profile,
+                        repairer_model_profiles=v01_policy.repairer_model_profiles,
+                        consolidator_model_profile=v01_policy.consolidator_model_profile,
                         eval_model_profiles=v01_policy.eval_model_profiles,
                     ),
                 )
@@ -1193,9 +1280,7 @@ class TrainingControlServiceImpl:
                     issued_at=now,
                     candidate_id="consolidate",
                     pass_index=1,
-                    model_profile=(
-                        v01_policy.eval_model_profiles[-1] if v01_policy.eval_model_profiles else ""
-                    ),
+                    model_profile=v01_policy.consolidator_model_profile,
                     repair_operator="consolidate",
                 )
                 updated_exp = self._state_repo.commit_step_state(

@@ -28,11 +28,11 @@ from agent.training.entity.experiment_entity import (
     WorkerRole,
 )
 from agent.training.service.state_machine.v0_1_x.dto.training_control_service_dto import (
-    CoreGatePolicySpec,
+    CoreGatePolicyOverrideSpec,
     EvaluateStepGateParam,
     InitExperimentParam,
     PrepareStepParam,
-    V01StrategyPolicySpec,
+    V01StrategyPolicyOverrideSpec,
 )
 from agent.training.service.state_machine.v0_1_x.dto.training_worker_service_dto import (
     CommitCandidateParam,
@@ -233,15 +233,19 @@ class TestV01xStateMachine(unittest.TestCase):
                         skill_version="v0.1.0",
                         warmup_end_step=1,
                         max_step=2,
-                        core_policy=CoreGatePolicySpec(
+                        core_policy=CoreGatePolicyOverrideSpec(
                             min_effective_questions=1,
                             min_regression_questions=1,
                             forward_pass_score=0.1,
                             regression_min_score=0.1,
                         ),
-                        v01_policy=V01StrategyPolicySpec(
+                        v01_policy=V01StrategyPolicyOverrideSpec(
                             eval_execution_strategy=EvalExecutionStrategyCode.SAME_TIER_ADAPTIVE_2_PLUS_1,
-                            eval_model_profiles=["deepseek_flash_default", "codex_sol_low"],
+                            eval_model_profiles=[
+                                "deepseek_v4_1_1214_flash_thinking",
+                                "codex_gpt_6_1_terra_medium",
+                                "gemini_4_helium_medium_host",
+                            ],
                             repair_feedback_strategy=RepairFeedbackStrategyCode.MINIBATCH_ANCHORED_PATCH,
                             repair_trigger_score=0.80,
                             candidate_evolution_strategy=CandidateEvolutionStrategyCode.CONDITIONAL_LOCAL_PARETO_K2,
@@ -251,10 +255,15 @@ class TestV01xStateMachine(unittest.TestCase):
                     ),
                 )
                 self.assertEqual(st.state_machine_version, "0.1.x")
+                self.assertEqual(st.core_policy.actor_shard_size, 5)
+                self.assertIsNotNone(st.experiment_config_path)
+                self.assertTrue(Path(st.experiment_config_path).exists())  # type: ignore[arg-type]
+                self.assertIn("deepseek_v4_1_1214_flash_thinking", st.resolved_model_snapshots)
 
                 # Step 1: Warmup
                 st = await ctrl.prepare_step(av, exp, PrepareStepParam(expected_revision=st.revision))
                 b1_tok = st.step_progress.active_tokens[0]  # type: ignore[union-attr]
+                self.assertEqual(b1_tok.model_profile, "gemini_4_helium_medium_host")
                 info = await work.get_training_info(av, _Id(b1_tok.dispatch_token), GetTrainingInfoParam())
                 self.assertEqual(info.dataset_id, "ds_v2")
                 self.assertEqual(len(info.units), 1)
@@ -381,6 +390,10 @@ class TestV01xStateMachine(unittest.TestCase):
                 st = await ctrl.get_experiment_status(av, exp)  # type: ignore[assignment]
                 r1_toks = [t for t in st.step_progress.active_tokens if t.role == WorkerRole.R1_REPAIRER]  # type: ignore[union-attr]
                 self.assertEqual(len(r1_toks), 2)
+                self.assertEqual(
+                    {t.model_profile for t in r1_toks},
+                    {"codex_gpt_6_1_terra_medium", "gemini_4_helium_medium_host"},
+                )
                 for r_tok in r1_toks:
                     rpkt = await work.get_repair_packet(av, _Id(r_tok.dispatch_token))
                     self.assertEqual(rpkt.dataset_id, "ds_v2")
@@ -426,6 +439,7 @@ class TestV01xStateMachine(unittest.TestCase):
 
                 st = await ctrl.get_experiment_status(av, exp)  # type: ignore[assignment]
                 s1_tok = [t for t in st.step_progress.active_tokens if t.role == WorkerRole.S1_CONSOLIDATOR][0]  # type: ignore[union-attr]
+                self.assertEqual(s1_tok.model_profile, "codex_gpt_6_1_terra_medium")
                 cpkt = await work.get_consolidation_packet(av, _Id(s1_tok.dispatch_token))
                 self.assertGreater(cpkt.current_markdown_chars, 0)
                 await work.commit_candidate_generation(

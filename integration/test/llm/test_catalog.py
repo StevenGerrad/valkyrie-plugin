@@ -14,17 +14,16 @@ class ChatModelCatalogTests(TestCase):
     def test_lists_configured_models_and_resolves_default(self) -> None:
         """确认项目当前的模型组合、默认值和单条件匹配。"""
         deepseek_flash = ChatModelInfo("deepseek", "deepseek-flash")
-        deepseek_chat = ChatModelInfo("deepseek", "deepseek-chat")
-        deepseek_reasoner = ChatModelInfo("deepseek", "deepseek-reasoner")
+        deepseek_v4_pro = ChatModelInfo("deepseek", "deepseek-v4-pro")
         tokenhub = ChatModelInfo("tokenhub", "hy4-flash")
         self.assertEqual(
             list_chat_models(),
-            (deepseek_flash, deepseek_chat, deepseek_reasoner, tokenhub),
+            (deepseek_flash, deepseek_v4_pro, tokenhub),
         )
         self.assertEqual(resolve_chat_model(), deepseek_flash)
         self.assertEqual(resolve_chat_model(provider="tokenhub"), tokenhub)
         self.assertEqual(resolve_chat_model(model="hy4-flash"), tokenhub)
-        self.assertEqual(resolve_chat_model(model="deepseek-chat"), deepseek_chat)
+        self.assertEqual(resolve_chat_model(model="deepseek-v4-pro"), deepseek_v4_pro)
         with self.assertRaisesRegex(ValueError, "未在目录中登记"):
             resolve_chat_model(provider="deepseek", model="hy4-flash")
 

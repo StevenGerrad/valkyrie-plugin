@@ -1,12 +1,12 @@
-"""定义 `0.1.x` 主代理训练管控服务的分组结构化超参模型与无派生冗余输出 DTO。"""
+"""定义 `0.1.x` 主代理训练管控服务的无默认强校验配置模型、增量覆盖入参模型与无派生冗余输出 DTO。"""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
-from typing import Annotated, Self
+from typing import Annotated, Any, Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agent.training.entity.evaluation_entity import (
     ExperimentLedgerEntity,
@@ -63,57 +63,35 @@ type SkillVersionText = Annotated[
 type PositiveInt = Annotated[int, Field(strict=True, ge=1)]
 type NonNegativeInt = Annotated[int, Field(strict=True, ge=0)]
 type UnitIntervalFloat = Annotated[float, Field(ge=0.0, le=1.0)]
+type NonEmptyProfileCode = Annotated[str, Field(min_length=1, max_length=128)]
 
 
 class CoreGatePolicySpec(BaseModel, frozen=True):
-    """跨版本共享的核心分片粒度、回归门禁与抽样规模超参分组模型。"""
+    """跨版本共享的核心分片粒度、回归门禁与抽样规模全量生效模型（零代码默认值，必须全部由配置文件提供）。"""
 
-    #: 作答子代理（A1/B2）单分片最大题数。
-    actor_shard_size: Annotated[int, Field(strict=True, ge=1, le=30)] = 8
-    #: 裁判子代理（A2/B3）单分片最大题数。
-    judge_shard_size: Annotated[int, Field(strict=True, ge=1, le=20)] = 5
-    #: 固定上限策略下的历史回归抽取题数上限。
-    regression_sample_size: Annotated[int, Field(strict=True, ge=1, le=50)] = 8
-    #: 计入前向失利连击所需的单步最少有效题数。
-    min_effective_questions: Annotated[int, Field(strict=True, ge=1, le=50)] = 3
-    #: 启动历史回归底线判定所需的最少有效回归题数。
-    min_regression_questions: Annotated[int, Field(strict=True, ge=1, le=50)] = 3
-    #: 启用历史回归相对退化控制界判定前需累积的已通过回归步数。
-    regression_drop_warmup_steps: Annotated[int, Field(strict=True, ge=0, le=50)] = 3
-    #: 单步前向盲测合格分数线。
-    forward_pass_score: UnitIntervalFloat = 0.10
-    #: 允许连续低于前向合格线的最大步数。
-    max_forward_fail_streak: Annotated[int, Field(strict=True, ge=1, le=50)] = 3
-    #: 训后历史回归测试的绝对最低合格分数线。
-    regression_min_score: UnitIntervalFloat = 0.20
-    #: 训后历史回归相对基线允许的最大回撤幅度。
-    regression_max_drop: UnitIntervalFloat = 0.15
-    #: 回归题池非特定公司通用题的滑动窗口容量上限。
-    general_window_cap: Annotated[int, Field(strict=True, ge=1, le=500)] = 60
-    #: 生效的训后历史回归退化门禁策略唯一编码。
-    regression_gate_strategy: RegressionGateStrategyCode = (
-        RegressionGateStrategyCode.GAUSSIAN_LCB_PATIENCE
-    )
-    #: 允许连续跌破动态回归控制下界的最大步数。
-    regression_patience: Annotated[int, Field(strict=True, ge=1, le=20)] = 3
-    #: EWMA 稳态均值与方差更新的指数平滑系数。
-    regression_ema_alpha: Annotated[float, Field(gt=0.0, le=1.0)] = 0.30
-    #: 动态正态下控制界标准差倍数 z。
-    regression_z_multiplier: Annotated[float, Field(gt=0.0, le=5.0)] = 1.80
-    #: 动态正态标准差保底下限 sigma_floor。
-    regression_sigma_floor: Annotated[float, Field(ge=0.005, le=0.50)] = 0.05
-    #: 动态正态标准差封顶上限 sigma_ceil。
-    regression_sigma_ceil: Annotated[float, Field(ge=0.005, le=1.00)] = 0.10
-    #: 生效的训后历史回归抽样题数动态策略唯一编码。
-    regression_sample_size_strategy: RegressionSampleSizeStrategyCode = (
-        RegressionSampleSizeStrategyCode.LOGARITHMIC_GROWTH
-    )
-    #: 对数增长抽样策略的起步样本基数。
-    regression_base_sample_size: Annotated[int, Field(strict=True, ge=1, le=100)] = 12
-    #: 对数增长抽样策略的自然对数斜率系数。
-    regression_log_growth_factor: Annotated[float, Field(ge=0.0, le=50.0)] = 6.0
-    #: Cochran 有限总体修正策略的无限总体目标样本量。
-    regression_cochran_target_size: Annotated[int, Field(strict=True, ge=1, le=200)] = 36
+    model_config = ConfigDict(extra="forbid")
+
+    actor_shard_size: Annotated[int, Field(strict=True, ge=1, le=30)]
+    judge_shard_size: Annotated[int, Field(strict=True, ge=1, le=20)]
+    regression_sample_size: Annotated[int, Field(strict=True, ge=1, le=50)]
+    min_effective_questions: Annotated[int, Field(strict=True, ge=1, le=50)]
+    min_regression_questions: Annotated[int, Field(strict=True, ge=1, le=50)]
+    regression_drop_warmup_steps: Annotated[int, Field(strict=True, ge=0, le=50)]
+    forward_pass_score: UnitIntervalFloat
+    max_forward_fail_streak: Annotated[int, Field(strict=True, ge=1, le=50)]
+    regression_min_score: UnitIntervalFloat
+    regression_max_drop: UnitIntervalFloat
+    general_window_cap: Annotated[int, Field(strict=True, ge=1, le=500)]
+    regression_gate_strategy: RegressionGateStrategyCode
+    regression_patience: Annotated[int, Field(strict=True, ge=1, le=20)]
+    regression_ema_alpha: Annotated[float, Field(gt=0.0, le=1.0)]
+    regression_z_multiplier: Annotated[float, Field(gt=0.0, le=5.0)]
+    regression_sigma_floor: Annotated[float, Field(ge=0.005, le=0.50)]
+    regression_sigma_ceil: Annotated[float, Field(ge=0.005, le=1.00)]
+    regression_sample_size_strategy: RegressionSampleSizeStrategyCode
+    regression_base_sample_size: Annotated[int, Field(strict=True, ge=1, le=100)]
+    regression_log_growth_factor: Annotated[float, Field(ge=0.0, le=50.0)]
+    regression_cochran_target_size: Annotated[int, Field(strict=True, ge=1, le=200)]
 
     @model_validator(mode="after")
     def _validate_sigma_bounds(self) -> Self:
@@ -153,7 +131,7 @@ class CoreGatePolicySpec(BaseModel, frozen=True):
 
     @classmethod
     def from_entity(cls, entity: GatePolicyEntity) -> Self:
-        """从领域层核心门禁策略实体构造规格模型。"""
+        """从领域层核心门禁策略实体构造全量规格模型。"""
         return cls(
             actor_shard_size=entity.actor_shard_size,
             judge_shard_size=entity.judge_shard_size,
@@ -179,63 +157,65 @@ class CoreGatePolicySpec(BaseModel, frozen=True):
         )
 
 
-class V01StrategyPolicySpec(BaseModel, frozen=True):
-    """`0.1.x` 状态机专属的 7 族节点策略编码与细调超参分组模型。"""
+class CoreGatePolicyOverrideSpec(BaseModel, frozen=True):
+    """面向 `init_experiment` 的核心门禁增量覆盖入参（仅传需覆盖字段，其余严格从默认 JSONC 读取）。"""
 
-    #: 盲测评测节点群：回归抽题策略编码。
-    regression_selector_strategy: RegressionSelectorStrategyCode = (
-        RegressionSelectorStrategyCode.CURRENT_PLUS_IMPACTED_PLUS_RANDOM
-    )
-    #: 盲测评测节点群：盲测作答并发与仲裁策略编码。
-    eval_execution_strategy: EvalExecutionStrategyCode = (
-        EvalExecutionStrategyCode.SAME_TIER_ADAPTIVE_2_PLUS_1
-    )
-    #: 盲测评测节点群：独立裁判执行策略编码。
-    judge_execution_strategy: JudgeExecutionStrategyCode = (
-        JudgeExecutionStrategyCode.SUBAGENT_API_T0_SINGLE
-    )
-    #: R1 回补节点：回归错题回补策略编码。
-    repair_feedback_strategy: RepairFeedbackStrategyCode = (
-        RepairFeedbackStrategyCode.MINIBATCH_ANCHORED_PATCH
-    )
-    #: B1/R1 演化节点：候选分支并行演化策略编码。
-    candidate_evolution_strategy: CandidateEvolutionStrategyCode = (
-        CandidateEvolutionStrategyCode.CONDITIONAL_LOCAL_PARETO_K2
-    )
-    #: S1 周期整理节点：整理触发策略编码。
-    consolidation_trigger_strategy: ConsolidationTriggerStrategyCode = (
-        ConsolidationTriggerStrategyCode.PERIODIC_SLEEP
-    )
-    #: S1 周期整理节点：等价验收门禁策略编码。
-    consolidation_gate_strategy: ConsolidationGateStrategyCode = (
-        ConsolidationGateStrategyCode.MEAN_NON_DEGRADING_ZERO_NEW_MISS
-    )
-    #: 单模型固定重复次数（供 `single_model_fixed_k` 使用）。
-    eval_repeat_k: Annotated[int, Field(strict=True, ge=1, le=5)] = 2
-    #: `same_tier_adaptive_2_plus_1` 触发第 3 遍仲裁的单题分差阈值。
-    eval_disagreement_threshold: UnitIntervalFloat = 0.25
-    #: 多模型/混跑评测模型档案列表。
-    eval_model_profiles: list[str] = Field(default_factory=list)
-    #: 独立裁判执行策略模型档案列表。
-    judge_model_profiles: list[str] = Field(
-        default_factory=lambda: ["deepseek_chat_judge_t0"],
-    )
-    #: 单题回归得分低于该阈值时纳入 R1 回补错题。
-    repair_trigger_score: UnitIntervalFloat = 0.50
-    #: 单轮 R1 回补最多抽取的错题数。
-    repair_max_failed_questions: Annotated[int, Field(strict=True, ge=1, le=20)] = 5
-    #: 单轮 R1 回补抽取的守门好题数量。
-    repair_anchor_count: Annotated[int, Field(strict=True, ge=0, le=10)] = 3
-    #: 多候选并发演化路数 K。
-    candidate_parallel_k: Annotated[int, Field(strict=True, ge=1, le=4)] = 2
-    #: 周期睡眠整理步数间隔。
-    sleep_interval_steps: Annotated[int, Field(strict=True, ge=1, le=50)] = 6
-    #: 字数阈值触发整理时的知识库正文总字符上限。
-    consolidation_size_chars_threshold: Annotated[
-        int, Field(strict=True, ge=1000, le=500000),
-    ] = 45_000
-    #: 整理验收允许的最大新增错题数。
-    consolidation_max_new_misses: Annotated[int, Field(strict=True, ge=0, le=10)] = 0
+    model_config = ConfigDict(extra="forbid")
+
+    actor_shard_size: Annotated[int | None, Field(strict=True, ge=1, le=30)] = None
+    judge_shard_size: Annotated[int | None, Field(strict=True, ge=1, le=20)] = None
+    regression_sample_size: Annotated[int | None, Field(strict=True, ge=1, le=50)] = None
+    min_effective_questions: Annotated[int | None, Field(strict=True, ge=1, le=50)] = None
+    min_regression_questions: Annotated[int | None, Field(strict=True, ge=1, le=50)] = None
+    regression_drop_warmup_steps: Annotated[int | None, Field(strict=True, ge=0, le=50)] = None
+    forward_pass_score: UnitIntervalFloat | None = None
+    max_forward_fail_streak: Annotated[int | None, Field(strict=True, ge=1, le=50)] = None
+    regression_min_score: UnitIntervalFloat | None = None
+    regression_max_drop: UnitIntervalFloat | None = None
+    general_window_cap: Annotated[int | None, Field(strict=True, ge=1, le=500)] = None
+    regression_gate_strategy: RegressionGateStrategyCode | None = None
+    regression_patience: Annotated[int | None, Field(strict=True, ge=1, le=20)] = None
+    regression_ema_alpha: Annotated[float | None, Field(gt=0.0, le=1.0)] = None
+    regression_z_multiplier: Annotated[float | None, Field(gt=0.0, le=5.0)] = None
+    regression_sigma_floor: Annotated[float | None, Field(ge=0.005, le=0.50)] = None
+    regression_sigma_ceil: Annotated[float | None, Field(ge=0.005, le=1.00)] = None
+    regression_sample_size_strategy: RegressionSampleSizeStrategyCode | None = None
+    regression_base_sample_size: Annotated[int | None, Field(strict=True, ge=1, le=100)] = None
+    regression_log_growth_factor: Annotated[float | None, Field(ge=0.0, le=50.0)] = None
+    regression_cochran_target_size: Annotated[int | None, Field(strict=True, ge=1, le=200)] = None
+
+    def to_override_dict(self) -> dict[str, Any]:
+        """仅导出调用方显式传入的非空覆盖字段。"""
+        return self.model_dump(mode="json", exclude_none=True)
+
+
+class V01StrategyPolicySpec(BaseModel, frozen=True):
+    """`0.1.x` 状态机专属的 7 族节点策略与全节点模型绑定全量生效模型（零代码默认值）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    regression_selector_strategy: RegressionSelectorStrategyCode
+    eval_execution_strategy: EvalExecutionStrategyCode
+    judge_execution_strategy: JudgeExecutionStrategyCode
+    repair_feedback_strategy: RepairFeedbackStrategyCode
+    candidate_evolution_strategy: CandidateEvolutionStrategyCode
+    consolidation_trigger_strategy: ConsolidationTriggerStrategyCode
+    consolidation_gate_strategy: ConsolidationGateStrategyCode
+    eval_repeat_k: Annotated[int, Field(strict=True, ge=1, le=5)]
+    eval_disagreement_threshold: UnitIntervalFloat
+    eval_model_profiles: Annotated[list[NonEmptyProfileCode], Field(min_length=1)]
+    judge_model_profiles: Annotated[list[NonEmptyProfileCode], Field(min_length=1)]
+    trainer_model_profile: NonEmptyProfileCode
+    repairer_model_profiles: Annotated[list[NonEmptyProfileCode], Field(min_length=1)]
+    consolidator_model_profile: NonEmptyProfileCode
+    orchestrator_model_name: Annotated[str, Field(min_length=1, max_length=256)]
+    repair_trigger_score: UnitIntervalFloat
+    repair_max_failed_questions: Annotated[int, Field(strict=True, ge=1, le=20)]
+    repair_anchor_count: Annotated[int, Field(strict=True, ge=0, le=10)]
+    candidate_parallel_k: Annotated[int, Field(strict=True, ge=1, le=4)]
+    sleep_interval_steps: Annotated[int, Field(strict=True, ge=1, le=50)]
+    consolidation_size_chars_threshold: Annotated[int, Field(strict=True, ge=1000, le=500000)]
+    consolidation_max_new_misses: Annotated[int, Field(strict=True, ge=0, le=10)]
 
     def to_entity(self) -> V01StrategyPolicyEntity:
         """转换为 `0.1.x` 专属策略值对象。"""
@@ -251,6 +231,10 @@ class V01StrategyPolicySpec(BaseModel, frozen=True):
             eval_disagreement_threshold=self.eval_disagreement_threshold,
             eval_model_profiles=tuple(self.eval_model_profiles),
             judge_model_profiles=tuple(self.judge_model_profiles),
+            trainer_model_profile=self.trainer_model_profile,
+            repairer_model_profiles=tuple(self.repairer_model_profiles),
+            consolidator_model_profile=self.consolidator_model_profile,
+            orchestrator_model_name=self.orchestrator_model_name,
             repair_trigger_score=self.repair_trigger_score,
             repair_max_failed_questions=self.repair_max_failed_questions,
             repair_anchor_count=self.repair_anchor_count,
@@ -275,6 +259,10 @@ class V01StrategyPolicySpec(BaseModel, frozen=True):
             eval_disagreement_threshold=entity.eval_disagreement_threshold,
             eval_model_profiles=list(entity.eval_model_profiles),
             judge_model_profiles=list(entity.judge_model_profiles),
+            trainer_model_profile=entity.trainer_model_profile,
+            repairer_model_profiles=list(entity.repairer_model_profiles),
+            consolidator_model_profile=entity.consolidator_model_profile,
+            orchestrator_model_name=entity.orchestrator_model_name,
             repair_trigger_score=entity.repair_trigger_score,
             repair_max_failed_questions=entity.repair_max_failed_questions,
             repair_anchor_count=entity.repair_anchor_count,
@@ -285,80 +273,124 @@ class V01StrategyPolicySpec(BaseModel, frozen=True):
         )
 
 
+class V01StrategyPolicyOverrideSpec(BaseModel, frozen=True):
+    """面向 `init_experiment` 的 `0.1.x` 专属策略增量覆盖入参（未传项严格从默认 JSONC 读取）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    regression_selector_strategy: RegressionSelectorStrategyCode | None = None
+    eval_execution_strategy: EvalExecutionStrategyCode | None = None
+    judge_execution_strategy: JudgeExecutionStrategyCode | None = None
+    repair_feedback_strategy: RepairFeedbackStrategyCode | None = None
+    candidate_evolution_strategy: CandidateEvolutionStrategyCode | None = None
+    consolidation_trigger_strategy: ConsolidationTriggerStrategyCode | None = None
+    consolidation_gate_strategy: ConsolidationGateStrategyCode | None = None
+    eval_repeat_k: Annotated[int | None, Field(strict=True, ge=1, le=5)] = None
+    eval_disagreement_threshold: UnitIntervalFloat | None = None
+    eval_model_profiles: Annotated[list[NonEmptyProfileCode], Field(min_length=1)] | None = None
+    judge_model_profiles: Annotated[list[NonEmptyProfileCode], Field(min_length=1)] | None = None
+    trainer_model_profile: NonEmptyProfileCode | None = None
+    repairer_model_profiles: Annotated[list[NonEmptyProfileCode], Field(min_length=1)] | None = None
+    consolidator_model_profile: NonEmptyProfileCode | None = None
+    orchestrator_model_name: Annotated[str | None, Field(min_length=1, max_length=256)] = None
+    repair_trigger_score: UnitIntervalFloat | None = None
+    repair_max_failed_questions: Annotated[int | None, Field(strict=True, ge=1, le=20)] = None
+    repair_anchor_count: Annotated[int | None, Field(strict=True, ge=0, le=10)] = None
+    candidate_parallel_k: Annotated[int | None, Field(strict=True, ge=1, le=4)] = None
+    sleep_interval_steps: Annotated[int | None, Field(strict=True, ge=1, le=50)] = None
+    consolidation_size_chars_threshold: (
+        Annotated[int | None, Field(strict=True, ge=1000, le=500000)]
+    ) = None
+    consolidation_max_new_misses: Annotated[int | None, Field(strict=True, ge=0, le=10)] = None
+
+    def to_override_dict(self) -> dict[str, Any]:
+        """仅导出调用方显式传入的非空覆盖字段。"""
+        return self.model_dump(mode="json", exclude_none=True)
+
+
 class InitExperimentParam(BaseModel, frozen=True):
-    """创建 `0.1.x` 滚动训练实验的分组结构化配置入参，实现 `ExperimentIndex`。"""
+    """创建 `0.1.x` 滚动训练实验的增量覆盖入参（所有省略项严格从 `default_experiment_config.jsonc` 解析）。"""
 
     #: 新实验唯一标识。
     experiment_id: SlugIdentifier
-    #: 显式绑定的实验驱动 Skill 三段式版本号（如 `v0.1.0`）。
-    skill_version: SkillVersionText
-    #: 冷启动热身截止步号（0 表示不设热身步）。
-    warmup_end_step: NonNegativeInt = 1
-    #: 本次实验规划推进的最大步号（为空时默认推进至冻结数据集总步数）。
+    #: 可选驱动 Skill 三段式版本号覆盖（省略时取默认 JSONC）。
+    skill_version: SkillVersionText | None = None
+    #: 可选冷启动热身截止步号覆盖（省略时取默认 JSONC）。
+    warmup_end_step: NonNegativeInt | None = None
+    #: 可选规划推进最大步号覆盖（省略时取默认 JSONC，仍为 null 则跑完数据集全步）。
     max_step: PositiveInt | None = None
-    #: 跨版本核心分片粒度、门禁与抽样规模超参。
-    core_policy: CoreGatePolicySpec = Field(default_factory=CoreGatePolicySpec)
-    #: `0.1.x` 状态机专属节点策略与调优超参。
-    v01_policy: V01StrategyPolicySpec = Field(default_factory=V01StrategyPolicySpec)
+    #: 可选跨版本核心门禁与抽样增量覆盖字段。
+    core_policy: CoreGatePolicyOverrideSpec | CoreGatePolicySpec | None = None
+    #: 可选 `0.1.x` 专属节点策略与全节点模型绑定增量覆盖字段。
+    v01_policy: V01StrategyPolicyOverrideSpec | V01StrategyPolicySpec | None = None
 
     def get_experiment_index(self) -> str:
         """读取新实验标识索引。"""
         return self.experiment_id
 
 
+class DefaultExperimentConfigDetail(BaseModel, frozen=True):
+    """只读返回 `v0.1.x` 外置默认业务配置文件实时内容、展开模型全称快照与全部策略枚举选项。"""
+
+    #: 默认业务配置文件路径。
+    default_config_path: str
+    #: 模型档案配置文件路径。
+    model_profiles_path: str
+    #: 绑定的状态机系列版本号。
+    state_machine_version: str
+    #: 默认驱动 Skill 三段式版本号。
+    skill_version: str
+    #: 默认冷启动热身截止步号。
+    warmup_end_step: int
+    #: 默认规划最大步号（null 表示全量）。
+    max_step: int | None
+    #: 默认核心分片、门禁与抽样策略全量配置。
+    core_policy: CoreGatePolicySpec
+    #: 默认 `0.1.x` 七族策略与全节点中等档模型绑定全量配置。
+    v01_policy: V01StrategyPolicySpec
+    #: 默认配置引用到的全部模型档案规范全称快照。
+    resolved_model_snapshots: dict[str, dict[str, Any]]
+    #: 外置 `model_profiles.jsonc` 中的子代理运行护栏默认配置。
+    subagent_runtime_defaults: dict[str, Any]
+    #: 全部 9 族策略的可选枚举编码清单（供阶段 0 审核全量展示）。
+    available_strategy_options: dict[str, list[str]]
+
+
 class PrepareStepParam(BaseModel, frozen=True):
     """初始化当前训练步工作区并签发双轨初始令牌的入参模型。"""
 
-    #: 乐观锁前置修订版本号。
     expected_revision: PositiveInt
 
 
 class ReportViolationParam(BaseModel, frozen=True):
     """上报越界子代理审计结论的业务入参。"""
 
-    #: 乐观锁前置修订版本号。
     expected_revision: PositiveInt
-    #: 审计脚本检测到的结构化越界违规原因。
     violation_reason: Annotated[str, Field(min_length=1, max_length=2000)]
 
 
 class EvaluateStepGateParam(BaseModel, frozen=True):
     """触发当前训练步独立持久化门禁裁决的入参模型。"""
 
-    #: 乐观锁前置修订版本号。
     expected_revision: PositiveInt
 
 
 class ActiveTokenInfo(BaseModel, frozen=True):
     """交付主代理用于派发 `0.1.x` 七角色子代理与越界审计的活跃令牌元数据，实现 `DispatchTokenIndex`。"""
 
-    #: 一次性派工令牌字符串。
     dispatch_token: str
-    #: 子代理隔离角色槽位。
     role: WorkerRole
-    #: 所属分片标识。
     shard_id: str
-    #: 当前分片尝试次数（1 或 2）。
     attempt: int
-    #: 关联的目标数字人版本号。
     target_generation_id: str
-    #: 实时解析出的唯一合法本地只读目录，裁判角色为空。
     allowed_read_dir: str | None
-    #: 实时解析出的唯一合法本地写入目录，非写角色为空。
     allowed_write_dir: str | None
-    #: 所属候选沙箱标识（单路为 `"main"`，多路为 `"repair_a"` / `"repair_b"` / `"consolidate"`）。
     candidate_id: str = "main"
-    #: 评测遍次（1 基；`2+1` 仲裁为 3）。
     pass_index: int = 1
-    #: 建议/绑定的模型档案编码。
     model_profile: str = ""
-    #: 多候选演化算子提示。
     repair_operator: str = ""
-    #: 生效的评测轨道枚举（用于区分 `REPAIR_VERIFY` / `CONSOLIDATION_VERIFY`）。
     eval_track: EvalTrack | None = None
-    #: 本令牌关联的授权资料序号列表（仅作题目坐标提示，物理防泄露以 `max_as_of` 为准）。
     allowed_seqs: list[int] = Field(default_factory=list)
-    #: 本令牌允许调用 `valkyrie-dataset` 客观背景/PDF 工具的精确物理时间锁天花板（东八区 ISO 8601）；无背景权限角色为 None。
     max_as_of: str | None = None
 
     def get_dispatch_token_index(self) -> str:
@@ -404,25 +436,15 @@ class ActiveTokenInfo(BaseModel, frozen=True):
 class CurrentStepProgressInfo(BaseModel, frozen=True):
     """`0.1.x` 当前训练步双轨/子阶段状态与待派发活跃令牌摘要。"""
 
-    #: 当前 1 基训练步号。
     step: int
-    #: 本步继承的父代正式数字人版本号，首步为空。
     parent_generation_id: str | None
-    #: 本步待产出的候选数字人版本号。
     candidate_generation_id: str
-    #: 实时计算的本步主草稿沙箱目录路径。
     workspace_dir: str
-    #: 轨道 A 当前子状态。
     track_a_status: TrackAStatus
-    #: 轨道 B 当前子状态。
     track_b_status: TrackBStatus
-    #: 当前处于 `ISSUED` 状态的活跃令牌列表。
     active_tokens: list[ActiveTokenInfo]
-    #: `0.1.x` 步内子阶段状态。
     sub_phase: StepSubPhase = StepSubPhase.NORMAL
-    #: 本步活跃候选标识列表。
     candidate_ids: list[str] = Field(default_factory=lambda: ["main"])
-    #: 最终选定晋升的候选标识。
     selected_candidate_id: str = "main"
 
     @classmethod
@@ -461,45 +483,27 @@ class CurrentStepProgressInfo(BaseModel, frozen=True):
 class ExperimentStatusDetail(BaseModel, frozen=True):
     """交付主代理的 `0.1.x` 实验全局状态、账本指标与分组策略配置详情。"""
 
-    #: 实验唯一标识。
     experiment_id: str
-    #: 所属数字人整数 ID。
     avatar_id: int
-    #: 绑定的冻结数据集标识。
     dataset_id: str
-    #: 绑定的实验状态机系列版本号（`0.1.x`）。
     state_machine_version: str
-    #: 绑定的实验驱动 Skill 三段式版本号。
     skill_version: str
-    #: 当前实验生命周期状态。
     status: ExperimentStatus
-    #: 冷启动热身截止步号。
     warmup_end_step: int
-    #: 实验规划的最大步号。
     max_step: int
-    #: 当前正在推进或停滞的 1 基步号。
     current_step: int
-    #: 当前正式生效的数字人版本号。
     active_generation_id: str | None
-    #: 连续前向盲测失利步数。
     consecutive_forward_failures: int
-    #: 历史最佳有效回归均分。
     best_regression_score: float | None
-    #: 当前连续跌破动态回归下界的步数。
     regression_breach_streak: int = 0
-    #: 当前动态回归下界阈值。
     regression_dynamic_threshold: float | None = None
-    #: 触发熔断停批时的原因说明。
     failure_reason: str | None
-    #: 冻结的跨版本核心门禁与抽样超参。
     core_policy: CoreGatePolicySpec
-    #: 冻结的 `0.1.x` 专属节点策略超参。
     v01_policy: V01StrategyPolicySpec
-    #: 当前步已初始化后的状态进度，未初始化时为空。
+    resolved_model_snapshots: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    experiment_config_path: str | None = None
     step_progress: CurrentStepProgressInfo | None
-    #: 乐观锁修订版本号。
     revision: int
-    #: 实验最近更新时间。
     updated_at: datetime
 
     @classmethod
@@ -509,12 +513,16 @@ class ExperimentStatusDetail(BaseModel, frozen=True):
         ledger: ExperimentLedgerEntity,
         step_state: StepStateEntity | None = None,
         *,
+        core_policy: CoreGatePolicySpec,
+        v01_policy: V01StrategyPolicySpec,
+        resolved_model_snapshots: dict[str, dict[str, Any]] | None = None,
+        experiment_config_path: str | None = None,
         workspace_dir: str | None = None,
         sandbox_resolver: Callable[[ShardTokenEntity], tuple[str | None, str | None]] | None = None,
         max_as_of_resolver: Callable[[ShardTokenEntity], str | None] | None = None,
         regression_verdict: RegressionGateVerdictResult | None = None,
     ) -> Self:
-        """从实验主实体、历史账本实体与可选当前步状态构造 `0.1.x` 状态详情 DTO。"""
+        """从实验主实体、历史账本实体与严格解析后的生效配置构造 `0.1.x` 状态详情 DTO。"""
         progress: CurrentStepProgressInfo | None = None
         if step_state is not None and workspace_dir is not None and sandbox_resolver is not None:
             progress = CurrentStepProgressInfo.from_entity(
@@ -523,7 +531,7 @@ class ExperimentStatusDetail(BaseModel, frozen=True):
                 sandbox_resolver=sandbox_resolver,
                 max_as_of_resolver=max_as_of_resolver,
             )
-        v01_entity = V01StrategyPolicyEntity.from_config_dict(entity.strategy_config)
+        gate_entity = core_policy.to_entity()
         return cls(
             experiment_id=entity.experiment_id,
             avatar_id=entity.avatar_id,
@@ -535,8 +543,8 @@ class ExperimentStatusDetail(BaseModel, frozen=True):
             max_step=entity.max_step,
             current_step=entity.current_step,
             active_generation_id=entity.active_generation_id,
-            consecutive_forward_failures=ledger.consecutive_forward_failures(entity.gate_policy),
-            best_regression_score=ledger.best_regression_score(entity.gate_policy),
+            consecutive_forward_failures=ledger.consecutive_forward_failures(gate_entity),
+            best_regression_score=ledger.best_regression_score(gate_entity),
             regression_breach_streak=(
                 regression_verdict.regression_breach_streak
                 if regression_verdict is not None
@@ -548,8 +556,10 @@ class ExperimentStatusDetail(BaseModel, frozen=True):
                 else None
             ),
             failure_reason=entity.failure_reason,
-            core_policy=CoreGatePolicySpec.from_entity(entity.gate_policy),
-            v01_policy=V01StrategyPolicySpec.from_entity(v01_entity),
+            core_policy=core_policy,
+            v01_policy=v01_policy,
+            resolved_model_snapshots=dict(resolved_model_snapshots or {}),
+            experiment_config_path=experiment_config_path,
             step_progress=progress,
             revision=entity.revision,
             updated_at=entity.updated_at,
@@ -559,50 +569,30 @@ class ExperimentStatusDetail(BaseModel, frozen=True):
 class ViolationResolutionDetail(BaseModel, frozen=True):
     """越界违规子代理核销与单分片重签或熔断处置结果 DTO。"""
 
-    #: 强类型处置动作枚举。
     action: ViolationAction
-    #: 处置后的实验生命周期状态。
     experiment_status: ExperimentStatus
-    #: 处置后的乐观锁版本号。
     revision: int
-    #: 单分片重跑时签发的替换令牌，熔断停批时为空。
     replacement_token: ActiveTokenInfo | None
-    #: 记录的违规或熔断原因说明。
     reason: str
 
 
 class StepGateDecisionDetail(BaseModel, frozen=True):
     """`0.1.x` 单步独立持久化门禁裁决结果 DTO。"""
 
-    #: 被裁决的训练步号。
     step: int
-    #: 门禁裁决结论枚举。
     decision: GateDecisionKind
-    #: 裁决后的实验生命周期状态。
     experiment_status: ExperimentStatus
-    #: 裁决后实验当前所处的步号。
     current_step: int
-    #: 当前最新生效的正式数字人版本号。
     active_generation_id: str | None
-    #: 正式晋升后的数字人只读 skill 目录路径，未晋升时为空。
     promoted_skill_dir: str | None
-    #: 轨道 A 前向有效均分。
     forward_score: float | None
-    #: 轨道 A 参与计分的有效题数。
     forward_effective_questions: int
-    #: 轨道 B 历史回归有效均分。
     regression_score: float | None
-    #: 轨道 B 参与计分的有效题数。
     regression_effective_questions: int
-    #: 连续前向失利步数。
     consecutive_forward_failures: int
-    #: 连续跌破动态回归下界步数。
     regression_breach_streak: int = 0
-    #: 当前动态回归下界阈值。
     regression_dynamic_threshold: float | None = None
-    #: 触发熔断、回补、整理或等待时的可读说明。
     reason: str | None
-    #: 裁决后的实验乐观锁版本号。
     revision: int
 
     @classmethod

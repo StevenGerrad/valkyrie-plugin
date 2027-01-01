@@ -17,13 +17,12 @@ from integration.llm import (
     list_chat_models,
 )
 
-from .codex_backend import CODEX_REGISTERED_MODELS, CodexCliSubagentBackend
+from .codex_backend import CodexCliSubagentBackend
 from .compactor import build_compacted_active_messages
 from .mcp_bridge import DownstreamMcpBridge, extract_local_file_paths
 from .models import (
     BatchStatus,
     BatchStatusDetail,
-    DEFAULT_MODEL_PROFILES,
     FsPolicySpec,
     ModelParamsSpec,
     RegisteredModelCatalogDetail,
@@ -33,7 +32,9 @@ from .models import (
     SubagentStatus,
     TokenUsageSummary,
     ToolCompactionSpec,
+    load_subagent_config,
     resolve_model_selection,
+    resolve_runtime_settings,
 )
 from .sandbox import SandboxPermissionError, WorkspaceSandbox
 from .session_store import SubagentSessionStore, generate_session_id, utc_now_iso
@@ -115,19 +116,21 @@ class SubagentRunner:
         )
 
     def list_models(self) -> RegisteredModelCatalogDetail:
-        """只读列出当前已接入的模型目录与内置预设档案（不暴露密钥）。
+        """只读列出当前已接入的模型目录、外置 `model_profiles.jsonc` 全称档案与默认运行护栏（不暴露密钥）。
 
-        :returns: 模型与档案目录详情。
+        :returns: 模型、档案与运行护栏目录详情。
         """
+        catalog = load_subagent_config()
         registered = [
             {"provider": item.provider, "model": item.model}
             for item in list_chat_models()
         ]
-        for codex_model in CODEX_REGISTERED_MODELS:
+        for codex_model in catalog.codex_registered_models:
             registered.append({"provider": "codex", "model": codex_model})
         return RegisteredModelCatalogDetail(
             models=registered,
-            profiles=list(DEFAULT_MODEL_PROFILES.values()),
+            profiles=list(catalog.profiles.values()),
+            runtime_defaults=catalog.runtime_defaults,
         )
 
     async def run_subagent(self, spec: SubagentRunSpec) -> SubagentRunResult:
@@ -137,28 +140,32 @@ class SubagentRunner:
         :returns: 结构化运行回执（含过程轨迹路径与越界拦截审计）。
         """
         session_id = spec.session_id or generate_session_id("sub")
-        provider, model, params, context_limit = resolve_model_selection(
+        provider, model, canonical_name, params, context_limit = resolve_model_selection(
             profile=spec.profile,
             provider=spec.provider,
             model=spec.model,
             model_params=spec.model_params,
             context_limit_tokens=spec.context_limit_tokens,
         )
-        store = SubagentSessionStore(self._workspace_root, spec.output_dir, session_id)
+        max_turns, timeout_seconds, output_dir, compaction = resolve_runtime_settings(spec)
+        store = SubagentSessionStore(self._workspace_root, output_dir, session_id)
         if (provider or "").strip().lower() == "codex":
+            if not model:
+                raise ValueError("Codex 子代理必须指定有效模型标识（禁止代码兜底）")
             return await self._codex_backend.execute(
                 store=store,
                 system_prompt=spec.system_prompt,
                 user_prompt=spec.task_prompt,
-                model=model or "gpt-6-sol",
+                model=model,
                 params=params,
                 context_limit=context_limit,
                 fs_policy=spec.fs_policy,
                 allowed_mcp_tools=spec.allowed_mcp_tools,
                 mcp_arg_guards=spec.mcp_arg_guards,
-                max_turns=spec.max_turns,
-                timeout_seconds=spec.timeout_seconds,
+                max_turns=max_turns,
+                timeout_seconds=timeout_seconds,
                 profile=spec.profile,
+                canonical_model_name=canonical_name,
             )
 
         sandbox = WorkspaceSandbox(self._workspace_root, spec.fs_policy)
@@ -173,13 +180,14 @@ class SubagentRunner:
                 "profile": spec.profile,
                 "provider": provider,
                 "model": model,
+                "canonical_model_name": canonical_name,
                 "model_params": params.model_dump(),
                 "fs_policy": spec.fs_policy.model_dump(),
                 "allowed_mcp_tools": spec.allowed_mcp_tools,
                 "mcp_arg_guards": spec.mcp_arg_guards,
-                "max_turns": spec.max_turns,
+                "max_turns": max_turns,
                 "context_limit_tokens": context_limit,
-                "compaction": spec.compaction.model_dump(),
+                "compaction": compaction.model_dump(),
                 "task_prompt": spec.task_prompt,
             },
         )
@@ -189,14 +197,15 @@ class SubagentRunner:
             messages=messages,
             provider=provider,
             model=model,
+            canonical_model_name=canonical_name,
             params=params,
             context_limit=context_limit,
             fs_policy=spec.fs_policy,
             allowed_mcp_tools=spec.allowed_mcp_tools,
             mcp_arg_guards=spec.mcp_arg_guards,
-            compaction=spec.compaction,
-            max_turns=spec.max_turns,
-            timeout_seconds=spec.timeout_seconds,
+            compaction=compaction,
+            max_turns=max_turns,
+            timeout_seconds=timeout_seconds,
             profile=spec.profile,
             prior_usage=TokenUsageSummary(),
             prior_tool_counts={},
@@ -223,16 +232,32 @@ class SubagentRunner:
         :param timeout_seconds: 可选本轮续聊超时秒数。
         :returns: 续聊完成后更新的结构化回执。
         """
-        store = SubagentSessionStore(self._workspace_root, output_dir, session_id)
+        runtime_defaults = load_subagent_config().runtime_defaults
+        effective_output_dir = output_dir or runtime_defaults.output_dir
+        store = SubagentSessionStore(self._workspace_root, effective_output_dir, session_id)
         meta, messages, dynamic_files = store.load_checkpoint()
         fs_policy = FsPolicySpec.model_validate(meta.get("fs_policy") or {})
         params = ModelParamsSpec.model_validate(meta.get("model_params") or {})
-        compaction = ToolCompactionSpec.model_validate(meta.get("compaction") or {})
+        raw_compaction = meta.get("compaction")
+        compaction = (
+            ToolCompactionSpec.model_validate(raw_compaction)
+            if isinstance(raw_compaction, dict) and raw_compaction
+            else runtime_defaults.compaction
+        )
         allowed_mcp = dict(meta.get("allowed_mcp_tools") or {})
         arg_guards = dict(meta.get("mcp_arg_guards") or {})
-        context_limit = int(meta.get("context_limit_tokens", 128_000))
-        effective_max_turns = max_turns if max_turns is not None else int(meta.get("max_turns", 15))
-        effective_timeout = timeout_seconds if timeout_seconds is not None else float(meta.get("timeout_seconds", 300.0))
+        context_limit = int(meta["context_limit_tokens"])
+        effective_max_turns = (
+            max_turns
+            if max_turns is not None
+            else int(meta.get("max_turns") or runtime_defaults.max_turns)
+        )
+        effective_timeout = (
+            timeout_seconds
+            if timeout_seconds is not None
+            else float(meta.get("timeout_seconds") or runtime_defaults.timeout_seconds)
+        )
+        canonical_name = str(meta.get("canonical_model_name") or "")
 
         sandbox = WorkspaceSandbox(
             self._workspace_root,
@@ -252,11 +277,14 @@ class SubagentRunner:
         prior_turns = int(meta.get("turns_used", 0))
 
         if str(meta.get("provider", "")).strip().lower() == "codex":
+            codex_model = str(meta.get("model") or "").strip()
+            if not codex_model:
+                raise ValueError(f"会话 '{session_id}' 元数据缺少 model 字段，无法续聊")
             return await self._codex_backend.execute(
                 store=store,
                 system_prompt="",
                 user_prompt=user_message,
-                model=str(meta.get("model") or "gpt-6-sol"),
+                model=codex_model,
                 params=params,
                 context_limit=context_limit,
                 fs_policy=fs_policy,
@@ -265,6 +293,7 @@ class SubagentRunner:
                 max_turns=effective_max_turns,
                 timeout_seconds=effective_timeout,
                 profile=meta.get("profile"),
+                canonical_model_name=canonical_name,
                 resume_thread_id=meta.get("codex_thread_id"),
                 prior_usage=prior_usage,
                 prior_tool_counts=prior_tool_counts,
@@ -278,6 +307,7 @@ class SubagentRunner:
             messages=messages,
             provider=meta.get("provider"),
             model=meta.get("model"),
+            canonical_model_name=canonical_name,
             params=params,
             context_limit=context_limit,
             fs_policy=fs_policy,
@@ -381,6 +411,7 @@ class SubagentRunner:
         messages: list[dict[str, Any]],
         provider: str | None,
         model: str | None,
+        canonical_model_name: str,
         params: ModelParamsSpec,
         context_limit: int,
         fs_policy: FsPolicySpec,
@@ -556,6 +587,7 @@ class SubagentRunner:
         )
         total_turns_used = prior_turns + turns_in_run
 
+        effective_canonical = canonical_model_name or f"{resolved_provider}/{resolved_model}"
         meta_payload = {
             "session_id": store.session_id,
             "updated_at": utc_now_iso(),
@@ -563,6 +595,7 @@ class SubagentRunner:
             "profile": profile,
             "provider": resolved_provider,
             "model": resolved_model,
+            "canonical_model_name": effective_canonical,
             "model_params": params.model_dump(),
             "fs_policy": fs_policy.model_dump(),
             "allowed_mcp_tools": allowed_mcp_tools,
@@ -606,6 +639,7 @@ class SubagentRunner:
             status=status,
             provider=resolved_provider,
             model=resolved_model,
+            canonical_model_name=effective_canonical,
             final_output=final_output,
             turns_used=total_turns_used,
             usage=usage_summary,

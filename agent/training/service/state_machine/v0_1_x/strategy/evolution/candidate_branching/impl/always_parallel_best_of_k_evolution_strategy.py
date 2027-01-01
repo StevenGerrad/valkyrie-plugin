@@ -23,13 +23,22 @@ class AlwaysParallelBestOfKEvolutionStrategy:
         if param.stage == "S1":
             return [
                 CandidateBranchPlan(
-                    candidate_id="consolidate", operator="consolidate", model_profile="",
+                    candidate_id="consolidate",
+                    operator="consolidate",
+                    model_profile=param.consolidator_model_profile,
                 ),
             ]
         k = max(2, min(4, param.candidate_parallel_k))
         ops = ("refine_exception", "generalize_merge", "restructure_flow", "conservative_patch")
         prefix = "cand" if param.stage == "B1" else "repair"
-        profiles = param.eval_model_profiles
+        if param.stage == "B1":
+            profiles = (
+                (param.trainer_model_profile,)
+                if param.trainer_model_profile
+                else param.eval_model_profiles
+            )
+        else:
+            profiles = param.repairer_model_profiles or param.eval_model_profiles
         out: list[CandidateBranchPlan] = []
         for idx in range(k):
             suffix = chr(ord("a") + idx)

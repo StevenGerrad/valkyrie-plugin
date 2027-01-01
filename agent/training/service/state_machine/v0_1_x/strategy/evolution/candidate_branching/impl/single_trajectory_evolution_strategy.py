@@ -21,4 +21,14 @@ class SingleTrajectoryEvolutionStrategy:
     ) -> list[CandidateBranchPlan]:
         """为当前阶段返回单条默认演化分支。"""
         cid = "main" if param.stage == "B1" else f"{param.stage.lower()}_main"
-        return [CandidateBranchPlan(candidate_id=cid, operator="default", model_profile="")]
+        if param.stage == "B1":
+            prof = param.trainer_model_profile
+        elif param.stage == "S1":
+            prof = param.consolidator_model_profile
+        else:
+            prof = (
+                param.repairer_model_profiles[0]
+                if param.repairer_model_profiles
+                else (param.eval_model_profiles[0] if param.eval_model_profiles else "")
+            )
+        return [CandidateBranchPlan(candidate_id=cid, operator="default", model_profile=prof)]
