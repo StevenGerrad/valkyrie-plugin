@@ -265,6 +265,19 @@ class LocalGenerationSnapshotRepository:
                     self._generation_path(avatar, experiment, parent_generation),
                     "skill",
                 )
+            elif self._skeleton_dir_override is None and avatar_blueprint_version:
+                # v0.2.x+ 零空模板冷启动：不拷贝任何预置业务 .md，仅初始化空工作区与空溯源元文件
+                refs_dir = workspace_dir / "references"
+                refs_dir.mkdir(parents=True, exist_ok=True)
+                save(
+                    refs_dir / "provenance.json",
+                    {"schema_version": 1, "generation_id": "v0000", "nodes": {}},
+                )
+                save(
+                    refs_dir / "provenance_archive.json",
+                    {"schema_version": 1, "archived_nodes": {}},
+                )
+                return workspace_dir.as_posix()
             else:
                 source_dir = self._resolve_skeleton_path(
                     skill_version,

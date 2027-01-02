@@ -306,16 +306,14 @@ class TrainingControlServiceImpl:
             model_profiles_path=self._model_profiles_path,
         )
 
-        # 校验博主专属教授蓝图骨架与参考目录存在
-        skel_dir = Path(
-            self._snapshot_repo.skeleton_skill_dir(
-                resolved_cfg.skill_version,
-                avatar=avatar,
-                avatar_blueprint_version=resolved_cfg.avatar_blueprint_version,
+        # 校验博主专属单一总架构与教授参考目录文档存在（v0.2.x 零空模板冷启动，不再依赖 avatar-skeleton 目录）
+        prof_path = Path(
+            self._snapshot_repo.professor_catalog_path(
+                avatar, resolved_cfg.avatar_blueprint_version,
             ),
         )
-        if not skel_dir.exists():
-            raise LookupError(f"博主专属冷启动骨架目录不存在：{skel_dir}")
+        if not prof_path.is_file():
+            raise LookupError(f"博主专属教授参考目录文档不存在：{prof_path}")
 
         total_steps = len(catalog.steps)
         target_max = resolved_cfg.max_step if resolved_cfg.max_step is not None else total_steps

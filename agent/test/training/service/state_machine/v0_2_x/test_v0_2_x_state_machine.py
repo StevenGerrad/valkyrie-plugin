@@ -96,30 +96,14 @@ class _TokenId:
 
 
 def _setup_v02_blueprint_and_skills(workspace: Path) -> None:
-    """在合成工作区中补齐 `v0.2.0` 通用技能与博主专属教授蓝图骨架。"""
+    """在合成工作区中补齐 `v0.2.0` 通用技能与单一教授总架构目录文档（零空模板目录）。"""
     bp_dir = (
         workspace / "agent" / "training" / "avatars" / "test_blogger"
         / "v0" / "v0_2" / "v0_2_0"
     )
-    sk_dir = bp_dir / "avatar-skeleton"
-    (sk_dir / "references").mkdir(parents=True, exist_ok=True)
+    bp_dir.mkdir(parents=True, exist_ok=True)
     (bp_dir / "professor-catalog.md").write_text(
-        "# 教授参考目录\n1. 核心估值与商业壁垒\n2. 交易纪律与风控\n",
-        encoding="utf-8",
-    )
-    (sk_dir / "SKILL.md").write_text(
-        "---\nname: test-avatar-v02\ndescription: v0.2.0 蓝图骨架\n---\n\n# 核心框架\n\n"
-        "```mermaid\nflowchart TD\n    A[接收问题] --> B[核心估值与商业壁垒]\n```\n",
-        encoding="utf-8",
-    )
-    (sk_dir / "regime_state.md").write_text("# 市场状态卡\n", encoding="utf-8")
-    (sk_dir / "references" / "核心估值与商业壁垒.md").write_text("# 核心估值与商业壁垒\n", encoding="utf-8")
-    (sk_dir / "references" / "provenance.json").write_text(
-        json.dumps({"schema_version": 2, "nodes": {}}, ensure_ascii=False),
-        encoding="utf-8",
-    )
-    (sk_dir / "references" / "provenance_archive.json").write_text(
-        json.dumps({"schema_version": 2, "archived_nodes": {}}, ensure_ascii=False),
+        "# 教授总架构与参考目录\n1. 核心估值与商业壁垒\n2. 交易纪律与风控\n",
         encoding="utf-8",
     )
 
@@ -242,7 +226,16 @@ class V02xStateMachineTest(unittest.IsolatedAsyncioTestCase):
             assert st is not None
             b1_tok = next(t for t in st.active_tokens if t.role == WorkerRole.B1_TRAINER)
             ws_dir = Path(b1_tok.allowed_write_dir or "")
-            self.assertTrue((ws_dir / "SKILL.md").exists())
+            # 零空模板冷启动：初始仅含空 references/provenance*.json，零预置业务 .md
+            self.assertEqual(list(ws_dir.rglob("*.md")), [])
+            self.assertTrue((ws_dir / "references" / "provenance.json").exists())
+            # 模拟 B1_TRAINER 对照教授总架构从零生成 SKILL.md 与 regime_state.md
+            (ws_dir / "SKILL.md").write_text(
+                "---\nname: test-avatar-v02\ndescription: v0.2.0 零空模板生成\n---\n\n# 核心框架\n\n"
+                "```mermaid\nflowchart TD\n    A[\"接收问题\"] --> B[\"核心估值与商业壁垒\"]\n```\n",
+                encoding="utf-8",
+            )
+            (ws_dir / "regime_state.md").write_text("# 市场状态指针\n- 仓位基调：中性\n", encoding="utf-8")
 
             # 3. 测试 AntiLeakLinter 静默拦截（写入真实年份与标的名称应被阻断）
             rule_file = ws_dir / "references" / "核心估值与商业壁垒.md"

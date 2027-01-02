@@ -35,13 +35,8 @@ class V02xTrainingMcpStdioTest(unittest.IsolatedAsyncioTestCase):
                 workspace / "agent" / "training" / "avatars" / "test_blogger"
                 / "v0" / "v0_2" / "v0_2_0"
             )
-            sk_dir = bp_dir / "avatar-skeleton"
-            (sk_dir / "references").mkdir(parents=True, exist_ok=True)
-            (bp_dir / "professor-catalog.md").write_text("# 教授参考目录\n", encoding="utf-8")
-            (sk_dir / "SKILL.md").write_text("# v0.2.0 Skeleton\n", encoding="utf-8")
-            (sk_dir / "references" / "provenance.json").write_text(
-                json.dumps({"schema_version": 2, "nodes": {}}), encoding="utf-8",
-            )
+            bp_dir.mkdir(parents=True, exist_ok=True)
+            (bp_dir / "professor-catalog.md").write_text("# 教授总架构与参考目录\n", encoding="utf-8")
             skill_dir = (
                 workspace / "agent" / "training" / "skill" / "v0" / "v0_2" / "v0_2_0" / "distill-avatar"
             )

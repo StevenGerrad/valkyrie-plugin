@@ -228,6 +228,8 @@ def resolve_v02_sandbox_dirs(
         ), None
     if token.role == WorkerRole.A1_FORWARD_ACTOR:
         if token.target_generation_id == "v0000":
+            if experiment.avatar_blueprint_version:
+                return None, None
             return snapshot_repo.skeleton_skill_dir(
                 experiment.skill_version,
                 avatar=avatar,

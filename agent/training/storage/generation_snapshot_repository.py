@@ -20,10 +20,11 @@ class GenerationSnapshotRepository(Protocol):
         avatar: ResolvedAvatarIndex | None = None,
         avatar_blueprint_version: str | None = None,
     ) -> str:
-        """返回指定实验版本对应的冷启动空白数字人骨架目录路径。
+        """返回指定实验版本对应的冷启动空白数字人骨架目录路径（仅旧版 `v0.0.x` / `v0.1.x` 使用）。
 
-        当传入 `avatar` 与 `avatar_blueprint_version`（`v0.2.x+`）时，从博主专属版本化蓝图目录解析；
-        否则向后兼容旧版 `skill/<vX>/<vX_Y>/<vX_Y_Z>/distill-avatar/assets/avatar-skeleton`。
+        `v0.2.x+` 已废除预置 `avatar-skeleton/` 空模板目录，首步冷启动由 `prepare_workspace`
+        直接初始化零偏置空容器（仅含空 `references/provenance*.json`），由 `B1_TRAINER` 对照单一
+        `professor-catalog.md` 按需生成 `SKILL.md`、`regime_state.md` 与命中模块文件。
 
         :param skill_version: 三段式驱动 Skill 版本号。
         :param avatar: 可选已核验携带 `slug` 的数字人身份索引。
