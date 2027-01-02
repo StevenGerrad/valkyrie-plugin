@@ -3,7 +3,22 @@
 from datetime import date
 from typing import Protocol
 
-from scenario.common.index import CompanyIndex, SecurityIndex
+from scenario.common.index import CompanyIndex, MarketIndexIndex, SecurityIndex
+from scenario.knowledge.service.scenario_read.dto.market_macro_dto import (
+    GetIndexPricesParam,
+    GetIndexValuationParam,
+    GetMacroFxParam,
+    GetMacroRatesParam,
+    GetMarketFlowsParam,
+    GetSecurityCapitalMetricsParam,
+    IndexValuationDetail,
+    MacroFxDetail,
+    MacroRatesDetail,
+    MarketFlowsDetail,
+    MarketIndexInfo,
+    MarketIndexSeriesDetail,
+    SecurityCapitalMetricsDetail,
+)
 from scenario.knowledge.service.scenario_read.dto.scenario_read_service_dto import (
     AnnouncementListDetail,
     CompanyDetail,
@@ -130,5 +145,94 @@ class ScenarioReadService(Protocol):
         :returns: 法定公告列表详情；目录尚未落盘或无匹配公告时 `announcements` 为空列表。
         :raises SecurityNotFoundError: 目标证券未在场景公司总表中登记。
         :raises ScenarioDataIntegrityError: 索引损坏、锚点错位、ID 重复或非空 `local_pdf` 缺失/损坏。
+        """
+        ...
+
+    async def get_security_capital_and_metrics(
+        self,
+        security: SecurityIndex,
+        param: GetSecurityCapitalMetricsParam,
+    ) -> SecurityCapitalMetricsDetail:
+        """在 `as_of` 时间锁下查询单只证券股本变动表及按日实时计算的换手率、均价 VWAP 与总/流通市值。
+
+        :param security: 目标上市证券身份索引。
+        :param param: 含必填 `as_of` 时间锁的股本与交易指标查询入参。
+        :returns: 股本变动明细与实时日度交易估值指标详情。
+        :raises SecurityNotFoundError: 目标证券未在场景公司总表中登记。
+        :raises ScenarioDataIntegrityError: 日线或股本变动表损坏或锚点错位。
+        """
+        ...
+
+    async def list_market_indices(self) -> list[MarketIndexInfo]:
+        """列出本地场景知识库中登记的全部核心宽基大盘指数元数据。
+
+        :returns: 宽基指数元数据信息列表；注册表不存在时返回空列表。
+        :raises ScenarioDataIntegrityError: 指数注册表文件损坏。
+        """
+        ...
+
+    async def get_index_prices(
+        self,
+        index: MarketIndexIndex,
+        param: GetIndexPricesParam,
+    ) -> MarketIndexSeriesDetail:
+        """在 `as_of` 时间锁下查询单条宽基指数的日线、自然周线或自然月线点位与成交额序列。
+
+        :param index: 目标宽基指数身份索引。
+        :param param: 含必填 `as_of` 时间锁与周期/限数设置的查询入参。
+        :returns: 指数行情序列详情。
+        :raises MarketIndexNotFoundError: 目标宽基指数未在 `indices.json` 中登记。
+        :raises ScenarioDataIntegrityError: 指数日线文件损坏或日期乱序。
+        """
+        ...
+
+    async def get_index_valuation(
+        self,
+        index: MarketIndexIndex,
+        param: GetIndexValuationParam,
+    ) -> IndexValuationDetail:
+        """在 `as_of` 时间锁下查询宽基指数官方原始 PE 序列及实时计算的 3/5/10 年/全历史分位与股债性价比。
+
+        :param index: 目标宽基指数身份索引。
+        :param param: 含必填 `as_of` 时间锁与明细范围设置的查询入参。
+        :returns: 指数估值摘要与原始估值序列详情。
+        :raises MarketIndexNotFoundError: 目标宽基指数未在 `indices.json` 中登记。
+        :raises ScenarioDataIntegrityError: 估值或中债收益率文件损坏。
+        """
+        ...
+
+    async def get_market_flows(
+        self,
+        param: GetMarketFlowsParam,
+    ) -> MarketFlowsDetail:
+        """在 `as_of` 时间锁下查询全市场官方资金面（A 股两融余额与杠杆率、沪深港通流水与沪深两市总成交额）。
+
+        :param param: 含必填 `as_of` 时间锁与子序列开关的查询入参。
+        :returns: 全市场官方资金面详情。
+        :raises ScenarioDataIntegrityError: 底层两融、沪深港通或指数日线文件损坏。
+        """
+        ...
+
+    async def get_macro_rates(
+        self,
+        param: GetMacroRatesParam,
+    ) -> MacroRatesDetail:
+        """在 `as_of` 时间锁下查询中国 LPR、中债收益率曲线、美联储 EFFR 与美债收益率曲线。
+
+        :param param: 含必填 `as_of` 时间锁、序列白名单与 `latest_only` 标志的查询入参。
+        :returns: 核心基准利率详情。
+        :raises ScenarioDataIntegrityError: 底层利率文件损坏或日期乱序。
+        """
+        ...
+
+    async def get_macro_fx(
+        self,
+        param: GetMacroFxParam,
+    ) -> MacroFxDetail:
+        """在 `as_of` 时间锁下查询 ECB 官方参考汇率（含实时 `hkd_cny`）与美元指数 DXY 日线。
+
+        :param param: 含必填 `as_of` 时间锁与 `latest_only` 标志的查询入参。
+        :returns: 官方汇率与美元指数详情。
+        :raises ScenarioDataIntegrityError: 底层汇率或 DXY 文件损坏。
         """
         ...

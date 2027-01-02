@@ -8,16 +8,19 @@ import re
 from typing import Protocol
 
 from scenario.common.enums import Exchange
-from scenario.common.errors import SecurityNotFoundError
+from scenario.common.errors import MarketIndexNotFoundError, SecurityNotFoundError
 
 __all__ = [
     "CompanyIndex",
+    "MarketIndexId",
+    "MarketIndexIndex",
     "ResolvedCompanyIndex",
     "SecurityCoord",
     "SecurityIndex",
 ]
 
 _SECURITY_CODE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+_MARKET_INDEX_ID_PATTERN = re.compile(r"^[A-Z][A-Z0-9]{1,7}\.[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 
 
 class CompanyIndex(Protocol):
@@ -109,5 +112,61 @@ class SecurityIndex(Protocol):
         """读取上市证券全局唯一坐标。
 
         :returns: `(exchange, code)` 坐标值对象。
+        """
+        ...
+
+
+@dataclass(frozen=True, order=True)
+class MarketIndexId:
+    """唯一定位一条宽基大盘指数的受控值对象（格式 `<PREFIX>.<CODE>`，如 `CSI.000300`、`HKEX.HSI`）。"""
+
+    #: 规范宽基指数唯一标识字符串。
+    value: str
+
+    def __post_init__(self) -> None:
+        """校验指数标识符合受控命名规范，防止空值或路径穿越字符。
+
+        :raises MarketIndexNotFoundError: 指数标识格式非法时抛出。
+        """
+        if not isinstance(self.value, str) or not _MARKET_INDEX_ID_PATTERN.fullmatch(self.value):
+            raise MarketIndexNotFoundError(
+                f"宽基指数标识格式非法（须为 '<PREFIX>.<CODE>'）：{self.value!r}",
+            )
+
+    def get_index_id(self) -> str:
+        """返回自身宽基指数唯一标识字符串以直接满足 `MarketIndexIndex` 协议。
+
+        :returns: 规范宽基指数唯一标识字符串。
+        """
+        return self.value
+
+    @classmethod
+    def parse(cls, index_id: str) -> MarketIndexId:
+        """将原始宽基指数标识字符串规范化并解析为值对象。
+
+        :param index_id: 原始指数标识（如 `CSI.000300`、`US.SPX`）。
+        :returns: 解析校验后的 `MarketIndexId` 值对象。
+        :raises MarketIndexNotFoundError: 标识为空或格式非法时抛出。
+        """
+        if not isinstance(index_id, str):
+            raise MarketIndexNotFoundError(f"宽基指数标识必须为字符串：{index_id!r}")
+        cleaned = index_id.strip()
+        parts = cleaned.split(".")
+        if len(parts) != 2:
+            raise MarketIndexNotFoundError(
+                f"宽基指数标识必须为 '<PREFIX>.<CODE>' 格式：{index_id!r}",
+            )
+        normalized = f"{parts[0].upper()}.{parts[1]}"
+        return cls(value=normalized)
+
+
+class MarketIndexIndex(Protocol):
+    """提供单条宽基大盘指数全局唯一标识的身份协议。"""
+
+    @abstractmethod
+    def get_index_id(self) -> str:
+        """读取宽基大盘指数全局唯一标识（如 `CSI.000300`）。
+
+        :returns: 规范宽基指数唯一标识字符串。
         """
         ...

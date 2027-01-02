@@ -6,6 +6,7 @@ from typing import Protocol
 from scenario.common.index import ResolvedCompanyIndex, SecurityIndex
 from scenario.schema.entity.corporate_action_entity import CorporateActionScheduleEntity
 from scenario.schema.entity.market_price_entity import MarketPriceBarEntity
+from scenario.schema.entity.share_capital_entity import ShareCapitalScheduleEntity
 
 
 class MarketDataRepository(Protocol):
@@ -41,5 +42,19 @@ class MarketDataRepository(Protocol):
         :param security: 目标上市证券身份索引。
         :returns: 除权事件集合实体；`corporate_actions.json` 文件不存在时返回 None。
         :raises ScenarioDataIntegrityError: JSON 损坏、`security_id` 与目录不匹配、排序乱序或事件字段非法。
+        """
+        ...
+
+    def get_share_capital(
+        self,
+        company: ResolvedCompanyIndex,
+        security: SecurityIndex,
+    ) -> ShareCapitalScheduleEntity | None:
+        """读取指定上市证券的全历史股本结构变动表聚合根，并交叉核验 `security_id` 锚点。
+
+        :param company: 经总表核验携带冻结目录名的公司身份索引。
+        :param security: 目标上市证券身份索引。
+        :returns: 股本变动表聚合根实体；`share_capital.json` 不存在时返回 None。
+        :raises ScenarioDataIntegrityError: JSON 损坏、`security_id` 与目录不匹配、日期乱序或数值非法。
         """
         ...

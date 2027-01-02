@@ -146,3 +146,53 @@ class AnnouncementCategory(StrEnum):
     DEBT_FINANCING = "debt_financing"
     #: 子公司例行担保、股东大会常规通知/资料及其他临时公告（默认仅存 JSON 元数据）。
     OTHER = "other"
+
+
+class MarketRegion(StrEnum):
+    """宽基大盘指数所属市场区域枚举。"""
+
+    #: 中国内地市场（沪深/中证/北证）。
+    CN = "CN"
+    #: 中国香港市场。
+    HK = "HK"
+    #: 美国市场。
+    US = "US"
+
+
+class HsgtChannel(StrEnum):
+    """沪深港通 4 条交易所官方跨境资金通道枚举。"""
+
+    #: 沪股通（北向，人民币结算）。
+    NORTHBOUND_SH = "northbound_sh"
+    #: 深股通（北向，人民币结算）。
+    NORTHBOUND_SZ = "northbound_sz"
+    #: 港股通沪（南向，港元结算）。
+    SOUTHBOUND_SH = "southbound_sh"
+    #: 港股通深（南向，港元结算）。
+    SOUTHBOUND_SZ = "southbound_sz"
+
+
+class RateSeriesType(StrEnum):
+    """Phase 1C-1 核心基准利率序列类型枚举。"""
+
+    #: 中国贷款市场报价利率（LPR 1Y / 5Y）。
+    CN_LPR = "cn_lpr"
+    #: 中债国债收益率曲线（2Y / 5Y / 10Y / 30Y）。
+    CN_GOV_BOND = "cn_gov_bond"
+    #: 美联储有效联邦基金利率与目标区间（EFFR）。
+    US_FED_EFFR = "us_fed_effr"
+    #: 美国财政部国债收益率曲线（3M / 2Y / 5Y / 10Y / 30Y）。
+    US_TREASURY = "us_treasury"
+
+
+class ValuationWindow(StrEnum):
+    """宽基指数估值历史百分位内存回溯窗口枚举。"""
+
+    #: 近 3 年历史窗口（截至 `as_of` 回溯 3 年）。
+    YEARS_3 = "3y"
+    #: 近 5 年历史窗口（截至 `as_of` 回溯 5 年）。
+    YEARS_5 = "5y"
+    #: 近 10 年历史窗口（截至 `as_of` 回溯 10 年）。
+    YEARS_10 = "10y"
+    #: 截至 `as_of` 的全部可用历史窗口。
+    ALL = "all"

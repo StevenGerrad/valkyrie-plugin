@@ -13,6 +13,10 @@ class SecurityNotFoundError(ScenarioError, LookupError):
     """目标证券坐标未在场景公司总表中登记或证券标识格式非法时抛出。"""
 
 
+class MarketIndexNotFoundError(ScenarioError, LookupError):
+    """目标宽基指数标识未在指数注册总表中登记或格式非法时抛出。"""
+
+
 class InvalidTimeWindowError(ScenarioError, ValueError):
     """查询时间区间非法（如 `start_date > as_of`）或复权基准价格异常时抛出。"""
 

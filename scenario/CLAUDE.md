@@ -1,6 +1,6 @@
 # 场景客观知识模块 (`scenario/`)
 
-`scenario/` 负责承接独立于博主主观观点的**客观金融与宏观背景知识**（当前一期覆盖公司身份、不复权日线行情、除权除息事件、一手定期财报原件与法定公告），为下游数据集背景生成、训练受控 MCP 及直接查询提供统一的本地只读服务。
+`scenario/` 负责承接独立于博主主观观点的**客观金融与宏观背景知识**（当前已覆盖公司身份、不复权日线行情与成交额、股本结构变动表、除权除息事件、一手定期财报原件、法定公告，以及 Phase 1C-1 的 15 条核心宽基指数/中证官方估值、全市场两融与沪深港通官方资金面、中美核心利率与 ECB 汇率/美元指数），为下游数据集背景生成、训练受控 MCP 及直接查询提供统一的本地只读服务。
 
 ## 读写与依赖边界
 
@@ -14,12 +14,12 @@
 
 ```text
 scenario/
-├── common/                           # 跨层共享枚举（Exchange/MarketSegment/ListingChangeReason 等）、值对象（SecurityCoord）、身份协议（CompanyIndex/ResolvedCompanyIndex/SecurityIndex）与异常
-├── schema/                           # 不可变领域实体（entity/）与无 I/O 纯内存计算域（adjustment.py：Decimal 等比复权、周/月线聚合）
+├── common/                           # 跨层共享枚举（Exchange/MarketSegment/ListingChangeReason/MarketRegion/HsgtChannel/RateSeriesType/ValuationWindow 等）、值对象（SecurityCoord/MarketIndexId）、身份协议（CompanyIndex/ResolvedCompanyIndex/SecurityIndex/MarketIndexIndex）与异常
+├── schema/                           # 不可变领域实体（entity/）与无 I/O 纯内存计算域（adjustment.py：Decimal 等比复权与周/月线聚合；metrics.py：股本 As-Of Join 换手率/市值、指数估值分位、股债性价比、两市总成交额）
 ├── knowledge/
-│   ├── storage/                      # 4 个只读仓储 Protocol 及 impl/local_file/ 本地文件实现（直读 data/scenario/）
-│   ├── service/scenario_read/        # 核心只读服务 Protocol、dto/（Pydantic 冻结无冗余出参）与 impl/（历史代码透明路由 + CRSP as_of 投影）
-│   └── interaction/mcp/server.py     # 薄适配层（CLI 入口 valkyrie-scenario-mcp）：仅做参数校验、调 Service 与序列化，严禁写业务逻辑或复权计算
+│   ├── storage/                      # 6 个只读仓储 Protocol（公司/行情股本/财报/公告/市场基准/宏观金融）及 impl/local_file/ 本地文件实现（直读 data/scenario/）
+│   ├── service/scenario_read/        # 核心只读服务 Protocol、dto/（Pydantic 冻结无冗余出参）与 impl/（历史代码透明路由 + CRSP as_of 投影 + 实时指标计算）
+│   └── interaction/mcp/server.py     # 薄适配层（CLI 入口 valkyrie-scenario-mcp，13 个只读工具）：仅做参数校验、调 Service 与序列化，严禁写业务逻辑或指标计算
 ├── docs/                             # 顶层分期规划与数据源调研档案（不打包）
 ├── skill/                            # 场景采集与 API 规范 Skill 族（不打包）
 │   ├── scenario-api-standards/       # 外部 API 公开性分级、官方文档、按厂商分时并发与反爬/解封日志

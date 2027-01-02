@@ -19,11 +19,28 @@ from scenario.common.enums import (
     AnnouncementCategory,
     BarPeriod,
     CorporateActionType,
+    HsgtChannel,
     PriceAdjustmentMode,
+    RateSeriesType,
     ReportType,
 )
 from scenario.common.errors import ScenarioError
-from scenario.common.index import SecurityCoord
+from scenario.common.index import MarketIndexId, SecurityCoord
+from scenario.knowledge.service.scenario_read.dto.market_macro_dto import (
+    GetIndexPricesParam,
+    GetIndexValuationParam,
+    GetMacroFxParam,
+    GetMacroRatesParam,
+    GetMarketFlowsParam,
+    GetSecurityCapitalMetricsParam,
+    IndexValuationDetail,
+    MacroFxDetail,
+    MacroRatesDetail,
+    MarketFlowsDetail,
+    MarketIndexInfo,
+    MarketIndexSeriesDetail,
+    SecurityCapitalMetricsDetail,
+)
 from scenario.knowledge.service.scenario_read.dto.scenario_read_service_dto import (
     AnnouncementListDetail,
     CompanyInfo,
@@ -44,8 +61,10 @@ logger = logging.getLogger("scenario.knowledge.interaction.mcp")
 
 type QueryText = Annotated[str, Field(min_length=1, max_length=128)]
 type SecurityIdText = Annotated[str, Field(min_length=3, max_length=48)]
+type IndexIdText = Annotated[str, Field(min_length=3, max_length=48)]
 type ResolveLimit = Annotated[int, Field(strict=True, ge=1, le=20)]
 type PriceLimit = Annotated[int, Field(strict=True, ge=1, le=1000)]
+type FlowLimit = Annotated[int, Field(strict=True, ge=1, le=500)]
 type ReportLimit = Annotated[int, Field(strict=True, ge=1, le=50)]
 type AnnouncementLimit = Annotated[int, Field(strict=True, ge=1, le=100)]
 type KeywordText = Annotated[str, Field(min_length=1, max_length=64)]
@@ -304,6 +323,289 @@ def create_server(service: ScenarioReadService) -> MCPServer:
             )
             return result
 
+    @server.tool(
+        description=(
+            "在强制 as_of 时间锁下查询单只上市证券（如 SSE.600900、HKEX.00700）的股本结构变动表，"
+            "并通过纯不复权日线与生效股本实时计算每日均价 VWAP、换手率（%）、总市值与流通市值。"
+        ),
+    )
+    async def get_security_capital_and_metrics(
+        security_id: SecurityIdText,
+        as_of: date,
+        start_date: date | None = None,
+        limit: PriceLimit | None = 120,
+        include_capital_events: bool = True,
+    ) -> SecurityCapitalMetricsDetail:
+        """在时间锁下查询单只证券的股本变动表与实时换手率/市值序列。
+
+        :param security_id: 标准证券标识（如 `SZSE.000002`、`HKEX.00700`）。
+        :param as_of: 必填时间锁截止日（`YYYY-MM-DD`，含当天）。
+        :param start_date: 可选起始交易日（含当天），为空时不限起点。
+        :param limit: 最多返回靠近 `as_of` 的最近 N 个交易日（默认 120，最大 1000；传空返回区间全量）。
+        :param include_capital_events: 为 True 时附带截至 `as_of` 的股本变动明细。
+        :returns: 股本变动明细与实时日度交易估值指标详情。
+        """
+        with log_run(), _scenario_tool_errors():
+            logger.info(
+                "MCP get_security_capital_and_metrics security_id=%s as_of=%s start_date=%s limit=%s",
+                security_id,
+                as_of,
+                start_date,
+                limit,
+            )
+            coord = SecurityCoord.parse(security_id)
+            param = GetSecurityCapitalMetricsParam(
+                as_of=as_of,
+                start_date=start_date,
+                limit=limit,
+                include_capital_events=include_capital_events,
+            )
+            result = await service.get_security_capital_and_metrics(coord, param)
+            logger.info(
+                "MCP get_security_capital_and_metrics 完成 security_id=%s metrics=%d",
+                result.security_id,
+                len(result.daily_metrics),
+            )
+            return result
+
+    @server.tool(
+        description=(
+            "列出本地场景知识库中全部已入库的核心宽基大盘指数（A 股 9 条、港股 3 条、美股 3 条），"
+            "包含标准 index_id、名称、市场区域、币种及是否具备中证官方原始 PE 估值。"
+        ),
+    )
+    async def list_market_indices() -> list[MarketIndexInfo]:
+        """列出全部已登记宽基大盘指数元数据。
+
+        :returns: 核心宽基指数精简元数据列表。
+        """
+        with log_run(), _scenario_tool_errors():
+            logger.info("MCP list_market_indices 开始")
+            result = await service.list_market_indices()
+            logger.info("MCP list_market_indices 完成 count=%d", len(result))
+            return result
+
+    @server.tool(
+        description=(
+            "在强制 as_of 时间锁下查询单条宽基大盘指数（如 CSI.000300、SSE.000001、HKEX.HSI、US.SPX）"
+            "的历史日线、自然周线或自然月线点位、成交量与成交额。"
+        ),
+    )
+    async def get_index_prices(
+        index_id: IndexIdText,
+        as_of: date,
+        start_date: date | None = None,
+        period: BarPeriod = BarPeriod.DAILY,
+        limit: PriceLimit | None = 120,
+    ) -> MarketIndexSeriesDetail:
+        """在时间锁下查询单条宽基指数行情序列。
+
+        :param index_id: 标准宽基指数标识（如 `CSI.000300`、`HKEX.HSI`、`US.SPX`）。
+        :param as_of: 必填时间锁截止日（`YYYY-MM-DD`，含当天）。
+        :param start_date: 可选起始交易日（含当天）。
+        :param period: K 线周期（`daily` / `weekly` / `monthly`，默认 `daily`）。
+        :param limit: 最多返回靠近 `as_of` 的最近 N 根 K 线（默认 120，最大 1000；传空返回区间全量）。
+        :returns: 指数行情序列详情。
+        """
+        with log_run(), _scenario_tool_errors():
+            logger.info(
+                "MCP get_index_prices index_id=%s as_of=%s period=%s limit=%s",
+                index_id,
+                as_of,
+                period.value,
+                limit,
+            )
+            idx = MarketIndexId.parse(index_id)
+            param = GetIndexPricesParam(
+                as_of=as_of,
+                start_date=start_date,
+                period=period,
+                limit=limit,
+            )
+            result = await service.get_index_prices(idx, param)
+            logger.info(
+                "MCP get_index_prices 完成 index_id=%s bars=%d",
+                result.index_id,
+                len(result.bars),
+            )
+            return result
+
+    @server.tool(
+        description=(
+            "在强制 as_of 时间锁下查询宽基指数（如 CSI.000300、SSE.000001、CSI.000922）的官方原始 PE 序列，"
+            "并在内存中严格零泄露实时计算近 3 年 / 5 年 / 10 年 / 全历史 PE 分位数及股债性价比（100/PE - 中债10Y）。"
+        ),
+    )
+    async def get_index_valuation(
+        index_id: IndexIdText,
+        as_of: date,
+        start_date: date | None = None,
+        limit: PriceLimit | None = 60,
+        include_equity_risk_premium: bool = True,
+    ) -> IndexValuationDetail:
+        """在时间锁下查询宽基指数官方 PE 序列与实时历史分位/股债性价比。
+
+        :param index_id: 标准宽基指数标识（如 `CSI.000300`、`CSI.000922`）。
+        :param as_of: 必填时间锁截止日（`YYYY-MM-DD`，含当天）。
+        :param start_date: 可选明细序列起始日（不影响 3/5/10 年/全历史分位计算）。
+        :param limit: 最多返回靠近 `as_of` 的最近 N 条估值明细（默认 60，最大 1000）。
+        :param include_equity_risk_premium: 为 True 时 A 股指数自动联动截至 `as_of` 中债 10Y 计算股债性价比。
+        :returns: 指数估值摘要与每日官方原始估值序列详情。
+        """
+        with log_run(), _scenario_tool_errors():
+            logger.info(
+                "MCP get_index_valuation index_id=%s as_of=%s limit=%s erp=%s",
+                index_id,
+                as_of,
+                limit,
+                include_equity_risk_premium,
+            )
+            idx = MarketIndexId.parse(index_id)
+            param = GetIndexValuationParam(
+                as_of=as_of,
+                start_date=start_date,
+                limit=limit,
+                include_equity_risk_premium=include_equity_risk_premium,
+            )
+            result = await service.get_index_valuation(idx, param)
+            logger.info(
+                "MCP get_index_valuation 完成 index_id=%s series=%d",
+                result.index_id,
+                len(result.series),
+            )
+            return result
+
+    @server.tool(
+        description=(
+            "在强制 as_of 时间锁下查询全市场交易所官方资金面：A 股两融余额与杠杆率（融资/流通市值）、"
+            "沪深港通 4 通道每日流水（严格保留 2024-08-19 起北向净买停披为 null 边界），"
+            "以及实时合算的沪深两市总成交额（上证综指 + 深证成指成交额）。"
+        ),
+    )
+    async def get_market_flows(
+        as_of: date,
+        start_date: date | None = None,
+        include_margin: bool = True,
+        include_hsgt: bool = True,
+        hsgt_channels: list[HsgtChannel] | None = None,
+        include_cn_two_market_turnover: bool = True,
+        limit: FlowLimit = 60,
+    ) -> MarketFlowsDetail:
+        """在时间锁下查询全市场官方资金面。
+
+        :param as_of: 必填时间锁截止日（`YYYY-MM-DD`，含当天）。
+        :param start_date: 可选起始交易日（含当天）。
+        :param include_margin: 是否包含 A 股两融汇总与杠杆率。
+        :param include_hsgt: 是否包含沪深港通官方流水。
+        :param hsgt_channels: 可选通道白名单（`northbound_sh` / `northbound_sz` / `southbound_sh` / `southbound_sz`）。
+        :param include_cn_two_market_turnover: 是否包含沪深两市总成交额。
+        :param limit: 每组序列最多返回靠近 `as_of` 的最近 N 个交易日（1 至 500，默认 60）。
+        :returns: 全市场官方资金面详情。
+        """
+        with log_run(), _scenario_tool_errors():
+            logger.info("MCP get_market_flows as_of=%s start_date=%s limit=%d", as_of, start_date, limit)
+            param = GetMarketFlowsParam(
+                as_of=as_of,
+                start_date=start_date,
+                include_margin=include_margin,
+                include_hsgt=include_hsgt,
+                hsgt_channels=hsgt_channels,
+                include_cn_two_market_turnover=include_cn_two_market_turnover,
+                limit=limit,
+            )
+            result = await service.get_market_flows(param)
+            logger.info(
+                "MCP get_market_flows 完成 margin=%d hsgt=%d turnover=%d",
+                len(result.cn_margin),
+                len(result.hsgt_flows),
+                len(result.cn_two_market_turnover),
+            )
+            return result
+
+    @server.tool(
+        description=(
+            "在强制 as_of 时间锁下查询全球核心基准利率与无风险收益率曲线：中国 LPR（1Y/5Y）、"
+            "中债国债曲线（2Y/5Y/10Y/30Y）、美联储 EFFR 与目标利率区间、美国财政部国债曲线（3M/2Y/5Y/10Y/30Y）。"
+            "设 latest_only=true 可一键获取截至 as_of 的全球利率锚快照。"
+        ),
+    )
+    async def get_macro_rates(
+        as_of: date,
+        start_date: date | None = None,
+        series: list[RateSeriesType] | None = None,
+        latest_only: bool = False,
+        limit: FlowLimit = 60,
+    ) -> MacroRatesDetail:
+        """在时间锁下查询核心基准利率序列或快照。
+
+        :param as_of: 必填时间锁截止日（`YYYY-MM-DD`，含当天）。
+        :param start_date: 可选起始日期（含当天）。
+        :param series: 可选序列白名单（`cn_lpr` / `cn_gov_bond` / `us_fed_effr` / `us_treasury`）。
+        :param latest_only: 为 True 时每组仅返回截至 `as_of` 最新 1 条记录。
+        :param limit: 每组最多返回最近 N 条记录（1 至 500，默认 60）。
+        :returns: 核心基准利率详情。
+        """
+        with log_run(), _scenario_tool_errors():
+            logger.info("MCP get_macro_rates as_of=%s latest_only=%s limit=%d", as_of, latest_only, limit)
+            param = GetMacroRatesParam(
+                as_of=as_of,
+                start_date=start_date,
+                series=series,
+                latest_only=latest_only,
+                limit=limit,
+            )
+            result = await service.get_macro_rates(param)
+            logger.info(
+                "MCP get_macro_rates 完成 lpr=%d cn_bond=%d effr=%d ust=%d",
+                len(result.cn_lpr),
+                len(result.cn_gov_bond),
+                len(result.us_fed_effr),
+                len(result.us_treasury),
+            )
+            return result
+
+    @server.tool(
+        description=(
+            "在强制 as_of 时间锁下查询欧洲央行官方参考汇率（USD/CNY、USD/HKD、EUR/USD、USD/JPY 及内存实时交叉汇率 HKD/CNY）"
+            "与美元指数 DXY 日线。设 latest_only=true 可一键获取截至 as_of 的最新汇率快照。"
+        ),
+    )
+    async def get_macro_fx(
+        as_of: date,
+        start_date: date | None = None,
+        include_fx_rates: bool = True,
+        include_dxy: bool = True,
+        latest_only: bool = False,
+        limit: FlowLimit = 60,
+    ) -> MacroFxDetail:
+        """在时间锁下查询官方参考汇率与美元指数 DXY。
+
+        :param as_of: 必填时间锁截止日（`YYYY-MM-DD`，含当天）。
+        :param start_date: 可选起始交易日（含当天）。
+        :param include_fx_rates: 是否包含 ECB 官方参考汇率（含实时 `hkd_cny`）。
+        :param include_dxy: 是否包含美元指数 DXY 日线。
+        :param latest_only: 为 True 时各仅返回截至 `as_of` 最新 1 条记录。
+        :param limit: 每组最多返回最近 N 条记录（1 至 500，默认 60）。
+        :returns: 官方参考汇率与美元指数详情。
+        """
+        with log_run(), _scenario_tool_errors():
+            logger.info("MCP get_macro_fx as_of=%s latest_only=%s limit=%d", as_of, latest_only, limit)
+            param = GetMacroFxParam(
+                as_of=as_of,
+                start_date=start_date,
+                include_fx_rates=include_fx_rates,
+                include_dxy=include_dxy,
+                latest_only=latest_only,
+                limit=limit,
+            )
+            result = await service.get_macro_fx(param)
+            logger.info(
+                "MCP get_macro_fx 完成 fx=%d dxy=%d",
+                len(result.fx_rates),
+                len(result.dxy_bars),
+            )
+            return result
+
     return server
 
 
@@ -320,6 +622,12 @@ def main() -> None:
     )
     from scenario.knowledge.storage.impl.local_file.financial_report_repository_impl import (
         LocalFinancialReportRepository,
+    )
+    from scenario.knowledge.storage.impl.local_file.macro_data_repository_impl import (
+        LocalMacroDataRepository,
+    )
+    from scenario.knowledge.storage.impl.local_file.market_benchmark_repository_impl import (
+        LocalMarketBenchmarkRepository,
     )
     from scenario.knowledge.storage.impl.local_file.market_data_repository_impl import (
         LocalMarketDataRepository,
@@ -340,12 +648,16 @@ def main() -> None:
     market_repo = LocalMarketDataRepository(scenario_root)
     report_repo = LocalFinancialReportRepository(scenario_root)
     announcement_repo = LocalAnnouncementRepository(scenario_root)
+    benchmark_repo = LocalMarketBenchmarkRepository(scenario_root)
+    macro_repo = LocalMacroDataRepository(scenario_root)
     service = ScenarioReadServiceImpl(
         company_repo,
         market_repo,
         report_repo,
         announcement_repo,
         workspace_root=workspace,
+        benchmark_repo=benchmark_repo,
+        macro_repo=macro_repo,
     )
 
     with configure_logging(workspace / "logs" / "scenario", logger_name="scenario"):

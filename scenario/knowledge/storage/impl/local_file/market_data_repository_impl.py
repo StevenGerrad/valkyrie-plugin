@@ -23,6 +23,10 @@ from scenario.schema.entity.corporate_action_entity import (
     CorporateActionScheduleEntity,
 )
 from scenario.schema.entity.market_price_entity import MarketPriceBarEntity
+from scenario.schema.entity.share_capital_entity import (
+    ShareCapitalRecordEntity,
+    ShareCapitalScheduleEntity,
+)
 
 logger = logging.getLogger("scenario.knowledge.storage.market_data")
 
@@ -275,4 +279,108 @@ class LocalMarketDataRepository:
             currency=currency,
             updated_at=updated_at,
             events=tuple(events),
+        )
+
+    @staticmethod
+    def _parse_share_capital_record(raw: Any, *, idx: int, path: Path) -> ShareCapitalRecordEntity:
+        """校验单条股本结构变动记录并构造领域实体。
+
+        :param raw: `records[]` 单条原始字典。
+        :param idx: 0 基记录索引。
+        :param path: 当前股本变动表文件路径。
+        :returns: 校验通过的股本变动记录实体。
+        :raises ScenarioDataIntegrityError: 必填字段缺失、数值非法或类型错误时抛出。
+        """
+        if not isinstance(raw, dict):
+            raise ScenarioDataIntegrityError(
+                f"股本文件 {path} 第 {idx} 条记录必须为 JSON 对象",
+            )
+        effective_date = parse_date_field(raw.get("effective_date"), field_name="effective_date")
+        assert effective_date is not None
+        announced_at = parse_date_field(raw.get("announced_at"), field_name="announced_at", allow_none=True)
+        total_shares = parse_decimal_field(raw.get("total_shares"), field_name="total_shares")
+        float_shares = parse_decimal_field(raw.get("float_shares"), field_name="float_shares")
+        restricted_shares = parse_decimal_field(
+            raw.get("restricted_shares"),
+            field_name="restricted_shares",
+            allow_none=True,
+        )
+        assert total_shares is not None and float_shares is not None
+
+        change_reason = raw.get("change_reason")
+        if change_reason is not None and not isinstance(change_reason, str):
+            raise ScenarioDataIntegrityError(
+                f"股本文件 {path} 第 {idx} 条 change_reason 必须为字符串或空",
+            )
+        source = raw.get("source")
+        if not isinstance(source, str) or not source.strip():
+            raise ScenarioDataIntegrityError(
+                f"股本文件 {path} 第 {idx} 条缺少有效 source 溯源字段",
+            )
+
+        return ShareCapitalRecordEntity(
+            effective_date=effective_date,
+            announced_at=announced_at,
+            total_shares=total_shares,
+            float_shares=float_shares,
+            restricted_shares=restricted_shares,
+            change_reason=change_reason,
+            source=source.strip(),
+        )
+
+    def get_share_capital(
+        self,
+        company: ResolvedCompanyIndex,
+        security: SecurityIndex,
+    ) -> ShareCapitalScheduleEntity | None:
+        """读取并核验单只上市证券的全历史股本结构变动表。
+
+        :param company: 经总表核验携带冻结目录名的公司身份索引。
+        :param security: 目标上市证券身份索引。
+        :returns: 股本变动表聚合根实体；`share_capital.json` 不存在时返回 None。
+        :raises ScenarioDataIntegrityError: JSON 损坏、`security_id` 锚点错位、日期非严格递增或字段非法时抛出。
+        """
+        market_dir = market_dir_path(self._scenario_root, company, security)
+        try:
+            cap_path = contained_path(market_dir, "share_capital.json")
+        except ValueError as exc:
+            raise ScenarioDataIntegrityError(f"股本文件路径非法：{exc}") from exc
+        if not cap_path.exists():
+            return None
+
+        try:
+            payload = read_json(cap_path)
+        except (ValueError, OSError) as exc:
+            logger.error("读取股本文件失败 path=%s err=%s", cap_path, exc)
+            raise ScenarioDataIntegrityError(f"无法解析股本文件 {cap_path}：{exc}") from exc
+
+        expected_coord = security.get_security_coord()
+        if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+            raise ScenarioDataIntegrityError(f"股本文件 {cap_path} schema_version 不支持")
+        if payload.get("security_id") != expected_coord.get_security_id():
+            raise ScenarioDataIntegrityError(
+                f"股本文件 {cap_path} security_id 锚点错位："
+                f"文件内 {payload.get('security_id')!r} vs 目录 {expected_coord.get_security_id()!r}",
+            )
+        updated_at = parse_datetime_field(payload.get("updated_at"), field_name="updated_at")
+        raw_records = payload.get("records")
+        if not isinstance(raw_records, list):
+            raise ScenarioDataIntegrityError(f"股本文件 {cap_path} records 必须为列表")
+
+        records: list[ShareCapitalRecordEntity] = []
+        prev_date: date | None = None
+        for idx, item in enumerate(raw_records):
+            rec = self._parse_share_capital_record(item, idx=idx, path=cap_path)
+            if prev_date is not None and rec.effective_date <= prev_date:
+                raise ScenarioDataIntegrityError(
+                    f"股本文件 {cap_path} 第 {idx} 条记录 effective_date 非严格递增："
+                    f"{rec.effective_date} <= {prev_date}",
+                )
+            prev_date = rec.effective_date
+            records.append(rec)
+
+        return ShareCapitalScheduleEntity(
+            coord=expected_coord,
+            updated_at=updated_at,
+            records=tuple(records),
         )

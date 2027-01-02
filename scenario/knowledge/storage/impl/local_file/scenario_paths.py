@@ -10,7 +10,7 @@ from typing import Any
 
 from core.file import contained_path
 from scenario.common.errors import ScenarioDataIntegrityError
-from scenario.common.index import ResolvedCompanyIndex, SecurityIndex
+from scenario.common.index import MarketIndexIndex, ResolvedCompanyIndex, SecurityIndex
 
 #: 受控公司物理目录名格式（`<4位零填充编号>_<slug>`，如 `0003_wan_ke_a`）。
 COMPANY_DIR_PATTERN = re.compile(r"^\d{4}_[a-z0-9][a-z0-9_-]{0,127}$")
@@ -60,6 +60,63 @@ def market_dir_path(
         return contained_path(scenario_root, "companies", dir_name, "markets", security_id)
     except ValueError as exc:
         raise ScenarioDataIntegrityError(f"市场目录路径非法：{exc}") from exc
+
+
+def indices_registry_path(scenario_root: Path) -> Path:
+    """在受控场景根目录下解析 `market/indices.json` 路径。
+
+    :param scenario_root: 已解析的 `data/scenario/` 根目录绝对路径。
+    :returns: `market/indices.json` 受控绝对路径。
+    :raises ScenarioDataIntegrityError: 路径越界或存在软链接重定向时抛出。
+    """
+    try:
+        return contained_path(scenario_root, "market", "indices.json")
+    except ValueError as exc:
+        raise ScenarioDataIntegrityError(f"指数总表路径非法：{exc}") from exc
+
+
+def index_dir_path(scenario_root: Path, index: MarketIndexIndex) -> Path:
+    """解析单条宽基指数的受控目录路径 `market/indices/<INDEX_ID>`。
+
+    :param scenario_root: 已解析的 `data/scenario/` 根目录绝对路径。
+    :param index: 目标宽基指数身份索引。
+    :returns: 指数目录受控绝对路径。
+    :raises ScenarioDataIntegrityError: 路径越界或存在软链接重定向时抛出。
+    """
+    index_id = index.get_index_id()
+    try:
+        return contained_path(scenario_root, "market", "indices", index_id)
+    except ValueError as exc:
+        raise ScenarioDataIntegrityError(f"指数目录路径非法：{exc}") from exc
+
+
+def market_flow_file_path(scenario_root: Path, filename: str) -> Path:
+    """解析 `market/flows/<filename>` 受控文件路径。
+
+    :param scenario_root: 已解析的 `data/scenario/` 根目录绝对路径。
+    :param filename: 资金面文件名（如 `cn_margin_daily.jsonl`）。
+    :returns: 资金面文件受控绝对路径。
+    :raises ScenarioDataIntegrityError: 路径越界或存在软链接重定向时抛出。
+    """
+    try:
+        return contained_path(scenario_root, "market", "flows", filename)
+    except ValueError as exc:
+        raise ScenarioDataIntegrityError(f"资金面文件路径非法：{exc}") from exc
+
+
+def macro_file_path(scenario_root: Path, subdir: str, filename: str) -> Path:
+    """解析 `macro/<subdir>/<filename>` 受控文件路径。
+
+    :param scenario_root: 已解析的 `data/scenario/` 根目录绝对路径。
+    :param subdir: 宏观子目录名（如 `rates` 或 `fx`）。
+    :param filename: 宏观数据文件名。
+    :returns: 宏观数据文件受控绝对路径。
+    :raises ScenarioDataIntegrityError: 路径越界或存在软链接重定向时抛出。
+    """
+    try:
+        return contained_path(scenario_root, "macro", subdir, filename)
+    except ValueError as exc:
+        raise ScenarioDataIntegrityError(f"宏观文件路径非法：{exc}") from exc
 
 
 def parse_decimal_field(

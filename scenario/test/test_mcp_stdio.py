@@ -129,6 +129,13 @@ class ScenarioMcpStdioTest(unittest.IsolatedAsyncioTestCase):
                         "list_corporate_actions",
                         "list_financial_reports",
                         "list_announcements",
+                        "get_security_capital_and_metrics",
+                        "list_market_indices",
+                        "get_index_prices",
+                        "get_index_valuation",
+                        "get_market_flows",
+                        "get_macro_rates",
+                        "get_macro_fx",
                     },
                 )
 
@@ -311,6 +318,72 @@ class ScenarioMcpStdioTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all(item["published_at"] <= "2021-06-10" for item in vk_debt_items))
             self.assertTrue(all(item["local_pdf_path"] is None for item in vk_debt_items))
             self.assertTrue(all(len(item["source_urls"]) >= 1 for item in vk_debt_items))
+
+            # 验证 Phase 1C-1 新增 7 个工具在真实底库上的端到端读回
+            vk_cap = await client.call_tool(
+                "get_security_capital_and_metrics",
+                {"security_id": "SZSE.000002", "as_of": "2024-10-08", "limit": 5},
+            )
+            self.assertFalse(vk_cap.is_error)
+            self.assertEqual(len(vk_cap.structured_content["daily_metrics"]), 5)
+            self.assertIsNotNone(vk_cap.structured_content["daily_metrics"][-1]["turnover_rate_pct"])
+            self.assertIsNotNone(vk_cap.structured_content["daily_metrics"][-1]["total_market_cap"])
+
+            idx_list = await client.call_tool("list_market_indices", {})
+            self.assertFalse(idx_list.is_error)
+            self.assertEqual(len(idx_list.structured_content["result"]), 15)
+
+            csi300_px = await client.call_tool(
+                "get_index_prices",
+                {"index_id": "CSI.000300", "as_of": "2024-10-08", "limit": 5},
+            )
+            self.assertFalse(csi300_px.is_error)
+            self.assertEqual(csi300_px.structured_content["bars"][-1]["trade_date"], "2024-10-08")
+
+            csi300_val = await client.call_tool(
+                "get_index_valuation",
+                {"index_id": "CSI.000300", "as_of": "2024-10-08", "limit": 5},
+            )
+            self.assertFalse(csi300_val.is_error)
+            val_summary = csi300_val.structured_content["summary"]
+            self.assertIsNotNone(val_summary)
+            self.assertEqual(val_summary["latest_trade_date"], "2024-10-08")
+            self.assertIn("5y", val_summary["windows"])
+            self.assertIsNotNone(val_summary["equity_risk_premium_pct"])
+
+            flows = await client.call_tool(
+                "get_market_flows",
+                {"as_of": "2024-10-08", "limit": 5},
+            )
+            self.assertFalse(flows.is_error)
+            two_mkt = flows.structured_content["cn_two_market_turnover"][-1]
+            self.assertEqual(two_mkt["trade_date"], "2024-10-08")
+            # 2024-10-08 两市天量成交额 > 3.4 万亿
+            self.assertGreater(float(two_mkt["total_amount"]), 3_400_000_000_000.0)
+            nb_flows = [
+                f for f in flows.structured_content["hsgt_flows"]
+                if f["channel"] == "northbound_sh"
+            ]
+            self.assertTrue(all(f["net_buy_amount"] is None for f in nb_flows))
+
+            rates = await client.call_tool(
+                "get_macro_rates",
+                {"as_of": "2024-10-08", "latest_only": True},
+            )
+            self.assertFalse(rates.is_error)
+            self.assertEqual(len(rates.structured_content["cn_lpr"]), 1)
+            self.assertEqual(len(rates.structured_content["cn_gov_bond"]), 1)
+            self.assertEqual(len(rates.structured_content["us_fed_effr"]), 1)
+            self.assertEqual(len(rates.structured_content["us_treasury"]), 1)
+
+            fx = await client.call_tool(
+                "get_macro_fx",
+                {"as_of": "2024-10-08", "latest_only": True},
+            )
+            self.assertFalse(fx.is_error)
+            self.assertEqual(len(fx.structured_content["fx_rates"]), 1)
+            self.assertIsNotNone(fx.structured_content["fx_rates"][0]["hkd_cny"])
+            self.assertEqual(len(fx.structured_content["dxy_bars"]), 1)
 
 
 if __name__ == "__main__":
