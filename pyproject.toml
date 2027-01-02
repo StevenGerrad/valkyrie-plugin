@@ -36,18 +36,20 @@ valkyrie-mcp = "ingestion.interaction.mcp.server:main"
 valkyrie-dataset-mcp = "agent.dataset.interaction.mcp.server:main"
 valkyrie-training-v0-0-mcp = "agent.training.interaction.mcp.v0_0_x.server:main"
 valkyrie-training-v0-1-mcp = "agent.training.interaction.mcp.v0_1_x.server:main"
+valkyrie-training-v0-2-mcp = "agent.training.interaction.mcp.v0_2_x.server:main"
 valkyrie-scenario-mcp = "scenario.knowledge.interaction.mcp.server:main"
 valkyrie-subagent-mcp = "integration.subagent.mcp_server:main"
 
 [tool.setuptools.packages.find]
 include = ["agent", "agent.*", "core", "core.*", "ingestion", "ingestion.*", "integration", "integration.*", "scenario", "scenario.*"]
-exclude = ["agent.docs*", "agent.skill*", "agent.test*", "agent.dataset.docs*", "agent.dataset.skill*", "agent.training.docs*", "agent.training.skill*", "ingestion.docs*", "ingestion.skill*", "ingestion.test*", "integration.test*", "scenario.docs*", "scenario.skill*", "scenario.test*"]
+exclude = ["agent.docs*", "agent.skill*", "agent.test*", "agent.dataset.docs*", "agent.dataset.skill*", "agent.training.avatars*", "agent.training.docs*", "agent.training.skill*", "ingestion.docs*", "ingestion.skill*", "ingestion.test*", "integration.test*", "scenario.docs*", "scenario.skill*", "scenario.test*"]
 
 [tool.setuptools.package-data]
 core = ["config.toml"]
 integration = ["config.toml"]
 "integration.subagent" = ["model_profiles.jsonc"]
 "agent.training.service.state_machine.v0_1_x.config" = ["default_experiment_config.jsonc"]
+"agent.training.service.state_machine.v0_2_x.config" = ["default_experiment_config.jsonc"]
 
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu", marker = "sys_platform != 'darwin'" }]

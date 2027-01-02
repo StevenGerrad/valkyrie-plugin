@@ -52,6 +52,8 @@ class GateDecisionKind(StrEnum):
     WAIT_REPAIR = "WAIT_REPAIR"
     #: v0.1.x 已触发 S1 周期睡眠整理，等待整理及等价验收完成。
     WAIT_CONSOLIDATION = "WAIT_CONSOLIDATION"
+    #: v0.2.x 已触发里程碑步 V1 防时光机三维体检探针，等待探针作答回收。
+    WAIT_LEAKAGE_PROBE = "WAIT_LEAKAGE_PROBE"
     #: 训后历史回归跌破底线或超额回撤，短路熔断停批。
     HALT_REGRESSION = "HALT_REGRESSION"
     #: 前向盲测连续未达标步数触及上限，短路熔断停批。

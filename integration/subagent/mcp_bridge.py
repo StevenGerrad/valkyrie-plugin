@@ -24,6 +24,9 @@ BUILTIN_DOWNSTREAM_SERVERS: dict[str, tuple[str, ...]] = {
     "valkyrie-training-v0-1": (
         "-m", "agent.training.interaction.mcp.v0_1_x.server", "--mode", "worker", "--workspace",
     ),
+    "valkyrie-training-v0-2": (
+        "-m", "agent.training.interaction.mcp.v0_2_x.server", "--mode", "worker", "--workspace",
+    ),
     "valkyrie-scenario": ("-m", "scenario.knowledge.interaction.mcp.server", "--workspace"),
     "valkyrie-ingestion": ("-m", "ingestion.interaction.mcp.server", "--workspace"),
 }

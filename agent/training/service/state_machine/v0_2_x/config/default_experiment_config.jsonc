@@ -1,0 +1,141 @@
+{
+  // ============================================================================
+  // 数字人滚动训练状态机 v0.2.x 默认业务配置（v0.2.0 真源 JSONC，Python 代码内零默认值兜底）
+  // ============================================================================
+  // 读取与生效规则（严格两级解析，无第三级代码兜底）：
+  //   1. 实验运行时优先读取该实验工作区下的 `training/<slug>/<experiment_id>/experiment_config.json`；
+  //   2. 若实验配置中缺少某项（例如增量配置），回退读取本默认配置文件；
+  //   3. 若两处均缺少任一必需配置项，或引用了未在 `integration/subagent/model_profiles.jsonc` 登记的模型档案，
+  //      服务端直接抛出 ConfigurationError 报错中断，绝不使用 Python 代码硬编码默认值兜底。
+  "schema_version": 1,
+  "state_machine_version": "0.2.x",
+
+  // ==================== 阶段 0：实验基础标识、轻耦合蓝图与宏观步默认值 ====================
+  // 绑定的通用训练引擎 Skill 三段式版本号（对应 agent/training/skill/v0/v0_2/v0_2_0/，已彻底去博主化）
+  "skill_version": "v0.2.0",
+  // 绑定的博主专属版本化教授参考目录蓝图版本号（对应 agent/training/avatars/<slug>/v0/v0_2/v0_2_0/，可独立升级）
+  "avatar_blueprint_version": "v0.2.0",
+  // 推荐配合宏观步索引 `dataset_v2_macro`（均 9~10 期/步，全集 90 步）
+  "warmup_end_step": 1,
+  // 默认规划最大推进步数（null 表示按冻结数据集总步数推进；首轮宏观步正式实验建议设为 20）
+  "max_step": null,
+
+  // ==================== 核心共享策略与门禁细参（core_policy） ====================
+  "core_policy": {
+    "actor_shard_size": 8,
+    "judge_shard_size": 8,
+    "regression_sample_size_strategy": "logarithmic_growth",
+    "regression_base_sample_size": 12,
+    "regression_log_growth_factor": 6.0,
+    "regression_cochran_target_size": 36,
+    "regression_sample_size": 16,
+    "general_window_cap": 80,
+    "regression_gate_strategy": "gaussian_lcb_patience",
+    "regression_patience": 3,
+    "regression_ema_alpha": 0.30,
+    "regression_z_multiplier": 1.80,
+    "regression_sigma_floor": 0.05,
+    "regression_sigma_ceil": 0.10,
+    "regression_min_score": 0.20,
+    "regression_drop_warmup_steps": 3,
+    "min_regression_questions": 3,
+    "regression_max_drop": 0.15,
+    "forward_pass_score": 0.10,
+    "min_effective_questions": 3,
+    "max_forward_fail_streak": 3
+  },
+
+  // ==================== v0.2.x 专属策略族与三通道模型排布（v02_policy） ====================
+  "v02_policy": {
+    // ---- 1. v0.2.0 新增：提炼期脱敏物料策略开关 ----
+    // 全部可选项：
+    //   - "entity_and_date_masked" : 【推荐默认】掩码公司名/代码为步内一致代号 [标的_01] 并相对化年份日期
+    //   - "date_only_masked"       : 仅掩码日历年份与日期，保留实体与行业语义
+    //   - "raw_unmasked"           : 原稿直通对照基线（供 A/B 单变量实验）
+    "training_material_mask_strategy": "entity_and_date_masked",
+
+    // ---- 2. v0.2.0 新增：提交门准标识符指纹与日期戳防泄露 Linter ----
+    // 全部可选项："strict_date_and_fingerprint" | "date_only" | "warn_only"
+    "anti_leak_linter_strategy": "strict_date_and_fingerprint",
+
+    // ---- 3. v0.2.0 新增：宏观步 B1_EXTRACTOR Map-Reduce 分片参数 ----
+    // 单个提炼分片最大场景稿字数上限（约 9~10 期宏观步自动切为 3~4 片并发提炼，零 Codex 消耗）
+    "extractor_chunk_max_chars": 32000,
+    // 每个提炼分片的提炼遍数（1 = 按 extractor_model_profiles 轮转异构单遍；2 = 每片双路重叠）
+    "extractor_passes_per_chunk": 1,
+
+    // ---- 4. v0.2.0 新增：宏观步前向盲测分层聚簇抽样策略 ----
+    // 全部可选项："stratified_clustered_unseen_first" | "uniform_random" | "all_in_step"
+    "forward_eval_sampler_strategy": "stratified_clustered_unseen_first",
+    // 单宏观步前向盲测抽样题数上限（同 seq 聚簇打包至 3~4 个精确时间戳分片）
+    "forward_eval_sample_size": 16,
+
+    // ---- 5. v0.2.0 新增：同 seq 聚簇回归选体策略（0 跨日混装，分片数压降 65%~75%） ----
+    // 全部可选项："clustered_current_impacted_random" | "scattered_v01_compat"
+    "clustered_regression_selector_strategy": "clustered_current_impacted_random",
+
+    // ---- 6. v0.2.0 新增：里程碑步 V1 防时光机三维体检探针策略 ----
+    // 全部可选项："milestone_tri_audit" | "disabled"
+    "leakage_probe_strategy": "milestone_tri_audit",
+    // V1 探针触发步数间隔（默认每 5 步及末步）
+    "leakage_probe_interval_steps": 5,
+    // V1 探针单次抽取的具名公司原题对数（每对生成 1 匿名假日期题 + 1 反事实翻转题）
+    "leakage_probe_sample_size": 4,
+    // V1 探针默认执行模型档案（高速非 Codex 档案，成本极低）
+    "leakage_probe_model_profile": "deepseek_v4_pro_nothink",
+
+    // ---- 7. 盲测作答、独立裁判、演化、回补、睡眠整理与兜底策略（沿用并升级自 v0.1.x） ----
+    "eval_execution_strategy": "same_tier_adaptive_2_plus_1",
+    "eval_repeat_k": 2,
+    "eval_disagreement_threshold": 0.25,
+    "eval_model_profiles": [
+      "deepseek_v4_1_1214_flash_thinking",
+      "gemini_4_helium_medium_host",
+      "codex_gpt_6_1_sol_low"
+    ],
+    "judge_execution_strategy": "cross_family_single_judge",
+    "judge_model_profiles": [
+      "deepseek_v4_pro_nothink",
+      "gemini_4_helium_medium_host"
+    ],
+    "symmetric_arb_judge_on_same_family": true,
+    "candidate_evolution_strategy": "multi_extractor_single_architect",
+    "extractor_model_profiles": [
+      "deepseek_v4_pro_nothink",
+      "gemini_4_helium_medium_host"
+    ],
+    "candidate_parallel_k": 2,
+    "trainer_model_profile": "gemini_4_helium_high_host",
+    "repairer_model_profiles": [
+      "codex_gpt_6_1_sol_medium",
+      "gemini_4_helium_medium_host"
+    ],
+    "repair_feedback_strategy": "minibatch_anchored_patch",
+    // v0.2.0 高门槛克制 R1 触发：仅当回归步均分 < 0.78 或低分错题（< 0.45）达 >= 3 题时才触发修补
+    "repair_trigger_step_mean_threshold": 0.78,
+    "repair_min_failed_questions_to_trigger": 3,
+    "repair_trigger_score": 0.45,
+    "repair_max_failed_questions": 5,
+    "repair_anchor_count": 3,
+    "consolidation_trigger_strategy": "periodic_sleep",
+    "sleep_interval_steps": 5,
+    "consolidation_size_chars_threshold": 45000,
+    "consolidation_gate_strategy": "mean_non_degrading_zero_new_miss",
+    "consolidation_max_new_misses": 0,
+    "consolidation_verify_sample_size": 8,
+    "consolidator_model_profile": "codex_gpt_6_1_sol_medium",
+    "quota_fallback_strategy": "fixed_fallback",
+    "fallback_model_profiles": [
+      "deepseek_v4_pro_nothink",
+      "gemini_4_helium_medium_host",
+      "deepseek_v4_1_1214_flash_thinking"
+    ],
+    "quota_cooldown_minutes": 300,
+    "fat_rule_chars_warning": 700,
+    "fat_rule_subclauses_warning": 3,
+    "workflow_max_rules_warning": 12,
+    "workflow_max_chars_warning": 8500,
+    "timeline_window_chars_warning": 900,
+    "orchestrator_model_name": "Gemini 4 Neon (High)"
+  }
+}

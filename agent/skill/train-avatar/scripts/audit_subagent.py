@@ -153,13 +153,20 @@ def audit_transcript(
     mcp_server: str = "valkyrie-training-v0-1",
     dataset_mcp_server: str = "valkyrie-dataset",
     max_as_of: str | None = None,
+    forbid_dataset_mcp: bool = False,
     allowed_read_dirs: list[Path] | None = None,
     allowed_write_dir: Path | None = None,
     parent_id: str | None = None,
 ) -> dict[str, Any]:
     """对单个子代理会话日志执行零泄漏工具、多 MCP 服务白名单、精确物理时间锁 `max_as_of` 与路径白名单审计。"""
     allowed_mcp = ROLE_ALLOWED_TRAINING_MCP[role]
-    allowed_dataset_mcp = ROLE_ALLOWED_DATASET_MCP[role]
+    # v0.2.x 脱敏提炼员或 V1 探针显式禁用客观背景 MCP 时，将其数据集工具白名单置空
+    if forbid_dataset_mcp or (
+        mcp_server == "valkyrie-training-v0-2" and role == "B1_EXTRACTOR" and max_as_of is None
+    ):
+        allowed_dataset_mcp = frozenset()
+    else:
+        allowed_dataset_mcp = ROLE_ALLOWED_DATASET_MCP[role]
     max_cutoff = _parse_cutoff_cst(max_as_of) if max_as_of else None
     read_roots = [d.resolve() for d in (allowed_read_dirs or [])]
     write_root = allowed_write_dir.resolve() if allowed_write_dir else None
@@ -371,6 +378,11 @@ def main() -> None:
         default=None,
         help="精确物理时间锁天花板（东八区 ISO 时间戳或日期，核验所有 valkyrie-dataset 背景/PDF 调用不越界）",
     )
+    parser.add_argument(
+        "--forbid-dataset-mcp",
+        action="store_true",
+        help="显式禁止任何 valkyrie-dataset 背景/行情/PDF 调用（适用于 v0.2.x 脱敏提炼员或 V1 防泄露探针）",
+    )
     parser.add_argument("--allowed-read-dir", type=Path, default=None, help="主授权只读目录")
     parser.add_argument(
         "--extra-read-dir",
@@ -401,6 +413,7 @@ def main() -> None:
         mcp_server=args.mcp_server,
         dataset_mcp_server=args.dataset_mcp_server,
         max_as_of=args.max_as_of,
+        forbid_dataset_mcp=args.forbid_dataset_mcp,
         allowed_read_dirs=read_dirs,
         allowed_write_dir=args.allowed_write_dir,
         parent_id=args.parent_id,

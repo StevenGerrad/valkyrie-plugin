@@ -13,11 +13,48 @@ from agent.training.entity.generation_entity import GenerationVersionEntity
 class GenerationSnapshotRepository(Protocol):
     """管理数字人 Skill 本体目录从单步草稿沙箱到只读候选快照再到正式代际库的版本化存储。"""
 
-    def skeleton_skill_dir(self, skill_version: str) -> str:
-        """返回指定实验驱动版本（如 `v0.0.2`）对应的冷启动空白数字人骨架目录路径。
+    def skeleton_skill_dir(
+        self,
+        skill_version: str,
+        *,
+        avatar: ResolvedAvatarIndex | None = None,
+        avatar_blueprint_version: str | None = None,
+    ) -> str:
+        """返回指定实验版本对应的冷启动空白数字人骨架目录路径。
+
+        当传入 `avatar` 与 `avatar_blueprint_version`（`v0.2.x+`）时，从博主专属版本化蓝图目录解析；
+        否则向后兼容旧版 `skill/<vX>/<vX_Y>/<vX_Y_Z>/distill-avatar/assets/avatar-skeleton`。
 
         :param skill_version: 三段式驱动 Skill 版本号。
+        :param avatar: 可选已核验携带 `slug` 的数字人身份索引。
+        :param avatar_blueprint_version: 可选博主专属教授蓝图三段式版本号。
         :returns: 规范化的空白骨架目录路径字符串。
+        """
+        ...
+
+    def avatar_blueprint_dir(
+        self,
+        avatar: ResolvedAvatarIndex,
+        avatar_blueprint_version: str,
+    ) -> str:
+        """返回博主专属版本化教授蓝图根目录路径（`agent/training/avatars/<slug>/vX/vX_Y/vX_Y_Z`）。
+
+        :param avatar: 已核验携带 `slug` 的数字人身份索引。
+        :param avatar_blueprint_version: 博主专属教授蓝图三段式版本号。
+        :returns: 规范化蓝图根目录路径字符串。
+        """
+        ...
+
+    def professor_catalog_path(
+        self,
+        avatar: ResolvedAvatarIndex,
+        avatar_blueprint_version: str,
+    ) -> str:
+        """返回博主专属版本化教授参考目录菜单文件路径（`professor-catalog.md`）。
+
+        :param avatar: 已核验携带 `slug` 的数字人身份索引。
+        :param avatar_blueprint_version: 博主专属教授蓝图三段式版本号。
+        :returns: 规范化 `professor-catalog.md` 路径字符串。
         """
         ...
 
@@ -82,6 +119,7 @@ class GenerationSnapshotRepository(Protocol):
         parent_generation: GenerationIndex | None,
         *,
         skill_version: str,
+        avatar_blueprint_version: str | None = None,
         candidate_id: str | None = None,
         source_skill_dir: str | None = None,
     ) -> str:

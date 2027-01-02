@@ -1,27 +1,28 @@
 ---
 name: train-avatar
-description: 按冻结数据集（如 dataset_v2 / common_dataset）的 step 顺序驱动数字人滚动训练与盲测实验。由主代理担任零业务上下文的轻量调度器与越界监视器，支持 Gemini 宿主、DeepSeek API 与本地 Codex CLI 三通道混合并发编排双轨分片（A1/A2 ∥ B1/B2/B3 + v0.1.x 回补 R1 / 周期整理 S1）、令牌受控客观背景与 PDF 按需读取、越界日志审计及独立门禁裁决。
+description: 按冻结数据集（如 dataset_v2_macro / dataset_v2 / common_dataset）的 step 顺序驱动数字人滚动训练与盲测实验。由主代理担任零业务上下文的轻量调度器与越界监视器，支持 Gemini 宿主、DeepSeek API 与本地 Codex CLI 三通道混合并发编排双轨分片（A1/A2 ∥ B1/B2/B3 + 回补 R1 / 周期整理 S1 / v0.2.x 里程碑防泄露探针 V1）、脱敏提炼与教授参考目录轻耦合注入、令牌受控客观背景与 PDF 按需读取、越界日志审计及独立门禁裁决。
 ---
 
 # 数字人滚动训练与隔离编排 (`train-avatar`)
 
 本 Skill 归属 `agent/skill/`，定义**主代理（Orchestrator）**如何驱动一次完整的数字人滚动训练实验。业务与编排按两层独立 MCP 服务解耦：
 - **数据集与客观背景层（`valkyrie-dataset`）**：跨一切实验版本复用，提供数据集步骤元信息与锁定 `as_of` 的单期客观背景/行情/PDF 分页读取；
-- **版本化状态机层（`valkyrie-training-v0-1` / 封存版 `valkyrie-training-v0-0`）**：凭一次性 `dispatch_token` 向各隔离子代理交付考题、判分包、训练资料或回补/整理包并推进状态机。
+- **版本化状态机层（当前推荐 `valkyrie-training-v0-2` / 历史 `valkyrie-training-v0-1` / 封存版 `valkyrie-training-v0-0`）**：凭一次性 `dispatch_token` 向各隔离子代理交付考题、判分包、脱敏/原始训练资料、回补/整理包或 V1 防泄露探针并推进状态机。
 
 **主代理全程绝不读取任何业务正文文件，也绝不向子代理传递任何业务正文**。
 
 - 通用并发与三通道执行规范遵循 [Vibe Coding 执行规范](../../../skill/vibe-coding-execution/SKILL.md)；
 - 实验上线前的红队防泄露与低成本端到端冒烟准出遵循 [数字人训练实验规范](../train-lab-standard/SKILL.md)；
-- 驱动各业务子代理的提示词与空白骨架按三段式版本 `vX.Y.Z` 独立快照存放在 **`agent/training/skill/v<X>/v<X>_<Y>/v<X>_<Y>_<Z>/`**（物理目录一律用下划线 `_` 分隔，不含点号）：
-  - `distill-avatar/`：训练子代理（`B1`）的知识提炼方法论与专属空白骨架 `assets/avatar-skeleton/`；
+- **通用训练驱动提示词**按三段式版本 `vX.Y.Z` 独立快照存放在 **`agent/training/skill/v<X>/v<X>_<Y>/v<X>_<Y>_<Z>/`**（`v0.2.0` 起 100% 去博主化，不含任何具体博主特征）：
+  - `distill-avatar/`：训练子代理（`B1`）的知识提炼方法论（`v0.2.0` 支持 Map-Reduce 脱敏提炼 + AntiLeakLinter 静默校验）；
   - `repair-avatar/`（`v0.1.x+`）：错题回补子代理（`R1`）的去实体化修补与守门好题保护准则；
   - `consolidate-avatar/`（`v0.1.x+`）：周期睡眠整理子代理（`S1`）的同义合并、目录瘦身与等价整理准则；
   - `eval-contracts/`：盲测作答契约（`actor-contract.md`）与独立判分契约（`judge-contract.md`）。
+- **博主专属教授参考目录与初始化骨架（`v0.2.x+` 轻耦合资产）**独立存放在 **`agent/training/avatars/<avatar_slug>/v<X>/v<X>_<Y>/v<X>_<Y>_<Z>/`**（`professor-catalog.md` + `avatar-skeleton/`），由状态机按 `avatar_blueprint_version` 自动解析并通过 `extra_read_dirs` 与 `professor_catalog_path` 注入给 `B1/R1/S1`。
 
 ## 1. 隔离子代理角色矩阵与三通道调度
 
-实验开始前，主代理调用 `valkyrie-training-v0-1.get_default_experiment_config` 与 `valkyrie-subagent.list_subagent_models` 实时读取外置业务默认配置文件（`default_experiment_config.jsonc` 与 `model_profiles.jsonc`），按阶段 0 审定的 `skill_version`（如 `v0.1.1`）与各节点绑定的**规范全称模型档案（`ModelProfile`）**准备执行器（所有档案均标明底层真实版本与推理档位，严禁模糊缩写）：
+实验开始前，主代理调用对应版本状态机 MCP（推荐 `valkyrie-training-v0-2.get_default_experiment_config`，兼容 `valkyrie-training-v0-1`）与 `valkyrie-subagent.list_subagent_models` 实时读取外置业务默认配置文件（`default_experiment_config.jsonc` 与 `model_profiles.jsonc`），按阶段 0 审定的 `skill_version`、`avatar_blueprint_version`（`v0.2.x`）与各节点绑定的**规范全称模型档案（`ModelProfile`）**准备执行器（所有档案均标明底层真实版本与推理档位，严禁模糊缩写）：
 - **通道 1（Antigravity 宿主原生）**：通过 `define_subagent` + `invoke_subagent` 派发（`v0.1.2` 默认：作答 `gemini_4_helium_medium_host`、裁判 `gemini_4_helium_medium_host`、`B1_EXTRACTOR` `gemini_4_helium_medium_host`、`B1` 单架构师 `gemini_4_helium_high_host`，`Workspace="inherit"`）；
 - **通道 2（`valkyrie-subagent` 外部 API）**：通过 `valkyrie-subagent` MCP 的 `run_subagent` / `start_subagent_batch` 派发（`v0.1.2` 默认：作答 `deepseek_v4_1_1214_flash_thinking` → `DeepSeek-V4.1-1214-Flash (Thinking)`，`B1_EXTRACTOR`/裁判/头号额度兜底 `deepseek_v4_pro_nothink` → `DeepSeek-V4-Pro (No-Think, T=0.0)`），轨迹落盘至 `steps/step_XXXX/subagent_traces/`；
 - **通道 3（`valkyrie-subagent` 本地 Codex CLI）**：同样经 `valkyrie-subagent` 统一调度（`v0.1.2` 默认：`A1/B2/S1-Verify` Pass 3 仲裁 `codex_gpt_6_1_sol_low`、`R1`/`S1` `codex_gpt_6_1_sol_medium`，撤出高频 `B1_EXTRACTOR` 以稳控单 5h 窗口配额；写模式显式传 `-s workspace-write --approve-for-me`）。
@@ -72,7 +73,7 @@ description: 按冻结数据集（如 dataset_v2 / common_dataset）的 step 顺
    - **轨道 B**：若启用 `multi_extractor_single_architect`，开步先并发派发 `B1_EXTRACTOR` 只读提炼员（审计通过后状态机自动签发 `B1_TRAINER` 架构师令牌）→ `B1_TRAINER` 融合多路笔记与软粒度体检单写树封存 → 拉起 `B2` 回归分片 → `B3` 跨家族交叉单裁判 → 若触发 `R1` 错题回补，并发拉起双路 `R1` 及复测择优。
    - **跨厂商额度耗尽自动兜底（`rebind_quota_fallback_token`）**：若任意通道返回真额度/限流报错（如 Codex `"usage limit"` 或 `429 insufficient_quota`），主代理**严禁手工修改状态文件或按越界重跑**，应立即调用 `valkyrie-training-v0-1.rebind_quota_fallback_token(avatar_id, experiment_id, dispatch_token, expected_revision, quota_error)`，由状态机将该档案记入熔断冷却表并按 `quota_fallback_strategy` 无缝签发兜底替补令牌（默认优先 **`DeepSeek-V4-Pro (No-Think, T=0.0)`**），后续同实验新签令牌也会自动绕开冷却档案；非额度故障（如沙箱越界、400 参数错误）严禁调用此工具。
    - **单轨短路**：任一轨率先 `DONE` 即调一次 `evaluate_step_gate`；触发熔断立即终止另一轨在途子代理与外部批次；否则待双轨收齐后晋升 `v_t`。
-   - **周期睡眠整理（`v0_1_x`）**：若晋升后门禁指示触发 `S1` 周期整理，拉起 `S1` 与关联老题等价验收分片，通过则合入精简版、掉分则自动回滚保留原版，再进入 `Step t + 1`。
+   - **周期睡眠整理与里程碑防泄露探针（`v0_1_x` / `v0_2_x`）**：若晋升后门禁指示触发 `S1` 周期整理，拉起 `S1` 与关联老题等价验收分片，通过则合入精简版、掉分则自动回滚保留原版；在 `v0_2_x` 里程碑步（如每 5 宏观步），门禁返回 `WAIT_LEAKAGE_PROBE` 并签发 0 知识盲答探针分片（`eval_track_override == "LEAKAGE_PROBE"`，**严禁挂载 `valkyrie-dataset`**），完成后再调一次 `evaluate_step_gate` 产出三维 `probe_report.json` 并推进至 `Step t + 1`。
 
 ## 3. 强制越界监控与统一审计闭环
 

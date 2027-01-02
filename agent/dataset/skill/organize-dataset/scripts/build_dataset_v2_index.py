@@ -295,6 +295,11 @@ def build_dataset_v2_index(
     dataset_id: str = "dataset_v2",
     title: str = "判断评测数据集 v2",
     *,
+    source_dir_id: str | None = None,
+    q_max: int = 25,
+    c_max: int = 30000,
+    n_max: int = 6,
+    slack: float = 1.25,
     allow_partial: bool = False,
     force: bool = False,
 ) -> tuple[Path, dict[str, Any]]:
@@ -305,6 +310,11 @@ def build_dataset_v2_index(
     :param series_id: 来源自定义系列 ID。
     :param dataset_id: 目标数据集 ID（默认 `dataset_v2`）。
     :param title: 数据集显示标题。
+    :param source_dir_id: 单期原始文件所在子目录名（为空时默认与 `dataset_id` 相同；供宏观步索引零复制复用 `dataset_v2/`）。
+    :param q_max: 单步实质问题数软上限。
+    :param c_max: 单步场景稿字数软上限。
+    :param n_max: 单步合并视频数软上限。
+    :param slack: 吸纳 0 题期与孤儿微步时的弹性倍率。
     :param allow_partial: 是否允许试点局部装配（仅纳入已发布分 P）。
     :param force: 是否允许覆盖已存在的索引文件。
     :returns: `(生成的索引路径, 运行时统计摘要字典)`。
@@ -313,9 +323,12 @@ def build_dataset_v2_index(
     """
     if not DATASET_ID_RE.match(dataset_id):
         raise ValueError(f"非法的 dataset_id：{dataset_id}")
+    effective_source_dir = source_dir_id or dataset_id
+    if not DATASET_ID_RE.match(effective_source_dir):
+        raise ValueError(f"非法的 source_dir_id：{effective_source_dir}")
 
     slug, src_items, total_series_active = _load_v2_items(
-        root, avatar_id, series_id, dataset_id, allow_partial=allow_partial
+        root, avatar_id, series_id, effective_source_dir, allow_partial=allow_partial
     )
     dataset_root = (root / "dataset").resolve()
     index_path = contained_path(dataset_root, slug, f"{dataset_id}.json")
@@ -338,7 +351,9 @@ def build_dataset_v2_index(
         }
         for it in src_items
     ]
-    steps = _partition_steps(src_items)
+    steps = _partition_steps(
+        src_items, q_max=q_max, c_max=c_max, n_max=n_max, slack=slack,
+    )
     _validate_steps(index_items, steps)
 
     doc = {
@@ -392,8 +407,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--avatar-id", type=int, default=1, help="博主 avatar_id，默认 1")
     parser.add_argument("--series-id", default="custom-training", help="自定义系列 ID，默认 custom-training")
-    parser.add_argument("--dataset-id", default="dataset_v2", help="目标数据集 ID，默认 dataset_v2")
-    parser.add_argument("--title", default="判断评测数据集 v2", help="数据集标题")
+    parser.add_argument("--dataset-id", default=None, help="目标数据集 ID，默认 dataset_v2（--macro 时默认 dataset_v2_macro）")
+    parser.add_argument("--source-dir-id", default=None, help="单期原始文件所在子目录名（为空时默认与 dataset_id 相同）")
+    parser.add_argument("--title", default=None, help="数据集标题")
+    parser.add_argument("--q-max", type=int, default=None, help="单步实质问题数软上限（默认 25，--macro 默认 150）")
+    parser.add_argument("--c-max", type=int, default=None, help="单步场景稿字数软上限（默认 30000，--macro 默认 180000）")
+    parser.add_argument("--n-max", type=int, default=None, help="单步合并视频数软上限（默认 6，--macro 默认 10）")
+    parser.add_argument(
+        "--macro",
+        action="store_true",
+        help="宏观步预设：复用 dataset_v2 单期文件生成粗粒度索引 dataset_v2_macro.json（约 9~10 期/步）",
+    )
     parser.add_argument(
         "--allow-partial",
         action="store_true",
@@ -402,13 +426,24 @@ def main() -> None:
     parser.add_argument("--force", action="store_true", help="覆盖已存在的全局索引文件")
     args = parser.parse_args()
 
+    dataset_id = args.dataset_id or ("dataset_v2_macro" if args.macro else "dataset_v2")
+    source_dir_id = args.source_dir_id or ("dataset_v2" if args.macro else dataset_id)
+    title = args.title or ("判断评测数据集 v2（宏观步索引）" if args.macro else "判断评测数据集 v2")
+    q_max = args.q_max if args.q_max is not None else (150 if args.macro else 25)
+    c_max = args.c_max if args.c_max is not None else (180000 if args.macro else 30000)
+    n_max = args.n_max if args.n_max is not None else (10 if args.macro else 6)
+
     try:
         index_path, summary = build_dataset_v2_index(
             Path.cwd(),
             args.avatar_id,
             args.series_id,
-            args.dataset_id,
-            args.title,
+            dataset_id,
+            title,
+            source_dir_id=source_dir_id,
+            q_max=q_max,
+            c_max=c_max,
+            n_max=n_max,
             allow_partial=args.allow_partial,
             force=args.force,
         )

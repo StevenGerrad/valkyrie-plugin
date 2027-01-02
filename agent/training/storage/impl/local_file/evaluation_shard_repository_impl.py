@@ -65,6 +65,7 @@ class LocalEvaluationShardRepository:
             EvalTrack.REGRESSION: "regression_eval",
             EvalTrack.REPAIR_VERIFY: "repair_verify_eval",
             EvalTrack.CONSOLIDATION_VERIFY: "consolidation_verify_eval",
+            EvalTrack.LEAKAGE_PROBE: "leakage_probe_eval",
         }
         track_folder = track_folder_map[track]
         return contained_path(

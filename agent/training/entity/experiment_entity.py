@@ -77,10 +77,12 @@ class EvalTrack(StrEnum):
     REPAIR_VERIFY = "repair_verify"
     #: 整理验收轨：S1 周期整理候选在关联老题上的等价性验收。
     CONSOLIDATION_VERIFY = "consolidation_verify"
+    #: v0.2.x 防时光机三维体检探针轨（盲测假日期对照 + 财报指标反事实翻转）。
+    LEAKAGE_PROBE = "leakage_probe"
 
 
 class StepSubPhase(StrEnum):
-    """v0.1.x 单步内部子阶段流转枚举。"""
+    """v0.1.x / v0.2.x 单步内部子阶段流转枚举。"""
 
     #: 常规双轨执行阶段（A1/A2 ∥ B1/B2/B3）。
     NORMAL = "NORMAL"
@@ -92,6 +94,8 @@ class StepSubPhase(StrEnum):
     CONSOLIDATING = "CONSOLIDATING"
     #: 正在执行 S1 整理候选的等价性验收（CONSOLIDATION_VERIFY）。
     CONSOLIDATION_VERIFYING = "CONSOLIDATION_VERIFYING"
+    #: 正在执行 v0.2.x 里程碑步 V1 防时光机三维体检探针（LEAKAGE_PROBE）。
+    LEAKAGE_PROBING = "LEAKAGE_PROBING"
 
 
 class TrackAStatus(StrEnum):
@@ -289,6 +293,8 @@ class ExperimentEntity:
     strategy_config: dict[str, Any] = field(default_factory=dict)
     #: 跨厂商额度熔断冷却表（`profile_code -> 冷却截止 ISO 时间或 "permanent"`）。
     exhausted_profiles: dict[str, str] = field(default_factory=dict)
+    #: v0.2.x 博主专属版本化教授蓝图三段式版本号（如 `v0.2.0`；旧版 `0.0.x`/`0.1.x` 为空）。
+    avatar_blueprint_version: str | None = None
 
     def active_exhausted_profiles(self, now: datetime) -> frozenset[str]:
         """实时过滤出当前仍处于额度熔断冷却期内的模型档案集合。
@@ -377,8 +383,10 @@ class ShardTokenEntity:
     fallback_reason: str | None = None
     #: 多候选回补时的算子提示（如 `"refine_exception"` / `"generalize_merge"`）。
     repair_operator: str = ""
-    #: 可选覆盖的评测轨道（供 `REPAIR_VERIFY` / `CONSOLIDATION_VERIFY` 复用 B2/B3 令牌机制）。
+    #: 可选覆盖的评测轨道（供 `REPAIR_VERIFY` / `CONSOLIDATION_VERIFY` / `LEAKAGE_PROBE` 复用作答令牌机制）。
     eval_track_override: EvalTrack | None = None
+    #: v0.2.x 宏观步分片 `B1_EXTRACTOR` 绑定的资料单元 `seq` 子集元组（为空时读取当步全量单元）。
+    unit_seqs: tuple[int, ...] = ()
 
     def effective_eval_track(self) -> EvalTrack:
         """返回本令牌生效的评测轨道（优先使用覆盖轨道，否则按角色默认推导）。"""
@@ -459,6 +467,10 @@ class StepStateEntity:
     consolidation_verify_coords: tuple[QuestionCoord, ...] = ()
     #: B1_EXTRACTOR 多路只读提炼笔记映射（`shard_id -> 结构化提炼字典`）。
     extraction_notes: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: v0.2.x 本步是否已执行过 V1 防时光机三维体检探针。
+    leakage_probe_attempted: bool = False
+    #: v0.2.x 本步 V1 防时光机三维体检探针汇总报告字典（未触发时为空）。
+    leakage_probe_report: dict[str, Any] | None = None
 
     def list_issued_tokens(self) -> list[ShardTokenEntity]:
         """筛选当前仍处于待执行（`ISSUED`）状态的全部活跃令牌。

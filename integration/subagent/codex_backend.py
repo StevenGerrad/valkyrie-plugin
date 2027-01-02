@@ -127,6 +127,9 @@ def _build_mcp_server_overrides(
         "valkyrie-training-v0-1": [
             "-B", "-m", "agent.training.interaction.mcp.v0_1_x.server", "--mode", "worker", "--workspace", ws_posix,
         ],
+        "valkyrie-training-v0-2": [
+            "-B", "-m", "agent.training.interaction.mcp.v0_2_x.server", "--mode", "worker", "--workspace", ws_posix,
+        ],
         "valkyrie-scenario": ["-B", "-m", "scenario.knowledge.interaction.mcp.server", "--workspace", ws_posix],
     }
 

@@ -105,6 +105,7 @@ class LocalExperimentStateRepository:
             },
             "strategy_config": dict(entity.strategy_config),
             "exhausted_profiles": dict(entity.exhausted_profiles),
+            "avatar_blueprint_version": entity.avatar_blueprint_version,
             "revision": entity.revision,
             "created_at": entity.created_at.isoformat(),
             "updated_at": entity.updated_at.isoformat(),
@@ -207,6 +208,11 @@ class LocalExperimentStateRepository:
                 for k, v in (raw.get("exhausted_profiles") or {}).items()
                 if str(k)
             },
+            avatar_blueprint_version=(
+                str(raw["avatar_blueprint_version"])
+                if raw.get("avatar_blueprint_version")
+                else None
+            ),
         )
 
     @staticmethod
@@ -238,6 +244,7 @@ class LocalExperimentStateRepository:
                 "eval_track_override": (
                     tok.eval_track_override.value if tok.eval_track_override is not None else None
                 ),
+                "unit_seqs": list(tok.unit_seqs),
             }
         return {
             "step": entity.step,
@@ -263,6 +270,12 @@ class LocalExperimentStateRepository:
                 for c in entity.consolidation_verify_coords
             ],
             "extraction_notes": dict(entity.extraction_notes),
+            "leakage_probe_attempted": entity.leakage_probe_attempted,
+            "leakage_probe_report": (
+                dict(entity.leakage_probe_report)
+                if entity.leakage_probe_report is not None
+                else None
+            ),
         }
 
     @staticmethod
@@ -309,6 +322,7 @@ class LocalExperimentStateRepository:
                     if t.get("eval_track_override")
                     else None
                 ),
+                unit_seqs=tuple(int(s) for s in t.get("unit_seqs", [])),
             )
         return StepStateEntity(
             step=int(raw["step"]),
@@ -340,6 +354,12 @@ class LocalExperimentStateRepository:
                 for k, v in (raw.get("extraction_notes") or {}).items()
                 if isinstance(v, dict)
             },
+            leakage_probe_attempted=bool(raw.get("leakage_probe_attempted", False)),
+            leakage_probe_report=(
+                dict(raw["leakage_probe_report"])
+                if isinstance(raw.get("leakage_probe_report"), dict)
+                else None
+            ),
         )
 
     @staticmethod

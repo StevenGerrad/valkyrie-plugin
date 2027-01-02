@@ -45,18 +45,26 @@ class LocalGenerationSnapshotRepository:
         training_root: Path,
         skill_root: Path,
         *,
+        avatars_root: Path | None = None,
         skeleton_dir_override: Path | None = None,
     ) -> None:
-        """绑定本地训练目录与版本化驱动 Skill 根目录（`workspace / "agent" / "training" / "skill"`）。
+        """绑定本地训练目录、通用驱动 Skill 根目录与博主专属蓝图根目录。
 
         :param training_root: 一级 `training/` 目录路径。
-        :param skill_root: 存放各版本驱动 Skill 包的 `agent/training/skill/` 根目录路径。
+        :param skill_root: 存放通用驱动 Skill 包的 `agent/training/skill/` 根目录路径。
+        :param avatars_root: 可选存放博主专属教授蓝图的 `agent/training/avatars/` 根目录路径（默认与 `skill_root` 同级）。
         :param skeleton_dir_override: 可选的空白骨架目录覆盖路径（供显式命令行参数或测试夹具使用）。
         """
         #: 已解析的 `training/` 根目录。
         self._training_root = training_root.resolve()
         #: 已解析的 `agent/training/skill/` 根目录。
         self._skill_root = skill_root.resolve()
+        #: 已解析的 `agent/training/avatars/` 根目录。
+        self._avatars_root = (
+            avatars_root.resolve()
+            if avatars_root is not None
+            else (self._skill_root.parent / "avatars").resolve()
+        )
         #: 可选的显式空白骨架覆盖目录。
         self._skeleton_dir_override = (
             skeleton_dir_override.resolve() if skeleton_dir_override is not None else None
@@ -64,26 +72,69 @@ class LocalGenerationSnapshotRepository:
         #: 共享排他写锁。
         self._lock = shared_training_lock(self._training_root)
 
-    def _resolve_skeleton_path(self, skill_version: str) -> Path:
-        """按三段式版本号解析不含点号的下划线空白骨架目录路径。
+    def _resolve_avatar_blueprint_root(
+        self,
+        avatar: ResolvedAvatarIndex,
+        avatar_blueprint_version: str,
+    ) -> Path:
+        """按博主 `slug` 与三段式蓝图版本号解析 `agent/training/avatars/<slug>/vX/vX_Y/vX_Y_Z` 目录。"""
+        p_maj, p_min, p_pat = skill_version_dir_parts(avatar_blueprint_version)
+        return contained_path(
+            self._avatars_root, avatar.get_avatar_slug(), p_maj, p_min, p_pat,
+        )
 
-        :param skill_version: 三段式驱动 Skill 版本号（如 `v0.0.2`）。
-        :returns: 空白骨架目录绝对路径。
-        """
+    def avatar_blueprint_dir(
+        self,
+        avatar: ResolvedAvatarIndex,
+        avatar_blueprint_version: str,
+    ) -> str:
+        """返回博主专属版本化教授蓝图根目录规范路径字符串。"""
+        return self._resolve_avatar_blueprint_root(avatar, avatar_blueprint_version).as_posix()
+
+    def professor_catalog_path(
+        self,
+        avatar: ResolvedAvatarIndex,
+        avatar_blueprint_version: str,
+    ) -> str:
+        """返回博主专属教授参考目录菜单文件（`professor-catalog.md`）规范路径字符串。"""
+        return contained_path(
+            self._resolve_avatar_blueprint_root(avatar, avatar_blueprint_version),
+            "professor-catalog.md",
+        ).as_posix()
+
+    def _resolve_skeleton_path(
+        self,
+        skill_version: str,
+        *,
+        avatar: ResolvedAvatarIndex | None = None,
+        avatar_blueprint_version: str | None = None,
+    ) -> Path:
+        """解析冷启动空白数字人骨架目录路径（`v0.2.x` 优先走博主专属蓝图，旧版兼容 `skill/` 内置骨架）。"""
         if self._skeleton_dir_override is not None:
             return self._skeleton_dir_override
+        if avatar is not None and avatar_blueprint_version:
+            return contained_path(
+                self._resolve_avatar_blueprint_root(avatar, avatar_blueprint_version),
+                "avatar-skeleton",
+            )
         p_maj, p_min, p_pat = skill_version_dir_parts(skill_version)
         return contained_path(
             self._skill_root, p_maj, p_min, p_pat, "distill-avatar", "assets", "avatar-skeleton",
         )
 
-    def skeleton_skill_dir(self, skill_version: str) -> str:
-        """返回指定实验驱动版本对应的冷启动空白数字人骨架规范路径字符串。
-
-        :param skill_version: 三段式驱动 Skill 版本号。
-        :returns: 规范化的骨架目录路径。
-        """
-        return self._resolve_skeleton_path(skill_version).as_posix()
+    def skeleton_skill_dir(
+        self,
+        skill_version: str,
+        *,
+        avatar: ResolvedAvatarIndex | None = None,
+        avatar_blueprint_version: str | None = None,
+    ) -> str:
+        """返回指定实验版本对应的冷启动空白数字人骨架规范路径字符串。"""
+        return self._resolve_skeleton_path(
+            skill_version,
+            avatar=avatar,
+            avatar_blueprint_version=avatar_blueprint_version,
+        ).as_posix()
 
     @staticmethod
     def _is_default_candidate(candidate_id: str | None) -> bool:
@@ -191,6 +242,7 @@ class LocalGenerationSnapshotRepository:
         parent_generation: GenerationIndex | None,
         *,
         skill_version: str,
+        avatar_blueprint_version: str | None = None,
         candidate_id: str | None = None,
         source_skill_dir: str | None = None,
     ) -> str:
@@ -214,7 +266,11 @@ class LocalGenerationSnapshotRepository:
                     "skill",
                 )
             else:
-                source_dir = self._resolve_skeleton_path(skill_version)
+                source_dir = self._resolve_skeleton_path(
+                    skill_version,
+                    avatar=avatar,
+                    avatar_blueprint_version=avatar_blueprint_version,
+                )
 
             if not source_dir.exists():
                 raise OSError(f"数字人基线或骨架目录不存在：{source_dir}")
