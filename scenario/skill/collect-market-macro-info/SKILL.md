@@ -46,6 +46,8 @@ description: 专职采集与验收证券投资场景中「非公司层面（L3/L
 | 脚本 | 职责 | 典型用法 |
 | --- | --- | --- |
 | [fetch_market_indices.py](scripts/fetch_market_indices.py) | 四厂隔离（`Baostock` + 中证 `csindex` + Yahoo + 腾讯港股指数，单厂 `concurrency=1`）采集 15 条核心宽基指数日线、成交额与 7 条中证官方原始 `pe_ttm`，内置 `socket` 超时与双熔断退出码 `42` | `.venv/Scripts/python.exe scenario/skill/collect-market-macro-info/scripts/fetch_market_indices.py` |
+| [fetch_market_flows.py](scripts/fetch_market_flows.py) | 单厂串行（东财 `datacenter-web`，`concurrency=1, 0.70s`）采集 A 股两融全市场汇总与沪深港通 4 通道官方流水（严守 `2024-08-19` 北向停披 `null` 边界），内置双熔断退出码 `42` | `.venv/Scripts/python.exe scenario/skill/collect-market-macro-info/scripts/fetch_market_flows.py` |
+| [fetch_macro_rates_fx.py](scripts/fetch_macro_rates_fx.py) | 四厂物理隔离（纽约联储 + 美国财政部 + Frankfurter ECB + 东财 `datacenter-web` + Yahoo DXY，单厂 `concurrency=1`）采集 4 组核心利率与 2 组汇率/美元指数，内置双熔断退出码 `42` | `.venv/Scripts/python.exe scenario/skill/collect-market-macro-info/scripts/fetch_macro_rates_fx.py` |
 
 ## 标准采集与验收流程（4 步 SOP）
 

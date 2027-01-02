@@ -87,5 +87,5 @@ data/scenario/
 - `us_treasury_yield.jsonl`：`{"trade_date": "2024-12-31", "m3": "4.37", "y2": "4.25", "y5": "4.38", "y10": "4.58", "y30": "4.78"}`
 
 ### 2.7 汇率与美元指数：`macro/fx/*.jsonl`
-- `fx_rates_daily.jsonl`：`{"trade_date": "2026-12-22", "usd_cny": "6.7042", "usd_hkd": "7.8304", "hkd_cny": "0.8562", "eur_usd": "1.0707", "usd_jpy": "161.62", "source": "frankfurter_ecb"}`
+- `fx_rates_daily.jsonl`：`{"trade_date": "2026-12-31", "usd_cny": "6.6665", "usd_hkd": "7.8432", "eur_usd": "1.058503", "usd_jpy": "162.6", "source": "frankfurter_ecb"}`（仅存 ECB 原始汇率，交叉汇率 `hkd_cny = usd_cny / usd_hkd` 由服务层按需内存实时计算）
 - `dxy_daily.jsonl`：`{"trade_date": "2026-12-31", "open": "...", "high": "...", "low": "...", "close": "..."}`
